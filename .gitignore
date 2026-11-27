@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build & test outputs
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Next.js web client
+web/.next/
+web/out/
+
+# Python evaluation environment
+eval/.venv/
+**/__pycache__/
+*.pyc
+
+# Local databases & logs
+*.sqlite
+*.db
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

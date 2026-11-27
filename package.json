@@ -1,0 +1,15 @@
+{
+  "name": "deep-sprinter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "bun run src/api/index.ts",
+    "dev:worker": "bun run src/worker/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.8.2"
+  }
+}
