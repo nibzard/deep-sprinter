@@ -109,3 +109,63 @@ Assumptions of `spec.md` that the measurement confirmed or showed as incomplete.
 - Confirmed: the provider uses the requested maximum completion tokens for admission, as `spec.md` §7.2 expects.
 - Incomplete: `spec.md` §5.1 must require `reasoning_effort` on each call. The provider does not require the field, and a call without it truncates.
 - Incomplete: `spec.md` §7.1 gives 32 research model calls in flight as an example. The account limit permits about 134 extraction calls per minute.
+
+### Absurd coordinator spike
+
+Measured on 2026-11-27 with the prototype under `spikes/absurd-coordinator` (task T005). The [spike README](spikes/absurd-coordinator/README.md) describes the protocol, the forced points and the commands. The [Absurd research notes](/notes/deep-sprinter-absurd.md) have the sources and the open questions.
+
+Package and schema.
+
+- The npm package is `absurd-sdk` 0.5.1. It is the `latest` version on 2026-11-27, and npm published it on 2026-10-20. The license is Apache-2.0. The package needs `pg ^8.0.0` and Node 18 or later. It runs on Bun 1.4.4. The spike adds `absurd-sdk` 0.5.1, `pg` 8.23.1 and `@types/pg` 8.23.1 as development dependencies. [npm registry entry](https://registry.npmjs.org/absurd-sdk/0.5.1)
+- The npm package has no schema. Apply `sql/absurd.sql` at tag `0.5.1`, or run `uvx absurdctl@0.5.1 init --database URL`. Each method gives `absurd.get_schema_version()` = `0.5.1`. The spike keeps a copy of that file. Its SHA-256 is `9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc`. [Schema at tag 0.5.1](https://github.com/earendil-works/absurd/blob/0.5.1/sql/absurd.sql) · [absurdctl 0.5.1](https://pypi.org/project/absurdctl/0.5.1/)
+- Apply the schema file once to each database. A second application fails with `function "current_time" already exists with same argument types`. One application creates only the table `absurd.queues`. Each queue adds the tables `t_`, `r_`, `c_`, `e_` and `w_` with the name of the queue.
+
+Application programming interface (API) calls that work in 0.5.1. Each call runs in the test of the spike.
+
+- Imports are named: `import { Absurd, TimeoutError, FailedTask, CancelledTask } from "absurd-sdk"`. The type definitions have no default export.
+- `new Absurd({ db, queueName, log })`. `db` accepts a `pg.Pool` or a connection URL. One client serves one queue. A queue name has at most 57 bytes. `log` must have the methods `log`, `info`, `warn` and `error`.
+- `createQueue(name)`, `registerTask({ name }, handler)` and `cancelTask(taskID, queue)`.
+- `spawn(task, params, { queue, idempotencyKey, maxAttempts })` returns `{ taskID, runID, attempt, created }`. `bindToConnection(client).spawn(...)` runs in the transaction of that connection. A rollback leaves no task.
+- `startWorker({ workerId, claimTimeout, concurrency, pollInterval, onError, fatalOnLeaseTimeout })` returns an object with `close()`. `fetchTaskResult(taskID)` returns the state and the result of a task.
+- In a handler, `ctx.awaitEvent(name, { timeout })` sleeps until an event or a timeout. `ctx.sleepUntil(name, date)` and `ctx.sleepFor(name, seconds)` sleep until a time. `ctx.step(name, fn)`, `ctx.heartbeat()` and `ctx.taskID` also work.
+
+Behavior of Absurd 0.5.1 that a coordinator design must know.
+
+- An event name holds one payload. A second emit of the name changes nothing. A coalesced signal therefore needs a new event name for each wake generation.
+- An event that arrives before the handler waits resolves the wait at once. The same invocation continues and writes a checkpoint.
+- The timeout of `awaitEvent` is in whole seconds. A timeout throws `TimeoutError` and writes no checkpoint. Use `sleepUntil` for a shorter last wait.
+- Each wait writes one checkpoint row. Each claim loads all checkpoint rows of the task before the handler starts. A `ctx.step` checkpoint does not bound this history. Only a new task starts without checkpoints.
+- `ctx.step` numbers the names in each invocation: `name`, `name#2`, and so on. A replayed handler must call the same steps in the same order.
+- An error that leaves a handler fails the run and uses one attempt. This includes an uncaught `TimeoutError`. The default of `maxAttempts` is 5.
+- The lease of a claimed task ends at the claim timeout. Absurd then fails the run and uses one attempt. With a claim timeout of 2 seconds, a restarted process started its first invocation 2.17 to 2.20 seconds after a kill.
+- `fatalOnLeaseTimeout` is `true` by default. It exits the whole process when one handler holds its claim for two times the claim timeout without a checkpoint or a heartbeat. The spike sets it to `false`.
+- `ctx.heartbeat()` fails with `FailedTask` after Absurd failed the run. It does not check which worker holds the claim.
+- Version 0.5.1 has no public run identifier, attempt number or wake reason on `TaskContext`. The private field `ctx.task` has them. The changelog on `main` lists `runID`, `taskName`, `queueName` and `attempt` on the task context as unreleased. [Issue 113](https://github.com/earendil-works/absurd/issues/113) · [Changelog](https://github.com/earendil-works/absurd/blob/main/CHANGELOG.md)
+- The README on npm says: "this is an early experiment and should not be used in production." [npm package](https://www.npmjs.com/package/absurd-sdk)
+
+Results of the spike. The claim timeout is 2 seconds and the poll interval is 0.1 second.
+
+- The test file has nine tests, and 13 runs in a row passed. Seven scenarios kill the process with SIGKILL at one or two forced points and start a new process. In each scenario, every committed result applies once, and the run reaches a terminal state.
+- The completion transaction holds a share lock on the run row. The coordinator round holds an exclusive lock. With these two locks, no completion is lost. The negative control without the locks loses one signal. Only the deadline timer applies that result.
+- A second process can take over a run while the first process stopped inside a transaction or between two statements. The stopped invocation writes nothing after the take-over. The spike fences each invocation with an epoch, and it renews the lease in the transaction that changes the epoch.
+- A completion applied 97 ms after its commit on average, because the worker polls. The terminal round came 72 ms after the deadline.
+
+Replay history. The run has 25 results.
+
+| Coordinator style | Waits in one task | Coordinator tasks | Rows that the last wake loads | Rows loaded in total |
+| --- | --- | ---: | ---: | ---: |
+| One task, each round and each wait in `ctx.step` | Not limited | 1 | 74 | 950 |
+| One task, a plain wait after each round | Not limited | 1 | 25 | 325 |
+| A new task after each 4 waits | 4 | 7 | 4 | 61 |
+
+Assumptions of `spec.md` §7.1 that the spike confirmed or showed as incomplete.
+
+- Confirmed: a parent task sleeps until an event or a deadline. The coordinator wakes on the deadline without an event.
+- Confirmed: Absurd has stable task keys. A repeated `idempotencyKey` returns the first task.
+- Confirmed: a restarted coordinator reconstructs its run from committed state. The cursor and the wake generation are in PostgreSQL.
+- Confirmed: durable execution is not exactly-once for side effects. A handler can run again after a crash.
+- Incomplete: `spec.md` §7.1 asks to "coalesce worker-completion signals". An Absurd event holds one payload per name. The design needs one event name per wake generation. The completion transaction must hold a share lock on the run row.
+- Incomplete: `spec.md` §7.1 asks to bound the replay history "via periodic continuation/state checkpoints". A state checkpoint does not bound the history. Each claim loads all checkpoints of the task. Only a continuation into a new task bounds it: 4 rows against 74 after 24 waits.
+- Not needed for PostgreSQL writes: `spec.md` §7.1 asks for a transactional outbox wherever an enqueue and an application write cannot share a transaction. `bindToConnection` puts the spawn in the application transaction. An outbox is needed only for writes outside PostgreSQL.
+- Missing in `spec.md` §7.1: a fence for a coordinator that lost its lease. `ctx.heartbeat()` does not check the holder of the claim.
+- Missing in `spec.md` §7.1: each crash uses one attempt of the task, the claim timeout sets the recovery time, and `fatalOnLeaseTimeout` stops the worker process by default.
