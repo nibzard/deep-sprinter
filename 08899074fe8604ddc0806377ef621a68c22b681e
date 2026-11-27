@@ -1,0 +1,12 @@
+# Context
+
+## Background
+Bootstrapped the initial repository layout, Git hygiene files, domain/service/provider contracts, and smoke tests from spec.md before starting Pre-Milestone-1 de-risking spikes.
+
+## Why This Way
+- Modular monolith under src/ separates pure domain modules (src/research/{runs,evidence,reports}) from application boundaries (src/service, src/providers) and adapters (src/api, src/persistence, src/worker), enforced by tests/contracts.test.ts.
+- Omitted a LICENSE file intentionally until upstream steel-experiments/durable-researcher licensing and attribution obligations are verified (tracked in README.md and spec.md §14).
+
+## Related
+- spec.md
+- learnings.md
