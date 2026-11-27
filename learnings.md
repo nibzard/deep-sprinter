@@ -24,3 +24,15 @@
 ### Local inference
 
 - Keep generation and decisions independently configurable. A local inference profile keeps decisions, generation, verification and fallback on local endpoints. Retrieval uses its own adapter. [Local inference research](/notes/deep-sprinter-local-inference.md)
+
+### Contract validation
+
+- Validate public contract data with the Zod schemas in `src/service/validation`. Call `parseContract`. It throws a `ContractValidationError` with `{ path, reason, message }` issues. [Schemas](src/service/validation/schemas.ts) · [Typed errors](src/service/validation/errors.ts)
+- Keep public contract objects strict. The schema rejects each key that the contract does not define. Thus a misspelled limit such as `maxCostUSD` cannot leave a run on the server preset. This also applies the rule in spec.md §6.1 to reject unknown components, actions and HTML.
+- Keep all text and count limits in `CONTRACT_LIMITS`. Most limits are engineering choices. Two limits have an external source. A comparison has two to five entries (spec.md §2.2). An idempotency key has at least 8 characters (the existing `/v1` route). [Limits](src/service/validation/primitives.ts)
+- Required text must have a visible character. Whitespace, control and format characters do not count. Thus a title of zero-width spaces is rejected with reason `blank_text`.
+- Do not use `z.url()` for source links. It changes its output: it trims the value and removes tab and newline characters. Then a stored link can differ from the submitted link. `SourceUrlSchema` accepts only an absolute http or https link without credentials, whitespace, control or invisible characters. [Zod string functions](https://zod.dev/api?id=strings)
+- A source from a fixture or the local corpus needs an `https://` identifier. `SourceUrlSchema` rejects each other scheme.
+- Write a date-time as an ISO 8601 string with `Z` or a `±HH:MM` offset. The default `z.iso.datetime()` accepts only `Z`. `ISODateTimeSchema` also accepts offsets. [Zod date-time functions](https://zod.dev/api?id=iso-datetimes)
+- The upstream `/v1` request has more fields than the create payload in spec.md §8.3. `depth` is optional and also permits `standard`. `harness` is optional and has seven types. `optimizeFor` also permits `cost`. The upstream validator ignores unknown fields. `CreateRunPayloadSchema` is strict and accepts only the `massively_parallel` harness. Thus the HTTP layer must keep the existing request behavior for existing clients. [Upstream request validator](https://github.com/nibzard/durable-researcher/blob/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/src/api/schemas.ts) · See the [research notes](/notes/deep-sprinter-api-architecture.md)
+- `tests/contracts.validation.test.ts` makes `bun run typecheck` fail when a schema and its TypeScript type describe different fields. The check puts a marker on each optional field, because mutual assignability alone accepts a dropped optional field. Mutation runs on 2026-11-27 showed that the tests catch each removed rule and each dropped field.
