@@ -10,6 +10,9 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "@types/pg": "8.23.1",
+    "absurd-sdk": "0.5.1",
+    "pg": "8.23.1",
     "typescript": "^5.8.2"
   }
 }
