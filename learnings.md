@@ -25,6 +25,40 @@
 
 - Keep generation and decisions independently configurable. A local inference profile keeps decisions, generation, verification and fallback on local endpoints. Retrieval uses its own adapter. [Local inference research](/notes/deep-sprinter-local-inference.md)
 
+### Upstream inventory
+
+Checked on 2026-11-27 at revision `6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840`. The [upstream inventory](docs/upstream-inventory.md) records the pin and each `spec.md` §10.1 path with its tests and treatment. It also records the `/v1` behavior and the evaluation baseline. The check was static. No upstream file was copied.
+
+- The source repository is `steel-experiments/durable-researcher`. `nibzard/durable-researcher` is its fork. `spec.md` §10.2 states the reverse. Both serve the same commit.
+- All 16 paths of `spec.md` §10.1 exist at the pin. The treatment today is reference only, except for the datasets.
+- The default harness through the upstream API is `campaign_pulses` for every depth. The deep case of the selector applies only to direct service calls.
+- The upstream bearer key maps each caller to one owner, `default`. A foreign owner gets 404.
+
+Differences between the upstream `/v1` behavior and the Deep Sprinter contract, for T009 acceptance 4. The full table is in inventory section 6.10.
+
+- `depth`: upstream accepts `quick`, `standard` and `deep`. The contract uses `quick` and `deep`.
+- `optimizeFor`: upstream accepts `quality`, `latency`, `cost` and `balanced`. The contract uses `latency`, `balanced` and `quality`.
+- Omitted `harness`: upstream selects `campaign_pulses`. The contract behavior is open (T009).
+- Run status: upstream uses `running` and has no `partial`. The contract uses `researching`, `synthesizing`, `verifying` and `partial`.
+- Event cursor: upstream uses a global event identifier. The contract uses a per-run `seq`. The `after` semantics stay the same: an exclusive lower bound.
+- Event types: upstream stores lifecycle events only.
+- Unknown `/v1` route: upstream returns 400. The local stub returns a plain 404.
+- Problem `type`: upstream uses `https://durable-researcher.local/problems/<code>`, and the type of `bad_request` for 405. The local stub returns `about:blank`.
+- Unknown request fields: the upstream validator ignores them. The upstream OpenAPI schema forbids them.
+- List runs: upstream has `limit` from 1 to 100 and no cursor.
+- Upstream has pause and resume actions and three read endpoints (`pulses`, `tasks`, `artifacts`). The contract table does not list them.
+- Upstream has no `DELETE`, `/v1/capabilities`, `/sources` or `/stream`.
+- A replayed create request restarts an inactive upstream run.
+- Upstream enforces the time and cost budgets for campaigns only.
+
+Evaluation facts, for T030, T031, T032 and T043. The full data is in inventory section 7.
+
+- The four `modegolden` tasks are placeholders. Upstream runs them with the real agent loop. No fixture path and no stored output exists.
+- The benchmark runner sets a browse cache key that persists across runs. A timed-out child process is not stopped.
+- The judge cache ignores the report content and the judge settings. A malformed judge response is stored as unmet.
+- All 12 development tasks have a stored report. The per-task scores are in inventory section 7.5.
+- Ten stored verdicts are parse failures that count as unmet. None of them is in the 12 development tasks.
+
 ### Upstream licensing and attribution
 
 Checked on 2026-11-27. Commands, counts and open questions are in the [licensing research notes](/notes/deep-sprinter-licensing.md). Task T003 holds the operator decision.
