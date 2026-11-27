@@ -1,7 +1,15 @@
 import type { RunCapabilities } from '../research/runs/index';
+import { API_KEY_VARIABLE, type ApiAuth } from './auth';
+import { problemResponse } from './problems';
+import { dispatchRequest } from './router';
+import { createRouteHandlers } from './routes';
 
 export interface ApiHandlerOptions {
   capabilities?: RunCapabilities;
+  /** The API key of the deployment. `null` serves an open API. Omit it to read `DEEP_SPRINTER_API_KEY`. */
+  apiKey?: string | null;
+  /** A value of `production` requires an API key. Default: `NODE_ENV`. */
+  environment?: string;
 }
 
 const DEFAULT_CAPABILITIES: RunCapabilities = {
@@ -22,29 +30,24 @@ const DEFAULT_CAPABILITIES: RunCapabilities = {
   },
 };
 
+function resolveAuth(options: ApiHandlerOptions): ApiAuth {
+  return {
+    apiKey: options.apiKey === undefined ? process.env[API_KEY_VARIABLE]?.trim() || null : options.apiKey,
+    production: (options.environment ?? process.env.NODE_ENV) === 'production',
+  };
+}
+
 export function createApiHandler(options: ApiHandlerOptions = {}) {
-  const capabilities = options.capabilities ?? DEFAULT_CAPABILITIES;
+  const handlers = createRouteHandlers(options.capabilities ?? DEFAULT_CAPABILITIES);
+  const auth = resolveAuth(options);
 
   return async function handleRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
-
-    if (request.method === 'GET' && url.pathname === '/healthz') {
-      return Response.json({ ok: true, service: 'deep-sprinter' });
+    try {
+      return await dispatchRequest(request, url, handlers, auth);
+    } catch (error) {
+      return problemResponse(error, url.pathname);
     }
-
-    if (request.method === 'GET' && url.pathname === '/v1/capabilities') {
-      return Response.json(capabilities);
-    }
-
-    return Response.json(
-      {
-        type: 'about:blank',
-        title: 'Not Found',
-        status: 404,
-        detail: `No route matched ${request.method} ${url.pathname}`,
-      },
-      { status: 404 },
-    );
   };
 }
 

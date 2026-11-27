@@ -34,22 +34,34 @@ Checked on 2026-11-27 at revision `6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840`. Th
 - The default harness through the upstream API is `campaign_pulses` for every depth. The deep case of the selector applies only to direct service calls.
 - The upstream bearer key maps each caller to one owner, `default`. A foreign owner gets 404.
 
-Differences between the upstream `/v1` behavior and the Deep Sprinter contract, for T009 acceptance 4. The full table is in inventory section 6.10.
+Differences between the upstream `/v1` behavior and the Deep Sprinter contract, for T009 acceptance 4. Each row of the table in inventory section 6.10 has one item here. The contract is `src/api/openapi.json`. Task T009 set each item on 2026-11-27.
 
-- `depth`: upstream accepts `quick`, `standard` and `deep`. The contract uses `quick` and `deep`.
-- `optimizeFor`: upstream accepts `quality`, `latency`, `cost` and `balanced`. The contract uses `latency`, `balanced` and `quality`.
-- Omitted `harness`: upstream selects `campaign_pulses`. The contract behavior is open (T009).
-- Run status: upstream uses `running` and has no `partial`. The contract uses `researching`, `synthesizing`, `verifying` and `partial`.
-- Event cursor: upstream uses a global event identifier. The contract uses a per-run `seq`. The `after` semantics stay the same: an exclusive lower bound.
-- Event types: upstream stores lifecycle events only.
-- Unknown `/v1` route: upstream returns 400. The local stub returns a plain 404.
-- Problem `type`: upstream uses `https://durable-researcher.local/problems/<code>`, and the type of `bad_request` for 405. The local stub returns `about:blank`.
-- Unknown request fields: the upstream validator ignores them. The upstream OpenAPI schema forbids them.
-- List runs: upstream has `limit` from 1 to 100 and no cursor.
-- Upstream has pause and resume actions and three read endpoints (`pulses`, `tasks`, `artifacts`). The contract table does not list them.
-- Upstream has no `DELETE`, `/v1/capabilities`, `/sources` or `/stream`.
-- A replayed create request restarts an inactive upstream run.
-- Upstream enforces the time and cost budgets for campaigns only.
+- `depth`: upstream accepts `quick`, `standard` and `deep`. The contract accepts `quick` and `deep`. `standard` gives `400 bad_request`.
+- `optimizeFor`: upstream accepts `quality`, `latency`, `cost` and `balanced`. The contract accepts `latency`, `balanced` and `quality`, with default `balanced`. `cost` gives `400 bad_request`.
+- Omitted `harness`: upstream selects `campaign_pulses` for every `depth`. The contract keeps this rule and documents it. This deployment cannot run `campaign_pulses`, so an omitted `harness` gives `400 harness_unavailable`. With `optimizeFor` `latency` or `quality`, the upstream selector gives `fixed_team` or `redundant_fanout`. The error names the harness that the request selects.
+- Harness that a deployment cannot run: upstream has no case. The contract adds the class `harness_unavailable` with status 400. `detail` names the harness and the fix. The members `harness` and `supportedHarnesses` are extension members. This deployment runs `massively_parallel` only.
+- Unknown request fields: the upstream validator ignores them, and the upstream OpenAPI schema forbids them. The contract forbids them, as the upstream schema does. An unknown field gives `400 bad_request` with `Unknown field <name>`. The legacy fields `pulseDepth`, `mode`, `budgets`, `pulseMaxSources`, `clarify`, `stopWhenGoalMet` and `stopWhenExhaustedSources` are unknown fields.
+- Unknown `/v1` route: upstream gives 400 `bad_request` with `Route not found`. The contract keeps this behavior. A path outside `/v1` gives `Unknown API version`. Before T009, the local stub gave a plain 404.
+- Problem `type`: the contract keeps `https://durable-researcher.local/problems/<code>`. Each class has one `type`, one `title` and one status.
+- Type of the 405 response: upstream uses the type and the title of `bad_request`. The contract has the class `method_not_allowed`. The response has the header `Allow`.
+- Run status values: upstream uses `queued`, `running`, `paused`, `finalizing`, `completed`, `failed` and `cancelled`. The public `status` is `queued`, `running`, `finalizing`, `completed`, `partial`, `failed` or `cancelled`. The application statuses `researching`, `synthesizing` and `verifying` do not appear at the HTTP boundary. The member `phase` has the research phase.
+- Event cursor: upstream uses a global event identifier. The contract uses the per-run `seq` of `spec.md` §8.2. The `after` semantics do not change: an exclusive lower bound on the event `id`.
+- Event types: upstream stores lifecycle events only. The contract has the nine event types of `spec.md` §8.2 in one envelope.
+- List runs: upstream has `limit` from 1 to 100 and no cursor. The contract keeps `limit` and adds `cursor` and `nextCursor`.
+- Pause and resume: upstream has two actions. The contract does not have them, because the table in `spec.md` §8.3 does not list them. The paths give `400 bad_request` with `Route not found`.
+- `pulses`, `tasks` and `artifacts`: upstream has three read endpoints. The contract does not have them.
+- `DELETE`, `/v1/capabilities`, `/sources` and `/stream`: upstream does not have them. The contract requires them. `DELETE` gives 204, and a second request gives `404 not_found`.
+- Replay of a create request: upstream restarts an inactive run. The contract does not restart a run. A replay with the same key and the same body returns the original run.
+- Time and cost budgets per run: upstream stores them and enforces them for campaigns only. The contract lowers the preset limits with `harness.maxCostUsd` and `harness.maxWallClockMs`. The run returns the effective limits in `limits`.
+- Authentication: upstream has one shared key and one owner. The contract keeps this boundary. The API compares a SHA-256 digest of the key with `timingSafeEqual`, and a 401 response has `WWW-Authenticate: Bearer`.
+
+Other differences that the table does not list:
+
+- `after` and `limit`: upstream parses a numeric prefix, so `after=12x` passes. The contract requires digits only. `12x` gives `400 bad_request`.
+- `internal_error`: upstream returns the raw error message in `detail`. The contract returns the fixed text `Unexpected error` and writes the cause to the log.
+- Run body: the contract has no `campaignId` and no `links.pulses`. It adds `phase`, `eventWatermark`, `findings`, `stats`, `limits`, `timings` and `coverage`. `usage` adds `reportedCostUsd` and `pendingReservationCostUsd`.
+- Source: the contract has no `contentRef`.
+- Pending operations: ten operations answer `501 not_implemented` until tasks T015 and T016 connect them to the service. The contract does not publish this class.
 
 Evaluation facts, for T030, T031, T032 and T043. The full data is in inventory section 7.
 
@@ -179,3 +191,62 @@ Assumptions of `spec.md` §7.1 that the spike confirmed or showed as incomplete.
 - Not needed for PostgreSQL writes: `spec.md` §7.1 asks for a transactional outbox wherever an enqueue and an application write cannot share a transaction. `bindToConnection` puts the spawn in the application transaction. An outbox is needed only for writes outside PostgreSQL.
 - Missing in `spec.md` §7.1: a fence for a coordinator that lost its lease. `ctx.heartbeat()` does not check the holder of the claim.
 - Missing in `spec.md` §7.1: each crash uses one attempt of the task, the claim timeout sets the recovery time, and `fatalOnLeaseTimeout` stops the worker process by default.
+
+### V1 API contract
+
+Built on 2026-11-27 (task T009). `src/api/openapi.json` is the contract and the only source of the public types. `GET /v1/openapi.json` serves that file. It has 13 operations: `/healthz` and the 12 endpoints of the table in `spec.md` §8.3.
+
+Decisions for the open items of inventory section 9:
+
+1. An omitted `harness` gives `campaign_pulses` for every `depth`, as upstream. A deployment that cannot run that harness answers with `400 harness_unavailable`. The contract states the rule in the request schema and in its introduction.
+2. The upstream `resume` action does not check the prior status. Deep Sprinter does not keep this behavior. `/v1` has no `pause` and `resume`. A later `resume` operation must check the prior status.
+3. A replayed create request restarts an inactive run upstream. Deep Sprinter treats this as a defect. A replay with the same key and the same body returns the original run and starts no work. A new run needs a new key.
+4. The public `status` has one value for a run at work: `running`. The application status `researching` maps to `running`. The statuses `synthesizing` and `verifying` map to `finalizing`. The contract adds `partial` and never returns `paused`.
+5. The API does not accept the `standard` depth and the `cost` goal. `spec.md` §8.3 maps Fast and Deep to `quick` and `deep`, and it gives three values for `optimizeFor`.
+
+Values that the contract keeps from upstream (inventory sections 6.3 to 6.8):
+
+- `after` is an exclusive lower bound on the event `id`. It is a non-negative integer, and omitted or empty means 0.
+- `limit` is an integer from 1 to 100, and the default is 20.
+- `Idempotency-Key` is required, is trimmed and has at least 8 characters. The same key with a different body gives `409 conflict`.
+- Order of the checks of a create request: media type (415), JSON syntax (400), body (400), `Idempotency-Key` (400).
+- A create response is 202 with a relative `Location` and `Retry-After: 5`. Finalize gives 200 with the report. Cancel gives 200 with the run.
+- An unknown route below `/v1` gives 400 `Route not found`. The API key check comes first.
+- Problem `type` is `https://durable-researcher.local/problems/<code>`. `instance` is the request path. The media type is `application/problem+json`.
+
+Error classes of the contract: `bad_request` 400, `harness_unavailable` 400, `unauthorized` 401, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `unsupported_media_type` 415 and `internal_error` 500.
+
+Layout:
+
+- `src/api/openapi.json` is the contract. It is a hand-written file. No builder and no snapshot exist.
+- `src/api/router.ts` has the list of the operations. It matches a request to one handler. It answers the unknown route, the unknown API version and the 405 problem.
+- `src/api/schemas.ts` validates the create request, the `Idempotency-Key`, `after` and `limit`. The validators are hand-written, because Zod is not installed at this revision (task T008 is blocked).
+- `src/api/problems.ts` has the error classes and writes the RFC 9457 body.
+- `src/api/auth.ts` has the bearer key boundary. The key is in the variable `DEEP_SPRINTER_API_KEY`. Without a key the API is open, and the owner is `default`. In production, a missing key refuses each request with 401.
+- `src/api/routes.ts` has one handler for each operation. `/healthz`, `/v1/openapi.json` and `/v1/capabilities` are complete. Each other handler validates the request and then answers `501 not_implemented`.
+
+Evidence:
+
+- `tests/api.openapi.test.ts` has 37 tests. They check the structure of the document, each endpoint of the table, the parity of the document with the router, the error classes, the authentication and the request rules. A request that follows the document reaches the handler of each operation.
+- The test reads the contract through HTTP and through the document. From `src/api` it imports only `createApiHandler` with the options `apiKey` and `environment`, `API_OPERATIONS`, `PROBLEM_STATUS`, `ProblemError` and `problemResponse`. It does not import the request validators. For that reason it stays green when tasks T015 and T016 connect the handlers and change the validators. It also tolerates the removal of the class `not_implemented`.
+- 25 deliberate defects in the contract and in the code each made at least one test fail. Examples are a removed header, a changed limit, a removed operation and a plain 404 for an unknown route.
+- One defect is not in that count: a changed default of `limit`. No test can see the default before a handler returns a page. Task T015 must prove the defaults through HTTP.
+- The official OpenAPI 3.1 schema (version 2022-10-07) reports no error for the document. Each example agrees with the schema next to it. The check used Python `jsonschema` 4.10.3 in isolated mode on 2026-11-27. [OpenAPI 3.1 schema](https://spec.openapis.org/oas/3.1/schema/2022-10-07)
+- `tsc --noEmit` passes.
+
+Staging of the run type. Five members of `ResearchRun` are optional: `usage`, `deadlineAt`, `limits`, `timings` and `coverage`. The service returns their data in task T025. The adapter omits a member until the service has its data. It does not return a zero or a placeholder.
+
+Work for later tasks:
+
+- T014: the run snapshot must return the effective configuration (`topic`, `depth`, `optimizeFor`, `harness`). `params` is a required member of `ResearchRun`, and events do not carry these values. The request hash of the idempotency key covers the same values.
+- T015: replace each `throw notImplemented(...)` in `src/api/routes.ts`, except the stream. Pass `principal.ownerId` to each service call. Map the application statuses to the public `status`. Read `stats` and `phase` from the events up to `eventWatermark`, so that the snapshot stays consistent. Map the typed error for an unavailable writer mode to `harness_unavailable`. Prove the defaults through HTTP: `limit` 20, `depth` `quick`, `optimizeFor` `balanced` and a trimmed `topic`. Keep `tests/api.openapi.test.ts` green when the contract changes. The planned write paths of T015 do not contain that file.
+- T016: implement the stream as the document describes it. Each frame has the lines `id:` and `data:` and no `event:` line. `after` wins over `Last-Event-ID`. The stream is the last pending handler. Remove the class `not_implemented` and the function `notImplemented` with it. The planned write paths of T016 do not contain `tests/api.openapi.test.ts`.
+- After T015 and T025: return `usage`, `deadlineAt`, `limits`, `timings` and `coverage` in each run response, and make the five members required. No task after T025 has `src/api` in its planned write paths. `GET /v1/capabilities` must also return the capabilities of the service (acceptance 7 of T025). At this revision the handler returns the constant `DEFAULT_CAPABILITIES`.
+- T026: the README and `.env.example` must document `DEEP_SPRINTER_API_KEY`. Acceptance 4 needs a JSON Schema validator for OpenAPI 3.1 in `bun test`. The package has no dependency for it.
+- T027: import `src/api/openapi.json` to derive the client types.
+
+Open questions:
+
+- The test suite has no JSON Schema validator, because the package has no dependency for it. `bun test` does not compare the examples of the document with their schemas. Task T026 needs this check for its acceptance 4.
+- Stream behavior through the deployment proxy is open. See the [API architecture research notes](/notes/deep-sprinter-api-architecture.md).
+- The Zod schemas of task T008 and the document describe the same public types. No test compares the two.
