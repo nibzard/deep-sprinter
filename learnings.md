@@ -137,7 +137,7 @@ Behavior of Absurd 0.5.1 that a coordinator design must know.
 - Each wait writes one checkpoint row. Each claim loads all checkpoint rows of the task before the handler starts. A `ctx.step` checkpoint does not bound this history. Only a new task starts without checkpoints.
 - `ctx.step` numbers the names in each invocation: `name`, `name#2`, and so on. A replayed handler must call the same steps in the same order.
 - An error that leaves a handler fails the run and uses one attempt. This includes an uncaught `TimeoutError`. The default of `maxAttempts` is 5.
-- The lease of a claimed task ends at the claim timeout. Absurd then fails the run and uses one attempt. With a claim timeout of 2 seconds, a restarted process started its first invocation 2.17 to 2.20 seconds after a kill.
+- The lease of a claimed task ends at the claim timeout. Absurd then fails the run and uses one attempt. With a claim timeout of 2 seconds, a restarted process started its first invocation 2.09 to 2.22 seconds after a kill in 18 runs on two servers.
 - `fatalOnLeaseTimeout` is `true` by default. It exits the whole process when one handler holds its claim for two times the claim timeout without a checkpoint or a heartbeat. The spike sets it to `false`.
 - `ctx.heartbeat()` fails with `FailedTask` after Absurd failed the run. It does not check which worker holds the claim.
 - Version 0.5.1 has no public run identifier, attempt number or wake reason on `TaskContext`. The private field `ctx.task` has them. The changelog on `main` lists `runID`, `taskName`, `queueName` and `attempt` on the task context as unreleased. [Issue 113](https://github.com/earendil-works/absurd/issues/113) · [Changelog](https://github.com/earendil-works/absurd/blob/main/CHANGELOG.md)
@@ -145,18 +145,28 @@ Behavior of Absurd 0.5.1 that a coordinator design must know.
 
 Results of the spike. The claim timeout is 2 seconds and the poll interval is 0.1 second.
 
-- The test file has nine tests, and 13 runs in a row passed. Seven scenarios kill the process with SIGKILL at one or two forced points and start a new process. In each scenario, every committed result applies once, and the run reaches a terminal state.
+- `absurd-coordinator.test.ts` has nine tests, and 13 runs in a row passed. Seven scenarios kill the process with SIGKILL at one or two forced points and start a new process. In each scenario, every committed result applies once, and the run reaches a terminal state. With the final code of the review repair, 6 of 6 runs passed on a local cluster and 12 of 12 runs on the compose database of the quickstart.
 - The completion transaction holds a share lock on the run row. The coordinator round holds an exclusive lock. With these two locks, no completion is lost. The negative control without the locks loses one signal. Only the deadline timer applies that result.
 - A second process can take over a run while the first process stopped inside a transaction or between two statements. The stopped invocation writes nothing after the take-over. The spike fences each invocation with an epoch, and it renews the lease in the transaction that changes the epoch.
-- A completion applied 97 ms after its commit on average, because the worker polls. The terminal round came 72 ms after the deadline.
+- A completion applied 97 ms after its commit on average, because the worker polls. The terminal round came 72 ms after the deadline. In the 18 runs with the final code, the mean was 96 to 104 ms, and the terminal round came 12 to 110 ms after the deadline.
 
-Replay history. The run has 25 results.
+Replay history. The run has 25 results. Both servers gave these rows.
 
 | Coordinator style | Waits in one task | Coordinator tasks | Rows that the last wake loads | Rows loaded in total |
 | --- | --- | ---: | ---: | ---: |
 | One task, each round and each wait in `ctx.step` | Not limited | 1 | 74 | 950 |
 | One task, a plain wait after each round | Not limited | 1 | 25 | 325 |
 | A new task after each 4 waits | 4 | 7 | 4 | 61 |
+
+Test database of the spike.
+
+- `TEST_DATABASE_URL` names a PostgreSQL server on the same machine for the private database of the test. `bun run test` reads the variable from the `.env` file, and an exported variable has priority. With the variable, the test creates and drops its database on that server and needs no PostgreSQL server binaries. The compose database of the quickstart is one option. [Bun environment variables](https://bun.com/docs/runtime/environment-variables)
+- The test refuses a server on another host before it connects. It reads the host with `pg`, so the `host` parameter of the URL and `PGHOST` cannot avoid the check.
+- The cleanup of an interrupted test runs `spikes/absurd-coordinator/testing/drop-database.ts` with Bun. It needs no `psql`. `testing/pg.test.ts` has four tests for the private database and its cleanup, so `bun run test` at the root runs 13 spike tests.
+- `.github/workflows/ci.yml` starts a PostgreSQL 17 service and sets `TEST_DATABASE_URL`. The steps of the workflow passed in a local rehearsal in a clean checkout. GitHub Actions did not run the workflow on 2026-11-27.
+- Bun 1.4.4 prints no line for a test that passes. The lines `N pass` and `N fail`, the line `Ran N tests across M files`, and the exit code show the result of a run. A check that needs a `(pass)` line fails for each passing run.
+- The private database has `synchronous_commit` off, as the throwaway cluster has. A commit then returns without a wait for the write-ahead log on the disk. With the setting `on`, one terminal round came 1954 ms after the deadline on a loaded machine, and the limit is 1000 ms. In the same hour, a monitor of the host disk measured fsync waits of 1.9 to 5.1 seconds, and the statement log of the database container showed a commit of 2680 ms. In a private test container with a delay of 1500 ms on each flush of the log, the deadline scenario gave these results. Without the setting, the terminal round came 5053 to 9536 ms after the deadline in 3 rounds. With the setting, it came 17 to 113 ms after the deadline in 6 rounds. With the setting, the two spike test files passed on that server. [PostgreSQL: synchronous_commit](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)
+- Absurd stores the result of a handler after the commit of its last round. A test that reads the state of a task must wait for the exit of the process. The test of the coalesced completions read the state too early in 3 of 6 runs on the compose database. It now waits for the exit of the node. Its assertions did not change.
 
 Assumptions of `spec.md` §7.1 that the spike confirmed or showed as incomplete.
 

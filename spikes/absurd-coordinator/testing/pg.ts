@@ -18,7 +18,7 @@ import { registerCleanup, resourcePrefix, sh } from "./resources";
 export interface PrivateDatabase {
   name: string;
   url: string;
-  /** The `postgres` database of the same server. It creates and drops `name`. */
+  /** The URL of the server. Its connections create and drop `name`. */
   adminUrl: string;
   /** True when the test started the PostgreSQL server. */
   ownsServer: boolean;
@@ -26,7 +26,7 @@ export interface PrivateDatabase {
 }
 
 export interface PrivateDatabaseOptions {
-  /** A local test server to use instead of a new throwaway cluster. */
+  /** A local test server to use instead of a new throwaway cluster. `TEST_DATABASE_URL` is the default. */
   serverUrl?: string;
   /** A suffix that tells databases of parallel test files apart. */
   suffix?: string;
@@ -34,6 +34,16 @@ export interface PrivateDatabaseOptions {
 
 const MARKER = "looper-resource-prefix";
 const OWNER = "looper-resource";
+
+/** A connection URL of a local test server. With it, the test needs no PostgreSQL server binaries. */
+const SERVER_VARIABLE = "TEST_DATABASE_URL";
+const SERVER_READY_MS = 20_000;
+// The Looper cleanup has a limit of 30 seconds, so a connection must not wait longer.
+export const ADMIN_CONNECT_MS = 5_000;
+/** Drops a private database for the Looper cleanup script. */
+const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
+/** Hosts of this machine: a socket directory, a loopback address, or `localhost`. */
+const LOCAL_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -58,9 +68,40 @@ function postgresBinDir(): string | null {
   return null;
 }
 
-function isAdminUrlLocal(url: URL): boolean {
-  if (!url.hostname) return true;
-  return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+/** The connection URL of the test server in `TEST_DATABASE_URL`. Empty when the variable is empty. */
+function serverFromEnvironment(): string {
+  return process.env.TEST_DATABASE_URL?.trim() ?? "";
+}
+
+/** The URL for an error message. The password is not shown. */
+function displayUrl(url: URL): string {
+  if (url.password) url.password = "***";
+  return url.toString();
+}
+
+/**
+ * Checks the URL of the test server and returns it.
+ *
+ * The server must be on this machine, because the test creates and drops a database on it. `pg`
+ * takes the host from the URL, from the `host` parameter of the URL, or from `PGHOST`. The check
+ * reads the host from `pg`, so none of the three can point to another host.
+ */
+function checkServerUrl(connectionString: string): URL {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    throw new Error(`${SERVER_VARIABLE} is not a connection URL. Use postgresql://USER:PASSWORD@127.0.0.1:PORT/DATABASE`);
+  }
+  if (url.protocol !== "postgresql:" && url.protocol !== "postgres:") {
+    throw new Error(`${SERVER_VARIABLE} must start with postgresql://`);
+  }
+  const { host } = new pg.Client({ connectionString });
+  const local = String(host).split(",").every((entry) => LOCAL_HOSTS.has(entry.trim()) || entry.trim().startsWith("/"));
+  if (!local) {
+    throw new Error(`The spike creates and drops a private database, so the test server must be local: ${displayUrl(url)}`);
+  }
+  return url;
 }
 
 async function waitForServer(connectionString: string, timeoutMs: number): Promise<void> {
@@ -122,7 +163,8 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-async function startOwnCluster(prefix: string, logDir: string): Promise<OwnCluster> {
+/** Starts a throwaway cluster under its own directory. `name` tells the clusters of test files apart. */
+async function startOwnCluster(prefix: string, logDir: string, name: string): Promise<OwnCluster> {
   const bin = postgresBinDir();
   if (!bin) {
     throw new Error(
@@ -130,12 +172,12 @@ async function startOwnCluster(prefix: string, logDir: string): Promise<OwnClust
         "or install the PostgreSQL server binaries (for example /usr/lib/postgresql/16/bin).",
     );
   }
-  const dir = join(logDir, `${prefix}-pg`);
+  const dir = join(logDir, `${name}-pg`);
   const dataDir = join(dir, "data");
   stopClusterAtPath(dir, dataDir, prefix);
 
   registerCleanup(
-    `${prefix}-absurd-pg`,
+    `${name}-pg`,
     `
 _absurd_pg_dir=${sh(dir)}
 _absurd_pg_data=${sh(dataDir)}
@@ -221,7 +263,8 @@ async function stopOwnCluster(cluster: OwnCluster): Promise<void> {
 }
 
 async function withAdmin<T>(adminUrl: string, run: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: adminUrl });
+  // The timeout stops a wait on a server that stopped. The cleanup of an interrupted test uses it.
+  const client = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: ADMIN_CONNECT_MS });
   await client.connect();
   try {
     return await run(client);
@@ -238,12 +281,43 @@ async function ownerOf(client: pg.Client, name: string): Promise<string | null> 
   return result.rows[0]?.owner ?? null;
 }
 
+/** Drops the private database `name` on a connection to its server, when the owner comment is `owner`. */
+export async function dropPrivateDatabase(client: pg.Client, name: string, owner: string): Promise<void> {
+  if ((await ownerOf(client, name)) === owner) await client.query(`drop database if exists "${name}" with (force)`);
+}
+
+/**
+ * True when no PostgreSQL server answers at the address, so a private database there is out of
+ * reach. A server that answers refuses with a code of five characters, for example `28P01`.
+ */
+export function isServerGone(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code);
+}
+
+/**
+ * The cleanup block for a database on a server that stays up. An interrupted test leaves that
+ * database. The block runs the drop entry, which needs Bun and no PostgreSQL client tool.
+ */
+function databaseCleanupBlock(adminUrl: string, name: string, owner: string): string {
+  return `
+# The database ${name} stays on the test server when a test stops before its end.
+# The entry drops it only when the owner comment of the database names this operation.
+_absurd_drop=${sh(DROP_ENTRY)}
+if [ -f "$_absurd_drop" ]; then
+  command -v bun >/dev/null 2>&1 || export PATH="\${HOME:-}/.bun/bin:$PATH"
+  bun "$_absurd_drop" --server ${sh(adminUrl)} --database ${sh(name)} --owner ${sh(owner)} || true
+fi
+`;
+}
+
 /**
  * Creates a database with a name that starts with the resource prefix.
  *
- * With a local server URL it creates only the database. Without one it starts a throwaway
- * PostgreSQL cluster under the temporary directory. Cleanup is registered before each resource
- * is created.
+ * The server is `options.serverUrl`, or else the server in `TEST_DATABASE_URL`. That server must be
+ * on this machine. With a server, only the database is private, and `close` drops it. Without a
+ * server, a throwaway PostgreSQL cluster starts under the temporary directory. Cleanup is
+ * registered before each resource is created.
  */
 export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}): Promise<PrivateDatabase> {
   const prefix = resourcePrefix();
@@ -251,28 +325,23 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
   const owner = `${OWNER}:${prefix}`;
 
   let cluster: OwnCluster | null = null;
-  let adminUrl = options.serverUrl;
+  let adminUrl = options.serverUrl ?? serverFromEnvironment();
   if (!adminUrl) {
-    cluster = await startOwnCluster(prefix, process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir());
+    cluster = await startOwnCluster(prefix, process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir(), name);
     adminUrl = cluster.adminUrl;
-  } else if (!isAdminUrlLocal(new URL(adminUrl))) {
-    throw new Error(`The spike creates and drops a private database, so the test server must be local: ${adminUrl}`);
-  }
-
-  // A database on a server that stays up is dropped by the cleanup script when the test cannot do it.
-  // The cleanup of a throwaway cluster removes its databases with the directory.
-  if (!cluster) {
-    registerCleanup(
-      `${prefix}-absurd-db`,
-      `
-if command -v psql >/dev/null 2>&1; then
-  _absurd_db_owner="$(psql ${sh(adminUrl)} -Atc "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='${name}'" 2>/dev/null || true)"
-  if [ "$_absurd_db_owner" = ${sh(owner)} ]; then
-    psql ${sh(adminUrl)} -Atc 'drop database if exists "${name}" with (force)' >/dev/null 2>&1 || true
-  fi
-fi
-`,
-    );
+  } else {
+    const server = checkServerUrl(adminUrl);
+    registerCleanup(`${name}-db`, databaseCleanupBlock(adminUrl, name, owner));
+    // The server can be a database container that started a moment ago.
+    try {
+      await waitForServer(adminUrl, SERVER_READY_MS);
+    } catch (error) {
+      throw new Error(
+        `The test server ${displayUrl(server)} did not accept a connection in ${SERVER_READY_MS} ms. ` +
+          `Start it, or unset ${SERVER_VARIABLE} so that the test starts a throwaway cluster from the PostgreSQL server binaries.`,
+        { cause: error },
+      );
+    }
   }
 
   const url = new URL(adminUrl);
@@ -285,6 +354,9 @@ fi
     }
     await client.query(`create database "${name}"`);
     await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
+    // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
+    // makes each wake as slow as the disk. The setting ends with the database.
+    await client.query(`alter database "${name}" set synchronous_commit = off`);
   });
 
   return {
@@ -293,9 +365,7 @@ fi
     adminUrl,
     ownsServer: cluster !== null,
     async close() {
-      await withAdmin(adminUrl, async (client) => {
-        if ((await ownerOf(client, name)) === owner) await client.query(`drop database "${name}" with (force)`);
-      }).catch((error: unknown) => {
+      await withAdmin(adminUrl, (client) => dropPrivateDatabase(client, name, owner)).catch((error: unknown) => {
         if (!cluster) console.error(`cannot drop ${name}: ${String(error)}`);
       });
       if (cluster) await stopOwnCluster(cluster);

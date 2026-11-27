@@ -5,9 +5,11 @@
 ## Requirements
 
 - Bun 1.4.4 or later. The root `package.json` has `absurd-sdk` 0.5.1 and `pg` 8.23.1 as development dependencies.
-- PostgreSQL server binaries on the machine, for example in `/usr/lib/postgresql/16/bin`. The test selects the newest version. Set `SPIKE_PG_BIN` to select a directory.
-- Without server binaries, set `TEST_DATABASE_URL` to a local test server. The test refuses a server on another host, because it creates and drops a database there.
-- No credential. The test spends nothing.
+- A PostgreSQL server for the private database of the test. The test needs one of these:
+  - `TEST_DATABASE_URL` names a server on the same machine, for example the compose database of the quickstart in `README.md`. `bun run test` reads the variable from the `.env` file. The test needs no PostgreSQL installation on the machine. The variable has priority over the server binaries.
+  - PostgreSQL server binaries on the machine, for example in `/usr/lib/postgresql/16/bin`. The test selects the newest version. Set `SPIKE_PG_BIN` to select a directory.
+- The test refuses a server on another host, because it creates and drops a database there. It reads the host with `pg`, so the `host` parameter of the URL and `PGHOST` cannot point to another host.
+- No credential of a paid service. The test spends nothing.
 
 ## Commands
 
@@ -15,18 +17,19 @@ Run the commands from the repository root.
 
 1. Install: `bun install --frozen-lockfile`.
 2. Typecheck: `./node_modules/.bin/tsc --noEmit -p spikes/absurd-coordinator/tsconfig.json`.
-3. Test: `bun test spikes/absurd-coordinator`. A run takes about 22 seconds. `bun test` at the root also runs this file.
+3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes about 23 seconds. `bun run test` at the root also runs these files.
 4. Start one coordinator process by hand: `bun run spikes/absurd-coordinator/lib/process.ts --database URL --run RUN_ID --worker-id NAME`. The process stops with exit code 0 when its run is terminal.
 
 ## Private database
 
-The test uses a database that only it uses. The database name starts with `LOOPER_RESOURCE_PREFIX`, or with `absurd_spike_<pid>` when that variable is not set.
+Each test file uses a database that only it uses. The database name starts with `LOOPER_RESOURCE_PREFIX`, or with `absurd_spike_<pid>` when that variable is not set.
 
-- Without `TEST_DATABASE_URL`, the test starts a throwaway PostgreSQL cluster under `SPIKE_TMPDIR`, `TMPDIR` or the system temporary directory. The cluster listens on a free port of `127.0.0.1`. The test stops the cluster and removes its directory at the end.
-- With `TEST_DATABASE_URL`, the test creates the database `<prefix>_absurd` on that server and drops it at the end.
+- Without `TEST_DATABASE_URL`, each test file starts a throwaway PostgreSQL cluster under `SPIKE_TMPDIR`, `TMPDIR` or the system temporary directory. The cluster listens on a free port of `127.0.0.1`. The test stops the cluster and removes its directory at the end.
+- With `TEST_DATABASE_URL`, each test file creates its database on that server and drops it at the end. `absurd-coordinator.test.ts` uses `<prefix>_absurd`. `testing/pg.test.ts` uses `<prefix>_harness`, and its checks use `<prefix>_probe`.
 - The test applies `schema/absurd-0.5.1.sql` to the new database. That file is a copy of `sql/absurd.sql` at tag `0.5.1` of the Absurd repository, which uses the Apache-2.0 license. Apply it once to each database. A second application fails, because the file has plain `create function` statements.
+- Each session of the private database has `synchronous_commit` set to `off`. The throwaway cluster has the same setting. A commit then returns without a wait for the write-ahead log on the disk. The tests measure when a coordinator wakes, so a slow disk adds its latency to each commit. With the setting `on`, one deadline wake came 1.95 seconds late on a loaded machine, and the limit is 1 second. A crash of the server can lose the last commits of that database. The tests stop only the processes of the node, and each run starts with a new database.
 
-When `LOOPER_RESOURCE_CLEANUP_FILE` is set, the test adds one block to that file before it creates each resource. Each block checks ownership and passes when its resource is gone.
+When `LOOPER_RESOURCE_CLEANUP_FILE` is set, the test adds one block to that file before it creates each resource. Each block checks ownership and passes when its resource is gone. The block for a database on a server that stays up runs `bun testing/drop-database.ts`. It needs Bun and no PostgreSQL client tool, so it also works on a machine that has only Docker. When that server stopped, the entry passes without output. When the server runs and the entry cannot drop the database, it prints the reason.
 
 ## Protocol
 
@@ -71,6 +74,13 @@ The run uses two queues: `spike_c_<run ID>` for the coordinator and `spike_w_<ru
 | Replay history | The checkpoint rows that each wake loads, for three coordinator styles. |
 | Absurd primitives | A task spawn shares the transaction of an application write. A rollback leaves no task. A repeated key returns the first task and ignores the new parameters. An event keeps the payload of its first emit. |
 
+`testing/pg.test.ts` has four tests for the private database. The root command `bun run test` runs them also.
+
+- `TEST_DATABASE_URL` names the server of the test. The test refuses a server on another host before it connects: in the URL, in the `host` parameter of the URL, and in `PGHOST`.
+- The test creates its database on the local server and drops it at the end.
+- The test keeps a database of another operation. It replaces a database of the same name that belongs to this operation, which an interrupted run left.
+- The registered cleanup block drops the database of an interrupted test. It runs with Bun as its only tool, so it needs no `psql`. The entry of the block passes without output when the server stopped. It reports a database that it cannot drop on a running server.
+
 The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
 
 | Forced point | Where the process stops |
@@ -85,9 +95,9 @@ The forced points are the values of `--hold POINT@N`. The process stops at the N
 
 ## Results of 2026-11-27
 
-The test prints these tables. One run on a local PostgreSQL 16 cluster gave these values.
+The test prints these tables. The values are the ranges of 6 runs on a local PostgreSQL 16 cluster and of 12 runs on the compose database of the quickstart (PostgreSQL 17 in Docker). Each run started with a new database.
 
-Replay history. The run has 25 results, so the coordinator waits 24 times after its start round.
+Replay history. The run has 25 results, so the coordinator waits 24 times after its start round. Both servers gave these rows.
 
 | Style | Waits in one task | Coordinator tasks | Rows that the last wake loads | Rows loaded in total |
 | --- | --- | ---: | ---: | ---: |
@@ -97,12 +107,14 @@ Replay history. The run has 25 results, so the coordinator waits 24 times after 
 
 Timing. The claim timeout is 2 seconds and the poll interval is 0.1 second.
 
-| Measurement | Value |
-| --- | --- |
-| Kill of the process to the first entry of the restarted process | 2.17 to 2.20 seconds |
-| Same, when the next coordinator task is pending after a continuation | 0.05 to 0.06 seconds |
-| Commit of a completion to the round that applies it, mean | 0.10 seconds |
-| Deadline to the terminal round | 0.07 seconds |
+| Measurement | Local cluster | Compose database |
+| --- | --- | --- |
+| Kill of the process to the first entry of the restarted process | 2.09 to 2.20 seconds | 2.10 to 2.22 seconds |
+| Same, when the next coordinator task is pending after a continuation | 0.05 to 0.08 seconds | 0.07 to 0.10 seconds |
+| Commit of a completion to the round that applies it, mean | 0.10 seconds | 0.10 seconds |
+| Deadline to the terminal round | 0.07 seconds | 0.01 to 0.11 seconds |
+
+With `synchronous_commit` on, a synchronous commit that meets a stall of the disk delays the terminal round. One run on a loaded machine had a terminal round 1.95 seconds after the deadline.
 
 ## What the spike does not cover
 

@@ -812,13 +812,15 @@ describe("wake-up protocol", () => {
         [1, 0, "continue"],
         [1, 1, "completed"],
       ]);
+      // Absurd stores the result of a handler after the commit of its last round. The node exits
+      // when each task of the run is terminal, so the states of the tasks are final after its exit.
+      expect(await within(node.exited, 15_000, "exit of the node")).toBe(EXIT_TERMINAL);
       const tasks = (await coordinatorTasks(runId)).map((task) => [task.state, (task.completed_payload as { kind: string }).kind]);
       expect(tasks).toEqual([
         ["completed", "handover"],
         ["completed", "terminal"],
       ]);
       await expectClean(runId);
-      expect(await within(node.exited, 15_000, "exit of the node")).toBe(EXIT_TERMINAL);
     });
   }, SLOW);
 });
