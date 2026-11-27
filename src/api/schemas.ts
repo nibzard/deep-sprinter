@@ -1,0 +1,175 @@
+import type { ApiDepth, MassivelyParallelHarness, OptimizeFor, ReportWriterMode } from '../research/runs/index';
+import { ProblemError } from './problems';
+
+const DEPTHS: Record<ApiDepth, true> = { quick: true, deep: true };
+const GOALS: Record<OptimizeFor, true> = { latency: true, balanced: true, quality: true };
+const WRITER_MODES: Record<ReportWriterMode, true> = { default: true, sota: true };
+
+const DEFAULT_DEPTH: ApiDepth = 'quick';
+const DEFAULT_GOAL: OptimizeFor = 'balanced';
+
+const RUNNABLE_HARNESS_TYPE = 'massively_parallel';
+/** What an omitted `harness` and `harness.type: auto` select, by `optimizeFor`, as in the API that `/v1` continues. */
+const AUTO_HARNESS_BY_GOAL: Record<OptimizeFor, string> = {
+  latency: 'fixed_team',
+  balanced: 'campaign_pulses',
+  quality: 'redundant_fanout',
+};
+
+const HARNESS_TYPES: Record<string, true> = {
+  auto: true,
+  single_agent: true,
+  campaign_pulses: true,
+  fixed_team: true,
+  async_subagents: true,
+  orchestrator_blocking_subagents: true,
+  redundant_fanout: true,
+  [RUNNABLE_HARNESS_TYPE]: true,
+};
+
+const REQUEST_FIELDS = new Set(['topic', 'depth', 'optimizeFor', 'harness']);
+
+type FieldCheck = (value: unknown, field: string) => unknown;
+
+const HARNESS_FIELD_CHECKS: Record<string, FieldCheck> = {
+  reportWriterMode: (value, field) => oneOf(value, field, WRITER_MODES),
+  maxBranches: positiveInteger,
+  maxSearchRequests: positiveInteger,
+  researchDeadlineMs: positiveInteger,
+  maxCostUsd: positiveNumber,
+  maxWallClockMs: positiveInteger,
+};
+
+const DEFAULT_PAGE_LIMIT = 20;
+const MAX_PAGE_LIMIT = 100;
+const IDEMPOTENCY_KEY_MIN_LENGTH = 8;
+
+interface CreateRunRequest {
+  topic: string;
+  depth: ApiDepth;
+  optimizeFor: OptimizeFor;
+  harness: MassivelyParallelHarness;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function oneOf<T extends string>(value: unknown, field: string, allowed: Record<T, true>): T {
+  if (typeof value === 'string' && Object.hasOwn(allowed, value)) return value as T;
+  throw new ProblemError('bad_request', `${field} must be one of ${Object.keys(allowed).join(', ')}`);
+}
+
+function positiveNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new ProblemError('bad_request', `${field} must be a positive number`);
+  }
+  return value;
+}
+
+function positiveInteger(value: unknown, field: string): number {
+  const number = positiveNumber(value, field);
+  if (!Number.isInteger(number)) throw new ProblemError('bad_request', `${field} must be an integer`);
+  return number;
+}
+
+function harnessUnavailable(harness: string | null, goal: OptimizeFor): ProblemError {
+  const fix = `Set harness.type to ${RUNNABLE_HARNESS_TYPE}.`;
+  let detail: string;
+  if (harness === null || harness === 'auto') {
+    const selected = AUTO_HARNESS_BY_GOAL[goal];
+    const selector = harness === null ? 'An omitted harness' : 'The auto harness';
+    detail = `${selector} selects ${selected}. This deployment cannot run ${selected}. ${fix}`;
+  } else {
+    detail = `This deployment cannot run the ${harness} harness. ${fix}`;
+  }
+  return new ProblemError('harness_unavailable', detail, {
+    harness,
+    supportedHarnesses: [RUNNABLE_HARNESS_TYPE],
+  });
+}
+
+function validateHarness(value: unknown, goal: OptimizeFor): MassivelyParallelHarness {
+  if (value === undefined) throw harnessUnavailable(null, goal);
+  if (!isRecord(value)) throw new ProblemError('bad_request', 'harness must be an object');
+
+  const type = value.type;
+  if (typeof type !== 'string' || !Object.hasOwn(HARNESS_TYPES, type)) {
+    throw new ProblemError('bad_request', 'harness.type is invalid');
+  }
+  if (type !== RUNNABLE_HARNESS_TYPE) throw harnessUnavailable(type, goal);
+
+  const harness: MassivelyParallelHarness = { type: RUNNABLE_HARNESS_TYPE };
+  for (const [field, raw] of Object.entries(value)) {
+    if (field === 'type' || raw === undefined) continue;
+    const check = Object.hasOwn(HARNESS_FIELD_CHECKS, field) ? HARNESS_FIELD_CHECKS[field] : undefined;
+    if (check === undefined) throw new ProblemError('bad_request', `Unknown field harness.${field}`);
+    const checked = check(raw, `harness.${field}`);
+    if (checked !== undefined) Object.assign(harness, { [field]: checked });
+  }
+  return harness;
+}
+
+export function validateCreateRunRequest(body: unknown): CreateRunRequest {
+  if (!isRecord(body)) throw new ProblemError('bad_request', 'Request body must be a JSON object');
+  for (const field of Object.keys(body)) {
+    if (!REQUEST_FIELDS.has(field)) throw new ProblemError('bad_request', `Unknown field ${field}`);
+  }
+
+  const topic = body.topic;
+  if (typeof topic !== 'string' || topic.trim() === '') {
+    throw new ProblemError('bad_request', 'topic is required');
+  }
+
+  const goal = body.optimizeFor === undefined ? DEFAULT_GOAL : oneOf(body.optimizeFor, 'optimizeFor', GOALS);
+  return {
+    topic: topic.trim(),
+    depth: body.depth === undefined ? DEFAULT_DEPTH : oneOf(body.depth, 'depth', DEPTHS),
+    optimizeFor: goal,
+    harness: validateHarness(body.harness, goal),
+  };
+}
+
+export async function readJsonBody(request: Request): Promise<unknown> {
+  const contentType = request.headers.get('Content-Type') ?? '';
+  if (!contentType.toLowerCase().startsWith('application/json')) {
+    throw new ProblemError('unsupported_media_type', 'Content-Type must be application/json');
+  }
+  try {
+    return await request.json();
+  } catch {
+    throw new ProblemError('bad_request', 'Request body must be valid JSON');
+  }
+}
+
+export function requireIdempotencyKey(request: Request): string {
+  const value = request.headers.get('Idempotency-Key')?.trim() ?? '';
+  if (value === '') throw new ProblemError('bad_request', 'Idempotency-Key header is required');
+  if (value.length < IDEMPOTENCY_KEY_MIN_LENGTH) {
+    throw new ProblemError('bad_request', `Idempotency-Key must be at least ${IDEMPOTENCY_KEY_MIN_LENGTH} characters`);
+  }
+  return value;
+}
+
+function digitsOnly(value: string): number | null {
+  if (!/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+export function parseLimit(value: string | null): number {
+  if (value === null || value === '') return DEFAULT_PAGE_LIMIT;
+  const limit = digitsOnly(value);
+  if (limit === null || limit < 1 || limit > MAX_PAGE_LIMIT) {
+    throw new ProblemError('bad_request', `limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
+  }
+  return limit;
+}
+
+/** Reads an event cursor. The result is `undefined` when the value is omitted or empty. */
+export function parseEventCursor(value: string | null, name = 'after'): number | undefined {
+  if (value === null || value === '') return undefined;
+  const cursor = digitsOnly(value);
+  if (cursor === null) throw new ProblemError('bad_request', `${name} must be a non-negative integer`);
+  return cursor;
+}
