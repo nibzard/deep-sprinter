@@ -70,3 +70,42 @@ Checked on 2026-11-27. Commands, counts and open questions are in the [licensing
 - Copying or adapting upstream code, prompts, tests or the evaluator also waits for the operator. A root `LICENSE` file waits too. Until then, read upstream as a reference and write independent code from the written behavior.
 - Safe now without that decision: reading and citing upstream, and using the two datasets. Running the unmodified upstream checkout outside this repository for local benchmarking is also safe now. Commit no upstream file.
 - Three drafts that are not published are in `docs/attribution/`. They are a license text, an attribution notice and an inquiry to the upstream maintainer. Task T003 uses the inquiry. Task T083 uses the license and notice drafts.
+
+### Hosted provider measurement
+
+Measured on 2026-11-27 against the live endpoints with the script `eval/spikes/provider-throughput.ts` (task T004). The [provider throughput report](eval/reports/pre-m1-provider-throughput.md) has the results, the raw data and the request settings. The [provider research notes](/notes/deep-sprinter-provider-throughput.md) have the sources and the open questions.
+
+Reasoning modes of `spec.md` §5.1 on the deployed model. The research model is Cerebras `qwen-3.8-27b` with the `system_fingerprint` `fp_ff5ec369fa997e38c79b`.
+
+- The model accepts `reasoning_effort` `none`, `low`, `medium` and `high`. These are the four efforts of the `spec.md` §5.1 limits table. Each row of that table gave 12 valid answers of 12 with its completion budget.
+- The model rejects `minimal`, `xhigh` and `max` with HTTP 400. The error message for an unknown value lists these three values, but the model does not accept them.
+- Send `reasoning_effort` on each call. The provider does not require the field. The model page of the provider states that reasoning defaults to `high`. Without the field, 9 of 12 extraction answers stopped at the limit of 1,536 tokens.
+- Reasoning tokens are completion tokens. They use the completion budget of the row.
+- `enable_thinking`, `thinking_budget` and `preserve_thinking` give HTTP 400. `reasoning_format: "raw"` moves the reasoning into `content`, so the content is not valid JSON.
+- An extraction call with `low` takes 575 to 626 ms at p50. It takes 710 to 933 ms at p95. This holds from 4 to 32 streams. Time to the first token is 279 to 349 ms at p50.
+
+Structured output of `spec.md` §5.1 on the deployed model.
+
+- `response_format` accepts `json_object` and `json_schema`. `json_schema` accepts `strict: true`, `strict: false` and an omitted `strict`, with and without a stream.
+- Use `strict: true`. With `strict: false`, one answer broke a `minimum` constraint and one answer broke a `maxLength` constraint. The sample has one request per constraint.
+- The root of the schema must be an object with `properties`. Set `additionalProperties: false` on the root and on each nested object. A nesting depth of 10 is accepted. A depth of 12 is rejected.
+- The API accepts an enum, optional fields, number bounds, `anyOf` and `type: [string, null]`. It also accepts string `pattern`, `format`, `minLength` and `maxLength`. It also accepts array `minItems` and `maxItems`, and a local `$ref` with `$defs`.
+- The API rejects `const`, `oneOf`, `allOf`, `nullable: true`, `if` and `then`. It also rejects `patternProperties`, `uniqueItems`, `minProperties`, `maxProperties` and `prefixItems`. It rejects an array without `items`, and a recursive or external `$ref`.
+- Each schema keyword has one request in the sample. The report has the table of all 43 probes.
+
+Capacity, errors and price.
+
+- The token limit of the account bounds the throughput. The response headers report 150,000 tokens per minute. One extraction call uses about 1,120 tokens.
+- At admission, the account reserves the prompt estimate plus the completion limit, up to 16,384 tokens. An omitted limit also reserves 16,384 tokens. Send a small `max_completion_tokens` on each call.
+- A burst of 256 requests on 32 streams got 140 answers with HTTP 200 and 116 answers with HTTP 429. A 429 answer has the code `token_quota_exceeded` and `retry-after` of 59 or 60 seconds.
+- A request that the API rejects after admission keeps its reservation. After three such requests, the account was full again about 18 seconds later. Validate the request fields and the schema on the client before a call.
+- Jev answers arrive in 174 to 186 ms at p50 and in 194 to 250 ms at p95. This holds up to 32 streams. A batch of three questions in one request has the same latency.
+- The live prices on 2026-11-27 are $0.99 per million Qwen input tokens and $1.49 per million Qwen output tokens. Jev costs $0.042 per million input tokens. These rates are 1.5 to 2 times the illustrative Qwen rates of `spec.md` §12.2.
+
+Assumptions of `spec.md` that the measurement confirmed or showed as incomplete.
+
+- Confirmed: each row of the limits table in `spec.md` §5.1 is sufficient for its role. Each row gave 12 valid answers of 12.
+- Confirmed: `spec.md` §5.1 asks for constrained JSON output. The deployed model supports it with a strict schema and a stream.
+- Confirmed: the provider uses the requested maximum completion tokens for admission, as `spec.md` §7.2 expects.
+- Incomplete: `spec.md` §5.1 must require `reasoning_effort` on each call. The provider does not require the field, and a call without it truncates.
+- Incomplete: `spec.md` §7.1 gives 32 research model calls in flight as an example. The account limit permits about 134 extraction calls per minute.
