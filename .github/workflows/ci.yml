@@ -12,6 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
+      - name: Install root dependencies
+        run: bun install --frozen-lockfile
+      - name: Install web client dependencies
+        run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Typecheck root package and web client
+        run: bun run typecheck
+      - name: Test root package and web client
+        run: bun run test
