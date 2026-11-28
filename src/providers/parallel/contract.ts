@@ -1,0 +1,317 @@
+import { z } from 'zod';
+import { safeParseContract } from '../../service/validation/errors';
+import { CONTRACT_LIMITS } from '../../service/validation/limits';
+import { ruleIssue, SourceUrlSchema, text } from '../../service/validation/primitives';
+import { ProviderError, type ProviderCallSite } from '../errors';
+import type { SearchResult } from '../index';
+import { PROVIDER_LIMITS } from '../requests';
+import { isSourceUrl, sourceUrlProblem } from '../sources';
+
+const MONEY = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const AT_LEAST_ONE = z.int().positive();
+const NAME = text(64);
+
+/** An endpoint of the provider: a link that the contract permits, without a query and without a fragment. */
+const ENDPOINT = z.string().check((ctx) => {
+  const link = safeParseContract(SourceUrlSchema, ctx.value);
+  if (!link.success) {
+    // The rule of a source link states its reason, for example `unsafe_uri_scheme` or `url_with_credentials`.
+    for (const issue of link.error.issues) ctx.issues.push(ruleIssue(ctx.value, [], issue.reason, issue.message));
+    return;
+  }
+  const url = new URL(ctx.value);
+  if (url.search !== '' || url.hash !== '') {
+    ctx.issues.push(ruleIssue(ctx.value, [], 'invalid_url', 'An endpoint must have no query and no fragment'));
+  }
+});
+
+/**
+ * The configuration of the Parallel adapter: spec.md §4.4 asks that the mode names are configuration, and §7.2 and
+ * §12.2 that prices are deployment configuration. The limits are those of the service, and each is at most the
+ * limit of the port.
+ */
+export const ParallelConfigurationSchema = z
+  .strictObject({
+    searchEndpoint: ENDPOINT,
+    extractEndpoint: ENDPOINT,
+    /**
+     * For each mode of a `SearchRequest`, the name of the mode of the provider. A request without a mode takes
+     * `fast`.
+     */
+    modes: z.strictObject({ fast: NAME, deep: NAME }),
+    prices: z.strictObject({
+      effectiveDate: z.iso.date(),
+      /** For each mode name of the provider, the price of one search request. */
+      searchRequestMicroUsd: z.record(z.string(), MONEY),
+      /** The results that the price of one search request includes. */
+      includedResults: MONEY,
+      additionalResultMicroUsd: MONEY,
+      extractPageMicroUsd: MONEY,
+    }),
+    limits: z.strictObject({
+      queryChars: AT_LEAST_ONE.max(PROVIDER_LIMITS.queryChars),
+      maxResults: AT_LEAST_ONE.max(PROVIDER_LIMITS.maxResults),
+      urlsPerExtract: AT_LEAST_ONE.max(PROVIDER_LIMITS.urlsPerExtract),
+    }),
+    timeouts: z.strictObject({ searchMs: AT_LEAST_ONE, extractMs: AT_LEAST_ONE }),
+    /** The names of the headers of an answer that state the rate limit and the quota. */
+    headers: z.strictObject({ rateLimit: z.array(NAME), quota: z.array(NAME) }),
+  })
+  .check((ctx) => {
+    const { modes, prices } = ctx.value;
+    // The adapter states an estimate for each call, so each mode that it can send must have a price.
+    for (const [mode, name] of Object.entries(modes)) {
+      if (prices.searchRequestMicroUsd[name] === undefined) {
+        ctx.issues.push(
+          ruleIssue(
+            ctx.value,
+            ['prices', 'searchRequestMicroUsd'],
+            'inconsistent_fields',
+            `The price list must state the price of the mode "${name}" of modes.${mode}`,
+          ),
+        );
+      }
+    }
+  });
+
+export type ParallelConfiguration = z.output<typeof ParallelConfigurationSchema>;
+export type ParallelPrices = ParallelConfiguration['prices'];
+
+/**
+ * The configuration that the public documentation of Parallel stated on 2026-11-28: the endpoints and the request
+ * fields of the v1 API, the four modes, the prices and the limits. No call to the live API confirmed it.
+ */
+export const DOCUMENTED_PARALLEL_CONFIGURATION: ParallelConfiguration = deepFreeze({
+  searchEndpoint: 'https://api.parallel.ai/v1/search',
+  extractEndpoint: 'https://api.parallel.ai/v1/extract',
+  modes: { fast: 'fast', deep: 'advanced' },
+  prices: {
+    effectiveDate: '2026-11-28',
+    searchRequestMicroUsd: { turbo: 1_000, fast: 1_000, basic: 5_000, advanced: 5_000 },
+    includedResults: 10,
+    additionalResultMicroUsd: 1_000,
+    extractPageMicroUsd: 1_000,
+  },
+  // The documentation states no limit of the characters of a query, so the limit of the port applies.
+  limits: { queryChars: PROVIDER_LIMITS.queryChars, maxResults: 20, urlsPerExtract: 20 },
+  timeouts: { searchMs: 15_000, extractMs: 60_000 },
+  // The documentation states the quota of each minute, and no header that states it. The names are the usual ones.
+  headers: {
+    rateLimit: [
+      'retry-after',
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'x-ratelimit-limit',
+      'x-ratelimit-remaining',
+      'x-ratelimit-reset',
+    ],
+    quota: [],
+  },
+});
+
+function deepFreeze<T>(value: T): T {
+  for (const member of Object.values(value as object)) {
+    if (typeof member === 'object' && member !== null) deepFreeze(member);
+  }
+  return Object.freeze(value);
+}
+
+// The contract of the provider refuses a member that it does not name in a request, and it can add a member to an
+// answer. So the schema of an answer drops a member that it does not know, and it refuses a known member of another
+// type. It names only the members that the adapter reads.
+const PAGE = {
+  url: z.string(),
+  title: z.string().nullable().optional(),
+  /** The estimated day of publication as `YYYY-MM-DD`. */
+  publish_date: z.string().nullable().optional(),
+  excerpts: z.array(z.string()),
+};
+
+const ParallelExtractPageSchema = z.object({ ...PAGE, full_content: z.string().nullable().optional() });
+
+export const ParallelSearchAnswerSchema = z.object({ results: z.array(z.object(PAGE)) });
+export const ParallelExtractAnswerSchema = z.object({ results: z.array(ParallelExtractPageSchema) });
+export type ParallelSearchAnswer = z.output<typeof ParallelSearchAnswerSchema>;
+export type ParallelSearchPage = ParallelSearchAnswer['results'][number];
+export type ParallelExtractPage = z.output<typeof ParallelExtractPageSchema>;
+export type ParallelExtractAnswer = z.output<typeof ParallelExtractAnswerSchema>;
+
+function invalidResponse(site: ProviderCallSite, detail: string, message: string, cause?: unknown): ProviderError {
+  return new ProviderError('invalid_response', { ...site, detail, message, cause });
+}
+
+function parseAnswer<T>(schema: z.ZodType<T>, body: unknown, site: ProviderCallSite): T {
+  const parsed = safeParseContract(schema, body);
+  if (parsed.success) return parsed.data;
+  const first = parsed.error.issues[0];
+  throw invalidResponse(
+    site,
+    first === undefined ? 'body' : first.path || 'body',
+    `The answer of the provider does not have the form of its contract: ${parsed.error.message}`,
+    parsed.error,
+  );
+}
+
+/** The body of a successful answer of a search, checked against the form that the documentation states. */
+export function searchAnswerOf(body: unknown, site: ProviderCallSite): ParallelSearchAnswer {
+  return parseAnswer(ParallelSearchAnswerSchema, body, site);
+}
+
+/** The body of a successful answer of an extraction, checked against the form that the documentation states. */
+export function extractAnswerOf(body: unknown, site: ProviderCallSite): ParallelExtractAnswer {
+  return parseAnswer(ParallelExtractAnswerSchema, body, site);
+}
+
+/** The start of `value` with at most `maxChars` code points. Text lengths of the contract count code points. */
+function startOf(value: string, maxChars: number): string {
+  return Array.from(value).slice(0, maxChars).join('');
+}
+
+// Whitespace, control and format characters do not show. It is the rule of the required text of the contract.
+const BLANK = /^[\p{C}\p{Z}]*$/u;
+const SOURCE_TITLE = text(CONTRACT_LIMITS.sourceTitleChars);
+
+function cutTitle(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const title = startOf(value, CONTRACT_LIMITS.sourceTitleChars);
+  return safeParseContract(SOURCE_TITLE, title).success ? title : undefined;
+}
+
+/**
+ * The title of a page for a source snapshot: the title of the provider, or the host of its link when the provider
+ * states none that the contract permits.
+ */
+export function pageTitleOf(
+  page: { url: string; title?: string | null },
+  detail: string,
+  site: ProviderCallSite,
+): string {
+  const title = cutTitle(page.title) ?? cutTitle(new URL(page.url).host);
+  if (title === undefined) {
+    throw invalidResponse(
+      site,
+      detail,
+      `The provider stated no title that the contract permits for the page "${page.url}".`,
+    );
+  }
+  return title;
+}
+
+/**
+ * The excerpts of one page as one snippet. An excerpt that shows nothing is left out, and a blank line separates the
+ * others.
+ */
+function snippetOf(excerpts: readonly string[]): string {
+  return excerpts.filter((excerpt) => !BLANK.test(excerpt)).join('\n\n');
+}
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * The day of publication of the provider as the first instant of that day in UTC. `undefined` when the provider
+ * states no day, or a value that is not a day in the form `YYYY-MM-DD`: the contract needs a date-time, so a value
+ * of another form means that the day is not known.
+ */
+export function publicationDateOf(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const match = DAY.exec(value);
+  if (match === null) return undefined;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // A day that does not exist, such as 2026-02-30, moves to another month or to another year.
+  const exists = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1;
+  return exists ? date.toISOString() : undefined;
+}
+
+/**
+ * The link of a page of an answer. The adapter checks it before the ledger settles the call, so that a link that
+ * the contract refuses fails that call with `invalid_response`, and not the snapshot of the caller after the call.
+ */
+export function sourceLinkOf(url: string, detail: string, site: ProviderCallSite): string {
+  if (!isSourceUrl(url)) {
+    throw invalidResponse(
+      site,
+      detail,
+      `The contract does not permit the link "${url}" of the provider: ${sourceUrlProblem(url)}`,
+    );
+  }
+  return url;
+}
+
+/**
+ * The results of a search answer as the port gives them, in the order of the provider. A result without excerpt text
+ * gives no result, because the adapter is for excerpts (spec.md §4.4).
+ */
+export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCallSite): SearchResult[] {
+  const results: SearchResult[] = [];
+  answer.results.forEach((page, index) => {
+    const url = sourceLinkOf(page.url, `results[${index}].url`, site);
+    const snippet = snippetOf(page.excerpts);
+    if (BLANK.test(snippet)) return;
+    const publishedAt = publicationDateOf(page.publish_date);
+    results.push({
+      url,
+      title: pageTitleOf(page, `results[${index}].title`, site),
+      snippet,
+      ...(publishedAt === undefined ? {} : { publishedAt }),
+    });
+  });
+  return results;
+}
+
+export interface PageContent {
+  readonly captureType: 'full_content' | 'search_excerpt';
+  readonly content: string;
+}
+
+/**
+ * The content of one page of an extraction answer: its full content, or its excerpts when it has no full content.
+ * `undefined` when the page has no text, for example because it is scanned or oversized. Another source must then
+ * close the gap (spec.md §4.4).
+ */
+export function pageContentOf(page: ParallelExtractPage): PageContent | undefined {
+  const full = page.full_content;
+  if (full !== null && full !== undefined && !BLANK.test(full)) return { captureType: 'full_content', content: full };
+  const snippet = snippetOf(page.excerpts);
+  return BLANK.test(snippet) ? undefined : { captureType: 'search_excerpt', content: snippet };
+}
+
+/**
+ * The body of a search request. The provider requires `search_queries`. A request with only `objective` fails.
+ * `max_results` is a member of `advanced_settings`.
+ */
+export function searchBodyOf(query: string, modeName: string, maxResults: number | undefined): Record<string, unknown> {
+  return {
+    search_queries: [query],
+    mode: modeName,
+    // Without a maximum, the provider gives its own default. That default is within the included results of the price.
+    ...(maxResults === undefined ? {} : { advanced_settings: { max_results: maxResults } }),
+  };
+}
+
+/** The body of an extraction request. Full content is off by default, so the request asks for it. */
+export function extractBodyOf(urls: readonly string[]): Record<string, unknown> {
+  return { urls: [...urls], advanced_settings: { full_content: true } };
+}
+
+/**
+ * The price of one search request that gave `results` results: the price of its mode, and the price of the results
+ * above the included results.
+ */
+export function searchChargeMicroUsd(prices: ParallelPrices, modeName: string, results: number): number {
+  // The configuration check states that each mode name of the configuration has a price.
+  return (
+    prices.searchRequestMicroUsd[modeName] +
+    prices.additionalResultMicroUsd * Math.max(0, results - prices.includedResults)
+  );
+}
+
+/** The body of an answer as JSON. An answer that is not JSON is not usable. */
+export function jsonBodyOf(body: string, site: ProviderCallSite): unknown {
+  try {
+    return JSON.parse(body) as unknown;
+  } catch (cause) {
+    throw invalidResponse(site, 'body', 'The answer of the provider is not JSON.', cause);
+  }
+}

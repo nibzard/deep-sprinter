@@ -1,0 +1,75 @@
+{
+  "name": "search-success",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the sample answer of the quickstart of the Search API, https://docs.parallel.ai/search/search-quickstart, with the results 1, 2, 4, 9 and 10 of its 10 results.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "objective": "Find latest information about Parallel Web Systems. Focus on new product releases, benchmarks, or company announcements.",
+      "search_queries": [
+        "Parallel Web Systems products",
+        "Parallel Web Systems announcements"
+      ]
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "search_id": "search_8a911eb27c7a4afaa20d0d9dc98d07c0",
+      "results": [
+        {
+          "url": "https://www.linkedin.com/posts/analytics-india-magazine_former-twitter-ceo-parag-agrawals-new-startup-activity-7394607179896426497-xdcJ",
+          "title": "Parallel Web Systems raises $100M for AI web access - LinkedIn",
+          "publish_date": null,
+          "excerpts": [
+            "Parallel Web Systems raises $100M for AI web access - LinkedIn\nHis new startup, Parallel Web Systems, has just secured a massive $100 million Series A round at a striking $740 million post-money valuation."
+          ]
+        },
+        {
+          "url": "https://www.reuters.com/business/ex-twitter-ceo-agrawals-ai-search-startup-parallel-raises-100-million-2025-11-12",
+          "title": "Ex-Twitter CEO Agrawal's AI search startup Parallel raises ... - Reuters",
+          "publish_date": null,
+          "excerpts": [
+            "Section Title: Information you can trust > Follow Us > LSEG Products\nContent:\nWorkspace, opens new tab — Access unmatched financial data, news and content in a highly-customised workflow experience on desktop, web and mobile.\n\n... (content truncated)"
+          ]
+        },
+        {
+          "url": "https://parallel.ai/products/search",
+          "title": "The best web search for your AI | Parallel | Parallel Web Systems | Web Search & Research APIs Built for AI Agents",
+          "publish_date": null,
+          "excerpts": [
+            "Section Title: The best web search for your AI > We optimize every web token in the context window\nContent:\nThis means agent responses are more accurate and lower cost.\n\nBrowseComp benchmark proving Parallel's enterprise deep research API delivers 48% accuracy vs GPT-4's 1% browsing capability.\n\n... (content truncated)"
+          ]
+        },
+        {
+          "url": "https://www.prnewswire.com/news-releases/genpact-and-parallel-web-systems-partner-to-drive-tangible-efficiency-from-ai-systems-302736563.html",
+          "title": "Genpact and Parallel Web Systems Partner to Drive Tangible ...",
+          "publish_date": null,
+          "excerpts": [
+            "NEW YORK and PALO ALTO, Calif., April 8, 2026 /PRNewswire/ -- Genpact and Parallel Web Systems today announced a partnership leveraging Parallel's AI-native web agents and web search tools to transform how Genpact addresses enterprise challenges in information search and retrieval across business operations.\n\n... (content truncated)"
+          ]
+        },
+        {
+          "url": "https://aimagazine.com/magazines/parag-agrawals-parallel-web-systems-raises-100m-for-ai",
+          "title": "How Parag Agrawal's Parallel Web Systems Raised $100m for AI | AI Magazine",
+          "publish_date": "2025-11-19",
+          "excerpts": [
+            "Parallel Web Systems, a startup from former Twitter CEO Parag Agrawal, has secured US$100m in a Series A funding round. The investment round was co-led by Kleiner Perkins and Index Ventures with participation from other backers, including Khosla Ventures.\n\nFounded in 2023 and officially launched in August 2025, Parallel Web Systems develops APIs that enable AI systems to search the live web for current information needed to perform tasks.\n\n... (content truncated)"
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "session_id": "session_8a911eb27c7a4afaa20d0d9dc98d07c0"
+    }
+  }
+}

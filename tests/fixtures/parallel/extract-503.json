@@ -1,0 +1,31 @@
+{
+  "name": "extract-503",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document and the status 503 of the page of the error codes.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/extract",
+    "body": {
+      "urls": [
+        "https://www.un.org/en/about-us/history-of-the-un"
+      ],
+      "advanced_settings": {
+        "full_content": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "type": "error",
+      "error": {
+        "ref_id": "extract_2b8f4c6e1d3a5b7f9e0c2d4a6b8f1e3d",
+        "message": "Service temporarily unavailable. Try again later.",
+        "detail": null
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "search-429",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document, the status 429 of the page of the error codes, and a header `retry-after` of 30 seconds. The names `ratelimit-*` are the usual ones. The documentation states no header that the live API sends.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "objective": "Find latest information about Parallel Web Systems. Focus on new product releases, benchmarks, or company announcements.",
+      "search_queries": [
+        "Parallel Web Systems products",
+        "Parallel Web Systems announcements"
+      ]
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 429,
+    "headers": {
+      "retry-after": "30",
+      "ratelimit-limit": "600",
+      "ratelimit-remaining": "0",
+      "ratelimit-reset": "30"
+    },
+    "body": {
+      "type": "error",
+      "error": {
+        "ref_id": "search_7c3d1e5a9b4f4c2d8e6f0a1b3c5d7e9f",
+        "message": "Rate limit exceeded. Send fewer requests per minute.",
+        "detail": null
+      }
+    }
+  }
+}

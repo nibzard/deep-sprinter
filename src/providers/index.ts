@@ -131,6 +131,7 @@ export * from './call-context';
 export * from './errors';
 export * from './fixture';
 export * from './local-corpus';
+export * from './parallel';
 export * from './requests';
 export * from './sources';
 export * from './text';

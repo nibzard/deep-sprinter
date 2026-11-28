@@ -1,0 +1,66 @@
+{
+  "name": "extract-success",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1ExtractResponse and ExtractError of the OpenAPI document. The texts are of this file.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/extract",
+    "body": {
+      "urls": [
+        "https://www.un.org/en/about-us/history-of-the-un",
+        "https://www.iana.org/domains/example",
+        "https://www.example.com/scanned"
+      ],
+      "advanced_settings": {
+        "full_content": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "extract_id": "extract_8a911eb27c7a4afaa20d0d9dc98d07c0",
+      "results": [
+        {
+          "url": "https://www.un.org/en/about-us/history-of-the-un",
+          "title": "History of the United Nations | United Nations",
+          "publish_date": "2001-01-01",
+          "excerpts": [
+            "The United Nations officially began on 24 October 1945."
+          ],
+          "full_content": "# History of the United Nations\n\nThe UN Secretariat building in New York City.\n\nRepresentatives of 50 countries gathered in San Francisco in 1945.\n",
+          "acquired_at": "2026-11-20T00:00:00Z"
+        },
+        {
+          "url": "https://www.iana.org/domains/example",
+          "title": "Example Domains",
+          "publish_date": null,
+          "excerpts": [
+            "The domain example is for use in documentation and examples."
+          ],
+          "full_content": "# Example Domains\n\nIANA operates the domains example and example.org.\n",
+          "acquired_at": null
+        }
+      ],
+      "errors": [
+        {
+          "url": "https://www.example.com/scanned",
+          "error_type": "fetch_error",
+          "http_status_code": 500,
+          "content": "Error fetching content from https://www.example.com/scanned"
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_extract_excerpts",
+          "count": 2
+        }
+      ],
+      "session_id": "session_8a911eb27c7a4afaa20d0d9dc98d07c0"
+    }
+  }
+}

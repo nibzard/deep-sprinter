@@ -98,6 +98,8 @@ export interface ParsedSearchRequest {
   readonly query: string;
   /** The maximum that the request states. `undefined` when the request states none. */
   readonly maxResults: number | undefined;
+  /** The mode that the request states. `undefined` when the request states none. */
+  readonly mode: 'fast' | 'deep' | undefined;
 }
 
 /** Checks a `SearchRequest`. Each problem is an `invalid_input` error that names the member. */
@@ -105,8 +107,8 @@ export function parseSearchRequest(request: unknown, site: ProviderCallSite): Pa
   const record = requireObject(site, 'request', request);
   const query = requireText(site, 'request.query', record.query, QUERY);
   const maxResults = requireMaxResults(site, record.maxResults);
-  requireMode(site, record.mode);
-  return Object.freeze({ query, maxResults });
+  const mode = requireMode(site, record.mode);
+  return Object.freeze({ query, maxResults, mode });
 }
 
 /**
