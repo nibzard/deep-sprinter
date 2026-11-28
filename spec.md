@@ -281,6 +281,8 @@ Initial per-call limits (including reasoning tokens where counted by the provide
 
 These are defaults to benchmark, not guaranteed provider settings or universally optimal prompts. Use constrained JSON/schema output where supported, otherwise parse and validate and allow at most one bounded repair. Treat truncation as an incomplete response. Keep prompts compact and reuse stable prefixes where supported. Do not request or expose private chain-of-thought; persist evidence, decisions, brief justifications and usage.
 
+**Note 2026-11-27 (T004).** Send `reasoning_effort` on each call, with the effort of the limits table above. The provider does not reject a call without the field. The model then uses the effort `high` by default. Without the field, 9 of 12 extraction answers stopped at the limit of 1,536 tokens. The report is `eval/reports/pre-m1-provider-throughput.md`.
+
 ### 5.2 Decision models
 
 Use the internal `DecisionProvider` for choice, binary judgment and score requests. TypeSafe Jev is the hosted default. [Perplexity pplx-decider](https://huggingface.co/perplexity-ai/pplx-decider-v1.2) and [Cloudflare Clef-Flash](https://huggingface.co/Cloudflare/clef-flash) are candidates for self-hosting. Each adapter maps the serving protocol to the same typed results. Validate labels and scores at that boundary. Allow an uncertain result when evidence is weak or a usable score is unavailable.
@@ -370,6 +372,7 @@ interface EvidencePassage {
   sourceId: Id;
   text: string;
   pageNumber?: number;
+  // `startOffset` and `endOffset` count Unicode code points, the unit of each length in the contract.
   startOffset?: number;
   endOffset?: number;
 }
@@ -384,6 +387,7 @@ interface ResearchClaim {
   requiredQuestionIds: Id[];
   branchIds: Id[];
   evidenceIds: Id[];
+  contradictionGroupIds: Id[];
   qualifiers?: string[];
   asOf?: string;
 }
@@ -399,6 +403,27 @@ interface ClaimEvidenceLink {
     score?: number;
     reason?: string;
   };
+}
+
+// Claims that the same passages make incompatible. A passage that supports one claim and contradicts another puts both claims in one group.
+// The claims of a group stay apart: the ledger does not average them.
+interface ContradictionGroup {
+  id: Id;
+  claimIds: Id[];
+  passageIds: Id[];
+  members: {
+    claimId: Id;
+    supportingPassageIds: Id[];
+    contradictingPassageIds: Id[];
+  }[];
+}
+
+// One source of the citation index of a frozen dossier.
+interface Citation {
+  citationId: string;
+  sourceId: Id;
+  title: string;
+  url: string;
 }
 
 interface DerivedCalculation {
@@ -427,7 +452,10 @@ interface ResearchDossier {
   claims: ResearchClaim[];
   passages: EvidencePassage[];
   links: ClaimEvidenceLink[];
+  contradictionGroups: ContradictionGroup[];
   sources: SourceSnapshot[];
+  // `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`, in the order in which the run appended the sources.
+  citations: Citation[];
   structuredTables?: StructuredTable[];
   derivedCalculations?: DerivedCalculation[];
   unresolved: { questionId?: Id; description: string; importance: number }[];
@@ -439,6 +467,8 @@ interface ResearchDossier {
 `ResearchDossier` represents the complete `FrozenEvidenceSnapshot` at freeze; synthesis builds a ranked, token-bounded `WriterContext` projection from it while keeping citation IDs (`S1`, `S2`, …) bound to the frozen snapshot. Claim identity must not be based only on approximate semantic similarity. Dates, geography, entities, denominators, units and negation can change the meaning of superficially similar statements. Merge exact duplicates safely, use cheap similarity to find candidates, and apply semantic checks only to plausible merge candidates. Retain all original evidence links and source provenance. Separate mutually incompatible claims and associate them with a contradiction group instead of averaging them.
 
 Maintain append-only source snapshots and passage references. The UI and report must resolve references against immutable captured evidence rather than trusting model-authored URLs. Use a deterministic citation mapping such as `S1`, `S2`, … assigned to sources in the frozen dossier; the writer can emit `[S1]` and the renderer can map it to a human-readable hyperlink and bibliography. Validate each citation ID and its associated claim. A source may be present in the dossier without being cited in the final report.
+
+**Note 2026-11-28 (T011).** The sketches above now list the contradiction groups and the citation index of the evidence domain. `ResearchClaim` has `contradictionGroupIds`. `ResearchDossier` has `contradictionGroups` and `citations`. The offsets of `EvidencePassage` count Unicode code points. The types of the evidence domain are in `src/research/evidence/types.ts`.
 
 ### 6.1 Finding payload contract
 
@@ -482,6 +512,10 @@ Use Absurd for parent runs and bounded durable units of work. Suggested shared t
 
 Persist results at meaningful boundaries: plan accepted, source/evidence batch committed, follow-up task admitted, dossier frozen, report draft stored, report verified. A restarted coordinator reconstructs its run from committed application state and task outcomes. Use stable task keys derived from run ID, objective and attempt/generation. Reconcile orphaned tasks and interrupted state transitions on startup. To prevent lost wakeups and unbounded replay history in Absurd, persist a database reconciliation cursor and coalesce worker-completion signals so no completion is missed between checking PostgreSQL and sleeping, and bound coordinator replay history via periodic continuation/state checkpoints rather than unbounded loop replay.
 
+**Note 2026-11-27 (T005).** A coalesced worker-completion signal needs one Absurd event name for each wake generation. An Absurd event name holds one payload. A second emit of the same event name changes nothing. The evidence for the notes of T005 in this section is in `spikes/absurd-coordinator/README.md` and in `learnings.md`.
+
+**Note 2026-11-27 (T005).** This note corrects the phrase `continuation/state checkpoints` in this section. A state checkpoint does not bound the replay history. Each claim of a task loads all checkpoint rows of that task. Only a continuation into a new task bounds the history. After 24 waits, the last wake loaded 74 rows with a checkpoint for each round and each wait. It loaded 4 rows with a new task after each 4 waits.
+
 Use a small number of long-lived queue/worker pools shared by research runs, not a new queue and worker per branch. Initial deployment targets, subject to quota-aware admission:
 
 | Workload | Illustrative global in-flight cap |
@@ -494,7 +528,15 @@ Use a small number of long-lived queue/worker pools shared by research runs, not
 
 These are deployment-wide example settings, not expected throughput or hardcoded per-run defaults. Keep global and per-run budgets separate. Size global concurrency caps to preserve adequate per-run headroom for Deep mode, or fair-share admission will cap active Deep breadth accordingly. Increase after stress testing; use fair scheduling so a deep run cannot starve every fast run.
 
+**Note 2026-11-27 (T004).** The cap of 32 research model calls in flight is above the capacity of one account. The response headers report a limit of 150,000 tokens per minute for one account. One extraction call uses about 1,120 tokens, so the limit permits about 134 extraction calls per minute. The report is `eval/reports/pre-m1-provider-throughput.md`.
+
 Durable execution is not exactly-once external side effects. An API request that succeeded just before a worker crash may be repeated. Record attempts, cache reusable successful responses, use provider idempotency keys if supported and make application writes idempotent. Persist attempts and reservations before network calls; account conservatively for uncertain billable attempts. Use transactional outbox/task-intent records and a reconciler wherever Absurd enqueue and application-state writes cannot participate in the same transaction. Do not rely on a process-local semaphore or promise for correctness across replicas.
+
+**Note 2026-11-27 (T005).** A coordinator that lost its lease needs an epoch fence. `ctx.heartbeat()` does not check which worker holds the claim. Each invocation of the coordinator takes a new epoch. A round writes only when the run row still has the epoch of its invocation.
+
+**Note 2026-11-27 (T005).** Each crash uses one attempt of the task. The claim timeout sets the recovery time. With a claim timeout of 2 seconds, a restarted process started 2.1 to 2.2 seconds after the kill. The default of `maxAttempts` is 5. `fatalOnLeaseTimeout` stops the worker process by default. It does so when one handler holds its claim for two claim timeouts without a checkpoint or a heartbeat.
+
+**Note 2026-11-27 (T005).** A transactional outbox is needed only for writes outside PostgreSQL. `bindToConnection(client).spawn(...)` puts a task spawn in the application transaction. A rollback leaves no task. Thus an enqueue and an application write in PostgreSQL need no outbox.
 
 ### 7.2 Rate limits and budgets
 
@@ -812,6 +854,8 @@ This example models an illustrative **Deep run** assuming 80 search API requests
 | **Total with SOTA** | Excludes extraction, retries, infrastructure and uncertain billing | **$0.606** |
 
 Notice that retrieval (`$0.200`) accounts for nearly half of the Qwen run while the writer delta is `$0.184` — making retrieval and loop efficiency a primary cost lever, while fast Qwen synthesis is also a primary **latency** lever. Configure actual price schedules by provider/model/version and effective date. Usage accounting must distinguish query strings from billable API calls and track provider-specific charges (including extraction and additional results). Never promise a hard financial ceiling beyond the provider information available; reserve conservatively and account for in-flight work.
+
+**Note 2026-11-27 (T004).** The live Qwen prices on 2026-11-27 were $0.99 per million input tokens and $1.49 per million output tokens. They are 1.98 times and 1.49 times the illustrative rates in the table above. The report is `eval/reports/pre-m1-provider-throughput.md`.
 
 ## 13. Evaluation and acceptance criteria
 
