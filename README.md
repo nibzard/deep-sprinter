@@ -20,6 +20,7 @@ src/
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract & architecture boundary tests
+scripts/           # Verify command of a tree (verify.sh)
 ```
 
 ## Quickstart
@@ -37,6 +38,9 @@ docker compose port postgres 5432   # prints 127.0.0.1:<host-port>
 # 3. Install the dependencies of the root package and the web client
 bun install --frozen-lockfile
 bun install --frozen-lockfile --cwd web
+
+# Run all checks of steps 1 to 4 on a copy of the tree (optional). See "Verify command".
+bun run verify
 
 # 4. Check the types and run the unit tests of the root package and the web client
 bun run typecheck
@@ -84,6 +88,26 @@ Do not stop a PostgreSQL service or a container that you did not start from this
 - Without `TEST_DATABASE_URL`, the tests start a throwaway PostgreSQL cluster from the server binaries of your machine, for example `/usr/lib/postgresql/16/bin`. A machine without Docker with Compose needs them. On Ubuntu, install them with `sudo apt-get install -y postgresql`. The package also starts a system cluster on port 5432. The tests do not use that cluster. Set `SPIKE_PG_BIN` when the binaries are in a different directory.
 
 When the tests cannot reach the server of `TEST_DATABASE_URL`, step 1 did not start it, or the port changed. Run `docker compose up -d` and `docker compose port postgres 5432`. Then correct the port in both variables. [Spike README](spikes/absurd-coordinator/README.md)
+
+### Verify command
+
+`bun run verify` runs the checks of steps 1 to 4 on one tree. The script `scripts/verify.sh` changes no file of the tree where it starts. Use the command to check a change, or as the check of a plan. With a warm package cache, the command takes about one minute.
+
+The script does these steps:
+
+1. It copies the tree to a new directory under `${TMPDIR:-/tmp}`. The copy has no `.git`, `.env`, `node_modules`, `to-do.json` or `to-do.schema.json`.
+2. It starts one private PostgreSQL server for the copy. With Docker and Compose, the server is the Compose project `${LOOPER_RESOURCE_PREFIX:-ds_verify}_db`. Without Docker, the server is a private cluster from `/usr/lib/postgresql/*/bin`. The script reads the port from the server.
+3. It makes the `.env` file of the copy from `.env.example`. It sets `DATABASE_URL` and `TEST_DATABASE_URL` in that file to the private server.
+4. It runs `bun install --frozen-lockfile`, `bun install --frozen-lockfile --cwd web`, `bun run typecheck` and `bun run test` in the copy, in this order.
+5. It removes its server, its databases and its copy. It also does this after a signal.
+
+- The exit status is 0 only when each step ends with status 0 and the summary lines of `bun run test` show no failed test. The time limits are 600 seconds for each install, 900 seconds for the type check and 2400 seconds for the tests. A step that reaches its time limit ends the command with an exit status other than 0.
+- The command stops at once when `bun.lock` or `web/bun.lock` is missing. Bun 1.4.4 installs without a lockfile, so the script makes that case an error.
+- The steps do not get the API keys, the base URLs and the database variables of your shell. The `.env` file of the copy sets the database of the tests.
+- `TEST_DATABASE_URL` can name the server of the tests. When the variable is in the environment of the script and names a server on the local host, the script uses that server and starts none. The script does not remove that server. A server on another host stops the script with an error.
+- The `.env` file of the tree has no effect on this choice. Only Bun reads that file. The script is a Bash script, so it sees `TEST_DATABASE_URL` only when the variable is in the environment of the shell that starts the command.
+- Do not start two commands with the default project name at the same time on one Docker host. Set `LOOPER_RESOURCE_PREFIX` to a different value for each command.
+- With `LOOPER_RESOURCE_CLEANUP_FILE`, the script adds the commands for the removal of its resources to that file before it creates a resource.
 
 ### Web client
 
