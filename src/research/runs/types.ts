@@ -1,0 +1,182 @@
+export type Id = string;
+export type ISODateTime = string;
+
+/** `fast` and `deep` set the research depth (spec.md §2.4). */
+export type ResearchMode = 'fast' | 'deep';
+/** The values of `depth` in the `/v1` contract. `quick` runs the Fast preset and `deep` runs the Deep preset. */
+export type ApiDepth = 'quick' | 'deep';
+export type OptimizeFor = 'latency' | 'balanced' | 'quality';
+export type ReportWriterMode = 'default' | 'sota';
+
+/** A status of a run that can still change. */
+export type ActiveRunStatus = 'queued' | 'researching' | 'synthesizing' | 'verifying';
+/** A status of a run that does not change again. */
+export type TerminalRunStatus = 'completed' | 'partial' | 'failed' | 'cancelled';
+export type RunLifecycleStatus = ActiveRunStatus | TerminalRunStatus;
+
+export const TERMINAL_RUN_STATUSES: readonly TerminalRunStatus[] = ['completed', 'partial', 'failed', 'cancelled'];
+
+export function isTerminalStatus(status: RunLifecycleStatus): boolean {
+  return (TERMINAL_RUN_STATUSES as readonly string[]).includes(status);
+}
+
+/**
+ * Why research stopped, as the `/v1` contract and a frozen dossier publish it (spec.md §6).
+ * The run domain has one more value, `low_expected_value`. The contract has no value for it.
+ */
+export type StopReason = 'sufficient' | 'deadline' | 'budget' | 'user_finalize' | 'degraded';
+
+/**
+ * Why the research of a run stopped (spec.md §4.6, §8.3):
+ * `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer.
+ * `deadline`: the time limit for evidence collection ended. `budget`: the spend limit ended.
+ * `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result.
+ */
+export const RUN_STOP_REASONS = [
+  'sufficient',
+  'low_expected_value',
+  'deadline',
+  'budget',
+  'user_finalize',
+  'degraded',
+] as const;
+export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
+
+export function isRunStopReason(value: unknown): value is RunStopReason {
+  return (RUN_STOP_REASONS as readonly unknown[]).includes(value);
+}
+
+export interface MassivelyParallelHarness {
+  type: 'massively_parallel';
+  reportWriterMode?: ReportWriterMode;
+  maxBranches?: number;
+  maxSearchRequests?: number;
+  researchDeadlineMs?: number;
+  maxCostUsd?: number;
+  maxWallClockMs?: number;
+}
+
+export interface ResearchPlan {
+  question: string;
+  requiredQuestions: { id: Id; text: string; importance: number }[];
+  branches: {
+    id: Id;
+    objective: string;
+    requiredQuestionIds: Id[];
+    queries: string[];
+    hypothesis?: string;
+  }[];
+}
+
+export interface RunCapabilities {
+  defaultWriterLabel: string;
+  writerModes: ReportWriterMode[];
+  sotaAvailable: boolean;
+  limits: {
+    fast: { maxCostUsd: number; maxWallClockMs: number; evidenceDeadlineMs: number };
+    deep: { maxCostUsd: number; maxWallClockMs: number; evidenceDeadlineMs: number };
+  };
+}
+
+/** Maps UI/domain ResearchMode ('fast' | 'deep') onto legacy /v1 depth ('quick' | 'deep'). */
+export function mapResearchModeToDepth(mode: ResearchMode): ApiDepth {
+  return mode === 'fast' ? 'quick' : 'deep';
+}
+
+/** Maps the `/v1` depth of a request onto the research mode that selects the preset (spec.md §8.3). */
+export function mapDepthToResearchMode(depth: ApiDepth): ResearchMode {
+  return depth === 'deep' ? 'deep' : 'fast';
+}
+
+/** The limits that a client can send in `harness`. They are also the `limits` that the `/v1` contract returns for a run. */
+export interface RunLimits {
+  maxBranches: number;
+  maxSearchRequests: number;
+  /** Time limit for evidence collection. It does not include the time reserved for synthesis and verification. */
+  researchDeadlineMs: number;
+  maxCostUsd: number;
+  maxWallClockMs: number;
+}
+
+/** The limits in force for a run: the values of spec.md §2.4, lowered by the values of the request. */
+export interface EffectiveLimits extends RunLimits {
+  maxSearchRoundsPerBranch: number;
+}
+
+/** Limit values that a client sent. An omitted limit has no key. */
+export type RequestedLimits = Partial<RunLimits>;
+
+/** A provider with one of its models. */
+export interface ModelSelection {
+  provider: string;
+  model: string;
+  /** Version or revision of the model, when the provider reports one. */
+  version?: string;
+}
+
+/** The report writer of a run (spec.md §5.3). */
+export interface WriterSelection extends ModelSelection {
+  mode: ReportWriterMode;
+}
+
+/**
+ * The decision thresholds that a run uses (spec.md §5.2, §5.4).
+ * A threshold of one model does not apply to another model, so the settings name their model and their version.
+ */
+export interface CalibrationSettings {
+  providerId: string;
+  modelId: string;
+  version: string;
+  /** Threshold by decision type, as a number from 0 to 1. */
+  thresholds: Readonly<Record<string, number>>;
+}
+
+/** The resolved configuration of a run. Admission seals it on the run, so that a retry or a restart uses the same settings. */
+export interface RunConfiguration {
+  /** Provider and model for the plan, the extraction and the branch analysis. */
+  readonly research: ModelSelection;
+  readonly writer: WriterSelection;
+  readonly limits: EffectiveLimits;
+  readonly calibration: CalibrationSettings;
+}
+
+/** A request of a run after admission applied its defaults. */
+export interface RunRequest {
+  /** The research question without leading and trailing whitespace. */
+  readonly topic: string;
+  readonly mode: ResearchMode;
+  readonly optimizeFor: OptimizeFor;
+  readonly reportWriterMode: ReportWriterMode;
+  readonly limits: RequestedLimits;
+}
+
+/** A create request before admission checks it. The fields have wide types, so that an invalid value can reach the check. */
+export interface RunRequestInput {
+  topic: string;
+  depth: string;
+  optimizeFor?: string;
+  harness: {
+    type: string;
+    reportWriterMode?: string;
+    maxBranches?: number;
+    maxSearchRequests?: number;
+    researchDeadlineMs?: number;
+    maxCostUsd?: number;
+    maxWallClockMs?: number;
+  };
+}
+
+export interface ResearchRun {
+  readonly id: Id;
+  readonly ownerId: Id;
+  readonly status: RunLifecycleStatus;
+  readonly createdAt: ISODateTime;
+  readonly request: RunRequest;
+  readonly configuration: RunConfiguration;
+  /** Why research stopped. A run that fails or that is cancelled before research stops has no stop reason. */
+  readonly stopReason?: RunStopReason;
+  /** A client asked to stop new research and to proceed with the committed evidence (spec.md §4.1). */
+  readonly finalizeRequested: boolean;
+  /** The terminal run that this run repeats. */
+  readonly retryOfRunId?: Id;
+}
