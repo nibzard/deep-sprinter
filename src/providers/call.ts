@@ -1,0 +1,272 @@
+import type { Id } from '../research/runs/index';
+import type { ProviderAttemptLedger, ProviderOperation } from './attempt-ledger';
+import { createCallContext } from './call-context';
+import { ProviderError, toProviderError, type ProviderCallSite, type ProviderErrorCode } from './errors';
+import type { CallContext } from './index';
+import { isCount, settleCharge, type Charge, type ReservationAmounts, type TokenUsage } from './usage';
+
+/** What an adapter returns to the ledger for one call: the result and the usage that the provider reported. */
+export interface ProviderAnswer<T> {
+  value: T;
+  usage?: Readonly<TokenUsage>;
+  /** The charge that the provider stated for the call, in micro-USD. */
+  reportedCostMicroUsd?: number;
+  /** The charge that the adapter computed from usage and a price list, because the provider stated no charge. */
+  estimatedCostMicroUsd?: number;
+}
+
+/** The request of an adapter to its provider. The signal ends when the call is cancelled or too late. */
+export type ProviderSend<T> = (signal: AbortSignal) => Promise<ProviderAnswer<T>>;
+
+export interface ProviderCallSpec {
+  /** The adapter that makes the call, for example `fixture`, `local_corpus` or `cerebras`. */
+  provider: string;
+  operation: ProviderOperation;
+  model?: string;
+  /** What the call reserves. The ledger records it before the adapter sends the request. */
+  reservation: Readonly<ReservationAmounts>;
+  /**
+   * The longest time in milliseconds that the adapter waits for the provider. The remaining stage budget can make
+   * the time limit shorter.
+   */
+  timeoutMs?: number;
+}
+
+/**
+ * Runs one provider call for an adapter. Each call of an adapter goes through it:
+ * 1. It checks the `CallContext`.
+ * 2. It records the attempt and its reservation in the ledger.
+ * 3. It ends the call at the deadline of the stage or at the limit of the adapter, the earlier one.
+ * 4. It records the outcome, the error and the usage in the ledger.
+ * It does not retry, queue or schedule a call.
+ */
+export type ProviderCaller = <T>(
+  context: CallContext,
+  spec: ProviderCallSpec,
+  send: ProviderSend<T>,
+) => Promise<T>;
+
+export interface ProviderCallerOptions {
+  ledger: ProviderAttemptLedger;
+  /** The UTC clock in milliseconds. A test can supply a clock that does not move. */
+  now?: () => number;
+}
+
+// A timer accepts at most 2^31 - 1 milliseconds.
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+const RESERVATION_MEMBERS = ['costMicroUsd', 'requests', 'inputTokens', 'outputTokens'] as const;
+const USAGE_MEMBERS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'reasoningTokens'] as const;
+const CHARGE_MEMBERS = ['reportedCostMicroUsd', 'estimatedCostMicroUsd'] as const;
+// The reason of the rejection that ends a call when its signal fires. It is not an error of a provider.
+const SIGNAL_ENDED = Symbol('signal ended');
+
+function adapterFault(site: ProviderCallSite, detail: string, message: string): ProviderError {
+  return new ProviderError('adapter_error', { ...site, detail, message });
+}
+
+function checkCounts(amounts: unknown, members: readonly string[], where: string, site: ProviderCallSite): void {
+  if (typeof amounts !== 'object' || amounts === null || Array.isArray(amounts)) {
+    throw adapterFault(site, where, `${where} must be an object that has counts of zero or more.`);
+  }
+  for (const member of members) {
+    const value = (amounts as Record<string, unknown>)[member];
+    if (value !== undefined && !isCount(value)) {
+      throw adapterFault(site, `${where}.${member}`, `${where}.${member} must be a count of zero or more, not ${String(value)}.`);
+    }
+  }
+}
+
+function checkedAnswer<T>(answer: unknown, site: ProviderCallSite): ProviderAnswer<T> {
+  if (typeof answer !== 'object' || answer === null || !('value' in answer)) {
+    throw adapterFault(site, 'answer', 'The adapter returned no answer object with a member "value".');
+  }
+  const value = answer as ProviderAnswer<T>;
+  if (value.usage !== undefined) checkCounts(value.usage, USAGE_MEMBERS, 'usage', site);
+  checkCounts(value, CHARGE_MEMBERS, 'answer', site);
+  return value;
+}
+
+function describe(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * A rejection with the error of a call whose outcome the ledger did not record. The error keeps the usage and the
+ * charge, so that a caller can still account for them.
+ */
+function outcomeFailure(
+  site: ProviderCallSite,
+  attemptId: Id,
+  outcome: 'succeeded' | ProviderErrorCode,
+  charge: Readonly<Charge>,
+  usage: Readonly<TokenUsage> | undefined,
+  cause: unknown,
+): Promise<never> {
+  return Promise.reject(
+    new ProviderError('ledger_unavailable', {
+      ...site,
+      message: `The attempt ledger did not record that attempt "${attemptId}" ${
+        outcome === 'succeeded' ? 'succeeded' : `failed with "${outcome}"`
+      }. The attempt stays pending with its reservation: ${describe(cause)}`,
+      sent: true,
+      attemptId,
+      usage,
+      reportedCostMicroUsd: charge.kind === 'reported' ? charge.costMicroUsd : undefined,
+      estimatedCostMicroUsd: charge.kind === 'estimated' ? charge.costMicroUsd : undefined,
+      cause,
+    }),
+  );
+}
+
+export function createProviderCaller(options: ProviderCallerOptions): ProviderCaller {
+  const { ledger } = options;
+  const now = options.now ?? (() => Date.now());
+
+  return async function callProvider<T>(context: CallContext, spec: ProviderCallSpec, send: ProviderSend<T>) {
+    const site: ProviderCallSite = { provider: spec.provider, operation: spec.operation };
+    const callContext = createCallContext(context, site);
+    checkCounts(spec.reservation, RESERVATION_MEMBERS, 'reservation', site);
+    if (spec.timeoutMs !== undefined && !(Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0)) {
+      throw adapterFault(
+        site,
+        'timeoutMs',
+        `timeoutMs must be a positive number of milliseconds, not ${String(spec.timeoutMs)}.`,
+      );
+    }
+
+    // A call that is cancelled or too late is not sent, so the ledger records no attempt and no reservation.
+    const endedBeforeSend = (code: 'cancelled' | 'timeout', message: string): ProviderError =>
+      new ProviderError(code, { ...site, message, sent: false });
+    if (callContext.signal.aborted) throw endedBeforeSend('cancelled', 'The call was cancelled before it was sent.');
+    const startedAtMs = now();
+    if (callContext.deadlineMs <= startedAtMs) {
+      throw endedBeforeSend(
+        'timeout',
+        `The deadline of the stage passed ${startedAtMs - callContext.deadlineMs} ms before the call, so the adapter sent nothing.`,
+      );
+    }
+    // spec.md §7.2: an external call gets a timeout that is not longer than the remaining stage budget.
+    const timeoutMs = Math.min(callContext.deadlineMs - startedAtMs, spec.timeoutMs ?? LONGEST_TIMER_MS);
+    const reservedMicroUsd = spec.reservation.costMicroUsd;
+
+    let attempt;
+    try {
+      attempt = await ledger.startAttempt({
+        runId: callContext.runId,
+        taskId: callContext.taskId,
+        traceId: callContext.traceId,
+        reservationId: callContext.reservationId,
+        provider: spec.provider,
+        ...(spec.model === undefined ? {} : { model: spec.model }),
+        operation: spec.operation,
+        startedAtMs,
+        deadlineMs: callContext.deadlineMs,
+        timeoutMs,
+        reservation: { ...spec.reservation },
+      });
+    } catch (cause) {
+      throw new ProviderError('ledger_unavailable', {
+        ...site,
+        message: `The attempt ledger did not record the call, so the adapter did not call the provider: ${describe(cause)}`,
+        sent: false,
+        cause,
+      });
+    }
+
+    const controller = new AbortController();
+    const signal = AbortSignal.any([callContext.signal, controller.signal]);
+    // The adapter cannot tell a cancellation from a time limit. The signal of the caller can.
+    const signalError = (sent: boolean, cause?: ProviderError): ProviderError => {
+      const cancelled = callContext.signal.aborted;
+      return new ProviderError(cancelled ? 'cancelled' : 'timeout', {
+        ...site,
+        message: cancelled
+          ? 'The call was cancelled before the provider answered.'
+          : `The provider did not answer within ${timeoutMs} ms, the time limit of the call.`,
+        sent,
+        usage: cause?.usage,
+        reportedCostMicroUsd: cause?.reportedCostMicroUsd,
+        estimatedCostMicroUsd: cause?.estimatedCostMicroUsd,
+        cause,
+      });
+    };
+    let rejectEnded!: (reason: unknown) => void;
+    const ended = new Promise<never>((_, reject) => {
+      rejectEnded = reject;
+    });
+    const onAbort = (): void => rejectEnded(SIGNAL_ENDED);
+    // The call can end before the provider call reads `ended`, for example when the ledger write passes the deadline.
+    // No code reads this rejection then, so it is read here.
+    ended.catch(() => undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    const settle = async (outcome: Parameters<ProviderAttemptLedger['finishAttempt']>[1]): Promise<void> => {
+      try {
+        await ledger.finishAttempt(attempt.id, outcome);
+      } catch (cause) {
+        return await outcomeFailure(
+          site,
+          attempt.id,
+          outcome.status === 'succeeded' ? 'succeeded' : outcome.error.code,
+          outcome.charge,
+          outcome.usage,
+          cause,
+        );
+      }
+    };
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // The ledger write took time. The call can be cancelled or too late now, and the adapter sent nothing.
+      if (signal.aborted || callContext.deadlineMs <= now()) {
+        const early = signalError(false);
+        await settle({
+          status: 'failed',
+          endedAtMs: now(),
+          error: early.toInfo(),
+          charge: settleCharge({ sent: false, reservedMicroUsd }),
+        });
+        throw early.withAttempt(attempt.id);
+      }
+      timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, callContext.deadlineMs - now()));
+
+      let answer: ProviderAnswer<T>;
+      try {
+        answer = checkedAnswer(await Promise.race([send(signal), ended]), site);
+      } catch (error) {
+        const failure = signal.aborted
+          ? signalError(true, error instanceof ProviderError ? error : undefined)
+          : toProviderError(error, site);
+        await settle({
+          status: 'failed',
+          endedAtMs: now(),
+          error: failure.toInfo(),
+          ...(failure.usage === undefined ? {} : { usage: failure.usage }),
+          charge: settleCharge({
+            sent: failure.sent,
+            reservedMicroUsd,
+            reportedCostMicroUsd: failure.reportedCostMicroUsd,
+            estimatedCostMicroUsd: failure.estimatedCostMicroUsd,
+          }),
+        });
+        throw failure.withAttempt(attempt.id);
+      }
+
+      await settle({
+        status: 'succeeded',
+        endedAtMs: now(),
+        ...(answer.usage === undefined ? {} : { usage: answer.usage }),
+        charge: settleCharge({
+          sent: true,
+          reservedMicroUsd,
+          reportedCostMicroUsd: answer.reportedCostMicroUsd,
+          estimatedCostMicroUsd: answer.estimatedCostMicroUsd,
+        }),
+      });
+      return answer.value;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
+  };
+}

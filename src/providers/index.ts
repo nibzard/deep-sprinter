@@ -5,12 +5,22 @@ import type {
 import type { ReportChunk } from '../research/reports/index';
 import type { Id, ResearchPlan } from '../research/runs/index';
 
+/**
+ * What an adapter needs for one call (spec.md §9). The caller of the adapter makes the context. The adapter does
+ * not change it.
+ */
 export interface CallContext {
+  /** The run that makes the call. */
   runId: Id;
+  /** The durable task, branch or step of the run that makes the call. */
   taskId: Id;
+  /** The identifier that correlates the call with the trace of the run. */
   traceId: string;
+  /** The deadline of the stage, in UTC milliseconds. A call ends no later than this deadline. */
   deadlineMs: number;
+  /** The handle of the budget reservation of the call (spec.md §7.2). The attempt ledger records it. */
   reservationId: Id;
+  /** The signal that cancels the call. */
   signal: AbortSignal;
 }
 
@@ -84,9 +94,15 @@ export interface Decision {
   uncertain?: boolean;
 }
 
+/**
+ * spec.md §9 shows a signal as the second argument. The adapters of this module take the `CallContext` in its place:
+ * the attempt ledger must record the run, the task, the trace and the reservation of each call, and the context has
+ * the signal.
+ */
 export interface SearchProvider {
-  search(request: SearchRequest, signal: AbortSignal): Promise<SearchResult[]>;
-  extract?(request: ExtractRequest, signal: AbortSignal): Promise<SourceSnapshot[]>;
+  search(request: SearchRequest, context: CallContext): Promise<SearchResult[]>;
+  /** Provider-managed extraction of known links (spec.md §4.4). */
+  extract?(request: ExtractRequest, context: CallContext): Promise<SourceSnapshot[]>;
 }
 
 export interface ResearchModel {
@@ -108,3 +124,14 @@ export interface DecisionProvider {
 export interface ReportWriter {
   stream(dossier: ResearchDossier, context: CallContext): AsyncIterable<ReportChunk>;
 }
+
+export * from './attempt-ledger';
+export * from './call';
+export * from './call-context';
+export * from './errors';
+export * from './fixture';
+export * from './local-corpus';
+export * from './requests';
+export * from './sources';
+export * from './text';
+export * from './usage';
