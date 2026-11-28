@@ -2,6 +2,8 @@
 
 This record is the result of task T007. It accepts the Pre-Milestone-1 round of `spec.md` §14 on the evidence of 2026-11-27 and 2026-11-28. All times are in Coordinated Universal Time (UTC).
 
+Task T004 amended this record on 2026-11-28. It updated open point 7 and the source entry of the T004 report. The cause is the repair of the summary of that report. The verdict and each figure stay as T007 wrote them.
+
 ## Verdict
 
 The round passes. Each of the six acceptance items of T007 passes on the evidence in this record. No item is relaxed.
@@ -349,7 +351,7 @@ None of these points fails an acceptance item.
 | 4. The terms and the privacy rules of the hosted providers are not verified. Row "Commercial readiness" of `spec.md` §16 lists them. | T091, Milestone 4. |
 | 5. GitHub Actions did not run the workflow on 2026-11-27 or on 2026-11-28. The steps passed only in a local rehearsal. | Open. The first run after the next push gives the answer. |
 | 6. The benchmark used one client, one region and one account. Its samples are small. | Limit of the measurement. |
-| 7. The summary of the T004 report gives the Jev latency as 174 to 186 ms at p50 and 194 to 250 ms at p95. Line 114 of `learnings.md` says the same. That range holds for one request at a time and for 16 and 32 streams. The groups on 4 streams were faster: judge gave 173 / 200 and score gave 167 / 180. The tables and the raw data are correct. | T004 for the report. T089 for `learnings.md`. |
+| 7. Line 114 of `learnings.md` gives the Jev latency as 174 to 186 ms at p50 and 194 to 250 ms at p95. That range holds for one request at a time and for 16 and 32 streams. Two of the four groups on 4 streams are below that range: judge gave 173 / 200 and score gave 167 / 180. The tables and the raw data are correct. The summary of the T004 report gave the same range. T004 corrected the summary on 2026-11-28. The summary now gives the range of all 17 groups. It also gives the range without the groups on 4 streams. | T089 for `learnings.md`. T004 corrected the report. |
 | 8. The coordinator spike does not cover four cases. See [What the spike does not cover](#what-the-spike-does-not-cover). The package `absurd-sdk` 0.5.1 is "an early experiment". | Milestone 3 covers shared workers and recovery tests. |
 | 9. Four defects of the setup are open: `.env.example` has no line for `TEST_DATABASE_URL` (T093). A type error in a spike directory does not fail the root typecheck or CI (T094). Two tests of the private database can time out when the disk stalls (T100). The throwaway cluster does not start with a long socket path (T101). | Each of the four tasks. |
 | 10. Line 179 of `learnings.md` says that Bun prints no line for a test that passes. That is true only when the variable `CLAUDECODE` has the value `1`. | T095. |
@@ -359,7 +361,7 @@ None of these points fails an acceptance item.
 Read on 2026-11-28, unless a date is in the text.
 
 - `spec.md`: §5.1, §7.1, §7.2, §12.2, §14 and §16.
-- `eval/reports/pre-m1-provider-throughput.md`. SHA-256 (Secure Hash Algorithm, 256 bits): `36fd7a968b92435fde2348b1efcea08dba4cbb59dcd4b733f69c72ea31e95efb`.
+- `eval/reports/pre-m1-provider-throughput.md`. SHA-256 (Secure Hash Algorithm, 256 bits) at the check: `36fd7a968b92435fde2348b1efcea08dba4cbb59dcd4b733f69c72ea31e95efb`. T004 changed line 12 of the report on 2026-11-28. The SHA-256 of the corrected report is `ce8ad667c19674a331e8c7af1398984dd7d45672634ef5538a561f7d456f5c4a`.
 - `eval/reports/data/pre-m1-provider-throughput.json`. SHA-256: `42aaef255ac0f7be1a1f56195467dead077c6e5b68b0e8c3e15e7f06bfe93cb5`.
 - `eval/spikes/README.md` and `eval/spikes/provider-throughput.ts`.
 - `spikes/absurd-coordinator/README.md`, `absurd-coordinator.test.ts`, `lib/invariants.ts` and `testing/pg.test.ts`.
