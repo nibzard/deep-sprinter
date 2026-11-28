@@ -250,3 +250,56 @@ Open questions:
 - The test suite has no JSON Schema validator, because the package has no dependency for it. `bun test` does not compare the examples of the document with their schemas. Task T026 needs this check for its acceptance 4.
 - Stream behavior through the deployment proxy is open. See the [API architecture research notes](/notes/deep-sprinter-api-architecture.md).
 - The Zod schemas of task T008 and the document describe the same public types. No test compares the two.
+
+### Contract validation
+
+Built on 2026-11-28 (task T008). `src/service/validation` has the runtime schemas of the public contracts. The schemas use Zod 4.6.7. They validate:
+
+- the create-run payload with the `massively_parallel` harness
+- the run snapshot and the capabilities
+- the `FindingCard` with its six `Visual` kinds
+- the nine `RunEventPayload` types
+- the source snapshots and the report artifacts
+
+Layout:
+
+- `limits.ts` has `CONTRACT_LIMITS`, with each upper bound of a public value in one place. It imports nothing, so a domain module can read the limits without Zod.
+- `primitives.ts` has the rules that more than one schema uses: required text, identifiers, date-times, counters and source links.
+- `schemas.ts` has the contract schemas. `CreateRunPayloadSchema` is the create-run payload. `CreateRunInputSchema` adds the idempotency key.
+- `errors.ts` has `parseContract`, `safeParseContract`, the class `ContractValidationError` and the list `CONTRACT_ISSUE_REASONS`.
+
+Decisions:
+
+- The schemas are at the boundary of the service. No domain module imports them.
+- Each public object is a strict object. A key that the contract does not define gives the reason `unrecognized_keys`. A plain object in Zod removes an unknown key without an error.
+- Each error has the members `path`, `reason` and `message`. `reason` is one of the 14 codes of `CONTRACT_ISSUE_REASONS`. `parseContract` throws a `ContractValidationError` and no error of Zod.
+- An unknown `kind`, event `type` or harness `type` gives `invalid_discriminator` at that path. A discriminated union in Zod makes this rule.
+- A table row with another cell count than the column count gives `row_width_mismatch`. A provenance grid with another row count than the table gives `provenance_shape_mismatch`.
+- A chart point value and a metric value must be a number of JavaScript Object Notation (JSON). A numeric string, a not-a-number value (`NaN`) and `Infinity` give `invalid_type`.
+- Text lengths count Unicode code points, not UTF-16 code units. Zod, JSON Schema `maxLength` and PostgreSQL `char_length` count in the same way. One emoji is one character.
+- Required text must have one visible character. Whitespace, control and format characters do not count. An empty table cell and an empty report delta are valid.
+- A source link is an absolute `http` or `https` URL (Uniform Resource Locator) without an embedded user name or password. Another scheme gives `unsafe_uri_scheme`. The schema does not use `z.url()`: that function accepts `javascript:`, and it removes tab and newline characters before it parses.
+- A date-time is ISO 8601 with `Z` or an offset, such as `2026-11-27T18:07:00+05:30`.
+- `CreateRunPayloadSchema` requires `depth` and `harness`. The Hypertext Transfer Protocol (HTTP) adapter of the `/v1` contract applies the defaults of a create request before it calls the service.
+- Zod reports a missing enum as `invalid_value`, and a missing key of another type as `invalid_type`. A code of Zod that the contract does not use becomes `invalid_value`.
+
+Evidence:
+
+- `tests/fixtures/contracts.ts` has a valid fixture for each card kind, each event type and each other contract object.
+- `tests/contracts.validation.test.ts` has 276 tests. Types in that file make `bun run typecheck` fail when a schema and its TypeScript type drift apart.
+- A sweep in that file applies each rule to each member of each fixture. It covers an unknown key, text over the longest limit, text without a visible character, a numeric string, `NaN`, `Infinity`, `null`, an unsafe scheme and a date-time without a time zone. The tests name the exceptions: the report delta and the table cells.
+- A test compares the schemas with `src/api/openapi.json`. It checks the visual kinds and their members, the event types and their payload members, the card and its sources, the harness, the capabilities and 13 closed sets. It does not compare bounds, because the document has no bounds. This closes the open question of the section "V1 API contract" on this topic.
+- A mutation check removed one rule at a time from the schemas. Each of the 83 changes made at least one test fail.
+- `bun run typecheck` and `bun run test` pass.
+
+Work for later tasks:
+
+- T014 and T025: change the schema, the fixture and the test in one change when `RunSnapshot` gets a member. Validate the result of a use case with `parseContract` before the service returns it.
+- T015: apply the defaults of a create request before `CreateRunInputSchema`. Map a `ContractValidationError` to `400 bad_request` for a request and to `500 internal_error` for a response.
+- T013: each column of PostgreSQL must accept at least the limit of `CONTRACT_LIMITS`. One code point is one character for PostgreSQL.
+- T017: `url` and `canonicalUrl` of a fixture source and of a local corpus source must be an absolute `http` or `https` URL. A path or a `file:` URL does not pass.
+
+Open questions:
+
+- The schemas do not cover the types that only the document has, such as `ResearchRun` and the problem types. The HTTP adapter maps these types by hand.
+- `web/lib/render-catalog.ts` has a second copy of the visual kinds. Task T027 requires that the client imports only client code and public contract types. No test compares that copy with the schemas or with the document.
