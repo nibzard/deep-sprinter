@@ -251,6 +251,25 @@ Open questions:
 - Stream behavior through the deployment proxy is open. See the [API architecture research notes](/notes/deep-sprinter-api-architecture.md).
 - The Zod schemas of task T008 and the document describe the same public types. No test compares the two.
 
+### Verify command
+
+Built on 2026-11-28 (task T099). `bun run verify` runs steps 1 to 4 of the quickstart on a copy of the tree, with one private PostgreSQL server. The [README](README.md#verify-command) describes the command. `tests/verify-script.test.ts` runs `bash -n` on the script, so `bun run test` detects a syntax error of the script.
+
+Cause of the task:
+
+- Each plan of Looper had a new check script. The planner of Looper has the tools Read, Glob and Grep only, so it cannot run `bash -n` on its script.
+- The fifth plan of the run had a script with a Bash syntax error. The sixth plan, `plan-9fc98fc847b989db`, had `\n` in the place of each line break, and its content had errors.
+- A check with such a plan stopped before it tested a result. The run lost about one hour each time: one repair attempt and one new planning pass.
+
+Rule:
+
+- When the repository has a verify command, a plan returns the short command `bun run verify`. A plan writes no script for the checks of the repository.
+
+Runs of the two modes on the tree of this result, on 2026-11-28. The times are in UTC. After each run, no container, no cluster and no process of the script remained.
+
+- Docker Compose: start 04:59:21 UTC, duration 49.7 seconds, exit status 0. `bun run test` reported 520 pass and 0 fail.
+- Private cluster, with a file named `docker` that exits with status 1 first in `PATH`: start 05:00:12 UTC, duration 47.1 seconds, exit status 0. `bun run test` reported 520 pass and 0 fail.
+
 ### Contract validation
 
 Built on 2026-11-28 (task T008). `src/service/validation` has the runtime schemas of the public contracts. The schemas use Zod 4.6.7. They validate:

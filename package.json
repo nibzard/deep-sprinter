@@ -6,7 +6,8 @@
     "dev:api": "bun run src/api/index.ts",
     "dev:worker": "bun run src/worker/index.ts",
     "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
-    "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test"
+    "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test",
+    "verify": "bash scripts/verify.sh"
   },
   "devDependencies": {
     "@types/bun": "latest",
