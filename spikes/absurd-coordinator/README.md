@@ -24,7 +24,7 @@ Run the commands from the repository root.
 
 Each test file uses a database that only it uses. The database name starts with `LOOPER_RESOURCE_PREFIX`, or with `absurd_spike_<pid>` when that variable is not set.
 
-- Without `TEST_DATABASE_URL`, each test file starts a throwaway PostgreSQL cluster under `SPIKE_TMPDIR`, `TMPDIR` or the system temporary directory. The cluster listens on a free port of `127.0.0.1`. The test stops the cluster and removes its directory at the end.
+- Without `TEST_DATABASE_URL`, each test file starts a throwaway PostgreSQL cluster under `SPIKE_TMPDIR`, `TMPDIR` or the system temporary directory. The cluster listens on a free port of `127.0.0.1` and has no Unix socket, so its directory can have a long path. (A Unix socket path has a limit of 107 bytes.) The test stops the cluster with a fast shutdown and removes its directory at the end. When the cluster does not start, the test stops its processes and removes its directory. The error then has the last lines of the log of the postmaster.
 - With `TEST_DATABASE_URL`, each test file creates its database on that server and drops it at the end. `absurd-coordinator.test.ts` uses `<prefix>_absurd`. `testing/pg.test.ts` uses `<prefix>_harness`, and its checks use `<prefix>_probe`.
 - The test applies `schema/absurd-0.5.1.sql` to the new database. That file is a copy of `sql/absurd.sql` at tag `0.5.1` of the Absurd repository, which uses the Apache-2.0 license. Apply it once to each database. A second application fails, because the file has plain `create function` statements.
 - Each session of the private database has `synchronous_commit` set to `off`. The throwaway cluster has the same setting. A commit then returns without a wait for the write-ahead log on the disk. The tests measure when a coordinator wakes, so a slow disk adds its latency to each commit. With the setting `on`, one deadline wake came 1.95 seconds late on a loaded machine, and the limit is 1 second. A crash of the server can lose the last commits of that database. The tests stop only the processes of the node, and each run starts with a new database.
@@ -74,12 +74,23 @@ The run uses two queues: `spike_c_<run ID>` for the coordinator and `spike_w_<ru
 | Replay history | The checkpoint rows that each wake loads, for three coordinator styles. |
 | Absurd primitives | A task spawn shares the transaction of an application write. A rollback leaves no task. A repeated key returns the first task and ignores the new parameters. An event keeps the payload of its first emit. |
 
-`testing/pg.test.ts` has four tests for the private database. The root command `bun run test` runs them also.
+`testing/pg.test.ts` has ten tests: four for the private database and six for the throwaway cluster. The root command `bun run test` runs them also.
 
 - `TEST_DATABASE_URL` names the server of the test. The test refuses a server on another host before it connects: in the URL, in the `host` parameter of the URL, and in `PGHOST`.
 - The test creates its database on the local server and drops it at the end.
 - The test keeps a database of another operation. It replaces a database of the same name that belongs to this operation, which an interrupted run left.
 - The registered cleanup block drops the database of an interrupted test. It runs with Bun as its only tool, so it needs no `psql`. The entry of the block passes without output when the server stopped. It reports a database that it cannot drop on a running server.
+
+The six tests of the throwaway cluster:
+
+- A new cluster starts under a `SPIKE_TMPDIR` with a path of 250 characters or more. The connection goes through `127.0.0.1`, and the cluster has no Unix socket. At the end, each process of the cluster ended, and its directory is gone. `bun test` skips this test on a machine without the PostgreSQL server binaries.
+- When `initdb` fails, the helper removes its directory. The error has the reason.
+- When the directory of the cluster has the marker of another operation and `initdb` fails, the helper keeps that directory.
+- When the postmaster stops at its start, the helper removes its directory. The error has the last lines of the log of the postmaster.
+- When the program of the postmaster is missing, the helper removes its directory. The error has the reason.
+- When the postmaster is not ready in time, the helper stops each process of the cluster and removes its directory. The error has the last lines of the log of the postmaster.
+
+The last five tests use fake `initdb` and `postgres` programs, so they need no PostgreSQL server binaries. The time limit of the start of a cluster is 20 seconds. The option `readyTimeoutMs` of `createPrivateDatabase` makes it shorter for a test.
 
 The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
 
