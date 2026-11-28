@@ -52,10 +52,13 @@ export function createApiHandler(options: ApiHandlerOptions = {}) {
 }
 
 if (import.meta.main) {
+  // Without `hostname`, Bun listens on each interface. An empty `HOST` keeps the API on loopback, so only this machine reaches it.
+  const hostname = process.env.HOST?.trim() || '127.0.0.1';
   const port = Number(process.env.PORT ?? 3001);
   const server = Bun.serve({
+    hostname,
     port,
     fetch: createApiHandler(),
   });
-  console.log(`deep-sprinter API listening on http://127.0.0.1:${server.port}`);
+  console.log(`deep-sprinter API listening on ${server.url.origin}`);
 }
