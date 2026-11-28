@@ -1,0 +1,20 @@
+{
+  "name": "extract-timeout",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the case of a call that the limit of the adapter ends. The provider sent nothing, so the file keeps no body.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/extract",
+    "body": {
+      "urls": [
+        "https://www.un.org/en/about-us/history-of-the-un"
+      ],
+      "advanced_settings": {
+        "full_content": true
+      }
+    }
+  },
+  "response": {
+    "kind": "no-answer",
+    "cause": "The provider gave no answer before the limit of the adapter ended the call."
+  }
+}

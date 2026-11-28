@@ -1,0 +1,345 @@
+import type { SourceSnapshot } from '../../research/evidence/index';
+import type { Id } from '../../research/runs/index';
+import { safeParseContract } from '../../service/validation/errors';
+import { text } from '../../service/validation/primitives';
+import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
+import { createProviderCaller } from '../call';
+import { ProviderError, type ProviderCallSite } from '../errors';
+import type { CallContext, ExtractRequest, SearchProvider, SearchResult } from '../index';
+import { parseExtractRequest, parseSearchRequest } from '../requests';
+import { canonicalizeUrl, createSourceSnapshot, isoTimeOf } from '../sources';
+import type { ReservationAmounts } from '../usage';
+import {
+  ParallelConfigurationSchema,
+  extractAnswerOf,
+  extractBodyOf,
+  jsonBodyOf,
+  pageTitleOf,
+  pageContentOf,
+  publicationDateOf,
+  searchAnswerOf,
+  searchBodyOf,
+  searchChargeMicroUsd,
+  searchResultsOf,
+  sourceLinkOf,
+  type ParallelConfiguration,
+  type ParallelExtractAnswer,
+} from './contract';
+import { errorTextOf, headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from './http';
+
+export {
+  DOCUMENTED_PARALLEL_CONFIGURATION,
+  ParallelConfigurationSchema,
+  type ParallelConfiguration,
+  type ParallelPrices,
+} from './contract';
+
+/**
+ * The client that sends a request of the adapter. It has the signature of the client of the runtime. A test passes a
+ * client that gives recorded answers.
+ */
+export type ParallelTransport = (endpoint: string, init: RequestInit) => Promise<Response>;
+
+/**
+ * The quota and rate-limit headers of an answer of the provider. `ProviderAnswer` has no member for them, and the
+ * caller of the ledger returns only the value of an answer, so the adapter keeps them (spec.md §7.2).
+ */
+export interface ParallelHeaders {
+  readonly operation: 'search' | 'extract';
+  readonly status: number;
+  /** The headers that the configuration names in `headers.rateLimit` and that the answer had, by name in lower case. */
+  readonly rateLimit: Readonly<Record<string, string>>;
+  /** The headers that the configuration names in `headers.quota` and that the answer had, by name in lower case. */
+  readonly quota: Readonly<Record<string, string>>;
+  /** The delay that the header `retry-after` stated, in milliseconds. */
+  readonly retryAfterMs?: number;
+}
+
+export interface ParallelOptions {
+  /**
+   * The key of the account of the provider. The adapter sends it in the header `x-api-key` and states it nowhere
+   * else.
+   */
+  readonly apiKey: string;
+  readonly configuration: ParallelConfiguration;
+  /** The attempt ledger. Without it, the adapter has its own ledger, which a restart loses. */
+  readonly ledger?: ProviderAttemptLedger;
+  /**
+   * The clock in UTC milliseconds. It sets the retrieval time of each snapshot of an extraction and the delay of an
+   * HTTP date in `retry-after`. Without it, the adapter reads the system clock.
+   */
+  readonly now?: () => number;
+  /** The client that sends a request. Without it, the adapter uses the client of the runtime. */
+  readonly fetch?: ParallelTransport;
+}
+
+/**
+ * The retrieval adapter of Parallel (spec.md §4.4). `search` gives excerpts. `extract` gives the full content of
+ * known links.
+ */
+export interface ParallelSearchProvider extends SearchProvider {
+  readonly provider: 'parallel';
+  readonly ledger: ProviderAttemptLedger;
+  /**
+   * The headers of the answer that the adapter read last. `undefined` before the first answer. A call that reached
+   * no answer keeps the state of the last answer.
+   */
+  lastHeaders(): ParallelHeaders | undefined;
+  extract(request: ExtractRequest, context: CallContext): Promise<SourceSnapshot[]>;
+}
+
+type Operation = 'search' | 'extract';
+
+const SEARCH_SITE = { provider: 'parallel', operation: 'search' } as const satisfies ProviderCallSite;
+const EXTRACT_SITE = { provider: 'parallel', operation: 'extract' } as const satisfies ProviderCallSite;
+const CONFIGURE_SITE = { provider: 'parallel', operation: 'configure' } as const satisfies ProviderCallSite;
+const KEY_HEADER = 'x-api-key';
+// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a
+// space at an end, which would change the key.
+const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
+
+/**
+ * The messages of an error and of the errors that it names as their cause. The caller of the ledger keeps only the
+ * message of an error, and a message such as "fetch failed" states its reason only in its cause.
+ */
+function describe(cause: unknown): string {
+  const messages: string[] = [];
+  let current: unknown = cause;
+  while (current !== undefined && current !== null && messages.length < 5) {
+    messages.push(current instanceof Error ? current.message : String(current));
+    current = (current as { cause?: unknown }).cause;
+  }
+  return messages.join('; ');
+}
+
+/**
+ * A call that reached no answer: the adapter could not connect, or the connection ended before the answer was
+ * complete. The message states the key nowhere.
+ */
+function unreachable(operation: Operation, cause: unknown, key: string): ProviderError {
+  return new ProviderError('provider_unavailable', {
+    provider: 'parallel',
+    operation,
+    detail: 'connection',
+    message: withoutSecret(`The adapter could not reach the provider: ${describe(cause)}`, key),
+    cause,
+  });
+}
+
+/** The error of an answer with a status that is not a success. The message states the key nowhere. */
+function statusError(
+  operation: Operation,
+  status: number,
+  statusText: string,
+  body: string,
+  retryAfterMs: number | undefined,
+  key: string,
+): ProviderError {
+  const stated = errorTextOf(body);
+  const label = statusText === '' ? String(status) : `${status} ${statusText}`;
+  return new ProviderError(httpFailureCode(status), {
+    provider: 'parallel',
+    operation,
+    detail: 'response.status',
+    message: withoutSecret(`The provider answered ${label}${stated === '' ? '.' : `: ${stated}`}`, key),
+    // The class keeps the member with the value undefined when the answer stated no delay.
+    retryAfterMs,
+  });
+}
+
+/**
+ * Makes the retrieval adapter of Parallel. Each call goes through the attempt ledger: the ledger gets the attempt
+ * and its reservation before the adapter sends the request, and the outcome, the usage and the charge after the call.
+ * The adapter does not retry. The scheduler decides on a new attempt (spec.md §7.2).
+ */
+export function createParallelSearchProvider(options: ParallelOptions): ParallelSearchProvider {
+  const key = safeParseContract(API_KEY, options.apiKey);
+  if (!key.success) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'options.apiKey',
+      message: `options.apiKey must be the key of the provider: ${key.error.message}.`,
+      sent: false,
+    });
+  }
+  const checked = safeParseContract(ParallelConfigurationSchema, options.configuration);
+  if (!checked.success) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'options.configuration',
+      message: `The configuration of the Parallel adapter is not valid: ${checked.error.message}`,
+      sent: false,
+      cause: checked.error,
+    });
+  }
+  const { searchEndpoint, extractEndpoint, modes, prices, limits, timeouts, headers } = checked.data;
+  const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
+  const now = options.now ?? ((): number => Date.now());
+  const caller = createProviderCaller({ ledger, now });
+  const transport: ParallelTransport = options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init));
+  const apiKey = key.data;
+  const requestHeaders = { [KEY_HEADER]: apiKey, 'content-type': 'application/json', accept: 'application/json' };
+  let lastHeaders: ParallelHeaders | undefined;
+
+  /**
+   * Keeps the headers of an answer, so that a caller can read the quota and the rate limit that the provider stated.
+   * It gives the delay that the header `retry-after` stated.
+   */
+  function remember(operation: Operation, status: number, stated: Headers): number | undefined {
+    const retryAfterMs = retryAfterMsOf(stated.get('retry-after'), now());
+    lastHeaders = Object.freeze({
+      operation,
+      status,
+      rateLimit: Object.freeze(headerValuesOf(stated, headers.rateLimit)),
+      quota: Object.freeze(headerValuesOf(stated, headers.quota)),
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    });
+    return retryAfterMs;
+  }
+
+  /** Sends one request and gives the body of a successful answer. Each other outcome is a `ProviderError`. */
+  async function post(
+    operation: Operation,
+    endpoint: string,
+    body: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<string> {
+    let response: Response;
+    try {
+      response = await transport(endpoint, {
+        method: 'POST',
+        headers: requestHeaders,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (cause) {
+      throw unreachable(operation, cause, apiKey);
+    }
+    const retryAfterMs = remember(operation, response.status, response.headers);
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      // The status of an error answer is known. The call fails with that status also when the body did not arrive.
+      if (response.ok) throw unreachable(operation, cause, apiKey);
+      text = '';
+    }
+    if (!response.ok) {
+      throw statusError(operation, response.status, response.statusText, text, retryAfterMs, apiKey);
+    }
+    return text;
+  }
+
+  /**
+   * The snapshots of the pages of an extraction answer, in the order of the provider. A page without text gives no
+   * snapshot.
+   */
+  function snapshotsOf(answer: ParallelExtractAnswer, runId: Id, retrievedAt: string): SourceSnapshot[] {
+    const snapshots: SourceSnapshot[] = [];
+    const captured = new Set<string>();
+    answer.results.forEach((page, index) => {
+      const url = sourceLinkOf(page.url, `results[${index}].url`, EXTRACT_SITE);
+      const content = pageContentOf(page);
+      if (content === undefined) return;
+      const canonicalUrl = canonicalizeUrl(url);
+      // Two links of the request that differ only in spelling give one page.
+      if (captured.has(canonicalUrl)) return;
+      captured.add(canonicalUrl);
+      const publishedAt = publicationDateOf(page.publish_date);
+      snapshots.push(
+        createSourceSnapshot(
+          {
+            runId,
+            url,
+            title: pageTitleOf(page, `results[${index}].title`, EXTRACT_SITE),
+            retrievedAt,
+            ...(publishedAt === undefined ? {} : { publishedAt }),
+            provider: 'parallel',
+            captureType: content.captureType,
+            content: content.content,
+          },
+          EXTRACT_SITE,
+        ),
+      );
+    });
+    return snapshots;
+  }
+
+  const provider: ParallelSearchProvider = {
+    provider: 'parallel',
+    ledger,
+
+    async search(request, context): Promise<SearchResult[]> {
+      // The caller of the ledger checks the CallContext.
+      const parsed = parseSearchRequest(request, SEARCH_SITE);
+      const queryChars = Array.from(parsed.query).length;
+      if (queryChars > limits.queryChars) {
+        throw new ProviderError('invalid_input', {
+          ...SEARCH_SITE,
+          detail: 'request.query',
+          message:
+            `request.query must have at most ${limits.queryChars} characters for this provider, not ${queryChars}.`,
+        });
+      }
+      const modeName = parsed.mode === 'deep' ? modes.deep : modes.fast;
+      // The service reduces a maximum above its own limit to that limit. The adapter sends that limit, so that its
+      // reservation covers no more results than the service can return.
+      const maxResults = parsed.maxResults === undefined ? undefined : Math.min(parsed.maxResults, limits.maxResults);
+      // Without a maximum, the service gives its default. The price of a request includes that number of results.
+      const resultsWanted = maxResults ?? prices.includedResults;
+      const reservation: Readonly<ReservationAmounts> = {
+        costMicroUsd: searchChargeMicroUsd(prices, modeName, resultsWanted),
+        requests: 1,
+      };
+      return caller(
+        context,
+        { ...SEARCH_SITE, model: modeName, reservation, timeoutMs: timeouts.searchMs },
+        async (signal) => {
+          const body = searchBodyOf(parsed.query, modeName, maxResults);
+          const text = await post('search', searchEndpoint, body, signal);
+          const answer = searchAnswerOf(jsonBodyOf(text, SEARCH_SITE), SEARCH_SITE);
+          // The provider states no charge. The price list gives an estimate from the mode and from the results
+          // that came.
+          return {
+            value: searchResultsOf(answer, SEARCH_SITE),
+            estimatedCostMicroUsd: searchChargeMicroUsd(prices, modeName, answer.results.length),
+          };
+        },
+      );
+    },
+
+    /**
+     * Gives the full content of each link, or its excerpts when the provider has no full content. A link that the
+     * provider could not read gives no snapshot.
+     */
+    async extract(request, context): Promise<SourceSnapshot[]> {
+      const urls = parseExtractRequest(request, EXTRACT_SITE);
+      if (urls.length > limits.urlsPerExtract) {
+        throw new ProviderError('invalid_input', {
+          ...EXTRACT_SITE,
+          detail: 'request.urls',
+          message:
+            `request.urls must have at most ${limits.urlsPerExtract} links for this provider, not ${urls.length}.`,
+        });
+      }
+      // The price is for each link of the request. The documentation does not state whether a link that the provider
+      // could not read is billed, so the estimate counts each link.
+      const costMicroUsd = prices.extractPageMicroUsd * urls.length;
+      const reservation: Readonly<ReservationAmounts> = { costMicroUsd, requests: 1 };
+      return caller(context, { ...EXTRACT_SITE, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
+        const text = await post('extract', extractEndpoint, extractBodyOf(urls), signal);
+        const answer = extractAnswerOf(jsonBodyOf(text, EXTRACT_SITE), EXTRACT_SITE);
+        return {
+          // The caller of the ledger checked the CallContext, so its run identifier is known here.
+          value: snapshotsOf(answer, context.runId, isoTimeOf(now())),
+          estimatedCostMicroUsd: costMicroUsd,
+        };
+      });
+    },
+
+    lastHeaders(): ParallelHeaders | undefined {
+      return lastHeaders;
+    },
+  };
+  return Object.freeze(provider);
+}

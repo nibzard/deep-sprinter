@@ -20,10 +20,24 @@ export type ProviderErrorCode =
   // The attempt ledger did not record the call or its outcome.
   | 'ledger_unavailable'
   // The adapter raised an error that it did not classify.
-  | 'adapter_error';
+  | 'adapter_error'
+  // The provider answered 400 or another 4xx status that names a defect of the request or of the account. spec.md §7.2:
+  // a malformed request gets no retry.
+  | 'provider_rejected'
+  // The provider answered 401 or 403. spec.md §7.2: an authentication failure gets no retry.
+  | 'authentication_failed'
+  // The provider answered 429.
+  | 'rate_limited'
+  // The provider answered 5xx, or the adapter could not connect to it.
+  | 'provider_unavailable';
 
-// spec.md §4.4: a timeout gets a bounded retry when time and budget permit. The scheduler decides; an adapter never retries.
-const RETRYABLE_CODES: ReadonlySet<ProviderErrorCode> = new Set<ProviderErrorCode>(['timeout']);
+// spec.md §7.2: a 429 answer, a 5xx answer, a connection that failed and a timeout get a bounded retry when time and
+// budget permit. The scheduler decides; an adapter never retries.
+const RETRYABLE_CODES: ReadonlySet<ProviderErrorCode> = new Set<ProviderErrorCode>([
+  'timeout',
+  'rate_limited',
+  'provider_unavailable',
+]);
 
 // A code that can occur on one side of the request only has its value of `sent` here. The caller of the ledger sets
 // `sent` for `cancelled`, `timeout` and `ledger_unavailable`, because each can occur on both sides.
@@ -35,6 +49,10 @@ const SENT_BY_DEFAULT: Readonly<Record<ProviderErrorCode, boolean>> = {
   invalid_response: true,
   ledger_unavailable: false,
   adapter_error: true,
+  provider_rejected: true,
+  authentication_failed: true,
+  rate_limited: true,
+  provider_unavailable: true,
 };
 
 /** The part of an error that a ledger record keeps. It has only JSON data, so a record can be stored. */
@@ -65,6 +83,8 @@ export interface ProviderErrorOptions extends ProviderCallSite {
   usage?: Readonly<TokenUsage>;
   reportedCostMicroUsd?: number;
   estimatedCostMicroUsd?: number;
+  /** The delay in milliseconds that the provider stated for the next call. A scheduler reads it. No adapter waits. */
+  retryAfterMs?: number;
   cause?: unknown;
 }
 
@@ -82,6 +102,8 @@ export class ProviderError extends Error {
   readonly usage?: Readonly<TokenUsage>;
   readonly reportedCostMicroUsd?: number;
   readonly estimatedCostMicroUsd?: number;
+  /** The delay that the provider stated for the next call, in milliseconds, when it stated one. */
+  readonly retryAfterMs?: number;
 
   constructor(code: ProviderErrorCode, options: ProviderErrorOptions) {
     super(options.message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -95,6 +117,7 @@ export class ProviderError extends Error {
     this.usage = options.usage;
     this.reportedCostMicroUsd = options.reportedCostMicroUsd;
     this.estimatedCostMicroUsd = options.estimatedCostMicroUsd;
+    this.retryAfterMs = options.retryAfterMs;
   }
 
   /** `true` when the scheduler can try the call again in its budget. */
@@ -114,6 +137,7 @@ export class ProviderError extends Error {
       usage: this.usage,
       reportedCostMicroUsd: this.reportedCostMicroUsd,
       estimatedCostMicroUsd: this.estimatedCostMicroUsd,
+      retryAfterMs: this.retryAfterMs,
     });
   }
 

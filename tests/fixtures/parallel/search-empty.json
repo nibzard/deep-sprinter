@@ -1,0 +1,34 @@
+{
+  "name": "search-empty",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1SearchResponse of https://docs.parallel.ai/public-openapi.json, with no result.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "objective": "Find latest information about Parallel Web Systems. Focus on new product releases, benchmarks, or company announcements.",
+      "search_queries": [
+        "Parallel Web Systems products",
+        "Parallel Web Systems announcements"
+      ]
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "search_id": "search_5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c",
+      "results": [],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "session_id": "session_5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c"
+    }
+  }
+}
