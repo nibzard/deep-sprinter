@@ -14,5 +14,8 @@
     "absurd-sdk": "0.5.1",
     "pg": "8.23.1",
     "typescript": "^5.8.2"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
   }
 }
