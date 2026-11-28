@@ -49,12 +49,14 @@ bun run dev:worker
 
 In step 2, open `.env`. Set `DATABASE_URL` to `postgresql://postgres:postgres@127.0.0.1:<host-port>/deep_sprinter`. Use the port that `docker compose port postgres 5432` prints. Set `TEST_DATABASE_URL` to the same value. The spike tests of step 4 then use this database, and your machine needs no PostgreSQL installation. See [The database of the tests](#the-database-of-the-tests).
 
-The API listens on port `PORT`. The default is `3001`. To use a free port and check the API, run these commands:
+The API listens on address `HOST` and port `PORT`. The defaults are `127.0.0.1` and `3001`, so only this machine can reach the API. The start-up log line names the address and the port. To use a free port and check the API, run these commands:
 
 ```bash
 PORT=3002 bun run dev:api
 curl http://127.0.0.1:3002/healthz
 ```
+
+To let other machines reach the API, set `HOST` to an address of this machine, or to `0.0.0.0` to listen on each interface. Set `DEEP_SPRINTER_API_KEY` before you do this. Without a key, the API is open.
 
 ### Local database
 
