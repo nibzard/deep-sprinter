@@ -1,0 +1,149 @@
+import type { ResearchClaim, ResearchDossier } from '../evidence/index';
+import { buildReportArtifact, countText } from './artifact';
+import { citationNumber } from './citations';
+import { escapeInline } from './markdown';
+import type { NewArtifactIdentity, ReportArtifact, ReportDraft, ReportFrame, ReportResult, ReportSource } from './types';
+import { citationVerification, withVerification } from './verification';
+
+/** The citation index of a fallback report: `S1`, `S2` and so on, in the order in which the research captured the sources. */
+export function sourcesFromDossier(dossier: ResearchDossier): ReportSource[] {
+  return dossier.sources.map((source, index) => ({
+    citationId: `S${index + 1}`,
+    sourceId: source.id,
+    title: source.title,
+    url: source.url,
+  }));
+}
+
+interface SourcedClaim {
+  readonly claim: ResearchClaim;
+  /** The citations of the captured sources that support the claim, each once, in the order of their number. */
+  readonly citations: readonly string[];
+}
+
+/** The supported claims of a dossier that have a supporting passage from a source of the citation index, in the order of the dossier. */
+function sourcedClaims(dossier: ResearchDossier, sources: readonly ReportSource[]): SourcedClaim[] {
+  const citationOfSource = new Map(sources.map((source) => [source.sourceId, source.citationId]));
+  const sourceOfPassage = new Map(dossier.passages.map((passage) => [passage.id, passage.sourceId]));
+  const citationsOfClaim = new Map<string, Set<string>>();
+  for (const link of dossier.links) {
+    const citation = link.relation === 'supports' ? citationOfSource.get(sourceOfPassage.get(link.passageId) ?? '') : undefined;
+    if (citation === undefined) continue;
+    const citations = citationsOfClaim.get(link.claimId) ?? new Set<string>();
+    citations.add(citation);
+    citationsOfClaim.set(link.claimId, citations);
+  }
+  const sourced: SourcedClaim[] = [];
+  for (const claim of dossier.claims) {
+    // A claim that is open, contested or refuted is not a statement that the evidence supports.
+    if (claim.status !== 'supported') continue;
+    const citations = [...(citationsOfClaim.get(claim.id) ?? [])].sort((left, right) => citationNumber(left) - citationNumber(right));
+    if (citations.length > 0) sourced.push({ claim, citations });
+  }
+  return sourced;
+}
+
+function claimLine({ claim, citations }: SourcedClaim): string {
+  const conditions = [...(claim.qualifiers ?? []), ...(claim.asOf === undefined ? [] : [`as of ${claim.asOf}`])];
+  const text = escapeInline(claim.text);
+  const qualified = conditions.length === 0 ? text : `${text} (${escapeInline(conditions.join('; '))})`;
+  return `- ${qualified} ${citations.map((citation) => `[${citation}]`).join(' ')}`;
+}
+
+const OTHER_CLAIMS = 'Other supported claims';
+
+/**
+ * Builds a degraded report from the evidence of a frozen dossier (spec.md §7.3). The report lists the supported claims
+ * under the required questions that they answer. It has no synthesis, and it is unverified until the citation checks run.
+ */
+export function buildFallbackDraft(dossier: ResearchDossier, version: number): ReportResult<ReportDraft> {
+  const sourced = sourcedClaims(dossier, sourcesFromDossier(dossier));
+  if (sourced.length === 0) {
+    return {
+      success: false,
+      error: {
+        code: 'no_evidence',
+        message: 'The dossier has no supported claim with a captured source, so a fallback report would be unsourced.',
+      },
+    };
+  }
+
+  const answers = (entry: SourcedClaim, questionId: string): boolean => entry.claim.requiredQuestionIds.includes(questionId);
+  const groups = dossier.plan.requiredQuestions.map((question) => ({
+    title: question.text,
+    claims: sourced.filter((entry) => answers(entry, question.id)),
+  }));
+  const known = dossier.plan.requiredQuestions.map((question) => question.id);
+  const other = sourced.filter((entry) => !entry.claim.requiredQuestionIds.some((id) => known.includes(id)));
+  if (other.length > 0) groups.push({ title: OTHER_CLAIMS, claims: other });
+  const filled = groups.filter((group) => group.claims.length > 0);
+
+  const sourceCount = new Set(sourced.flatMap((entry) => entry.citations)).size;
+  const summary = [
+    `The captured evidence supports ${countText(sourced.length, 'claim')} from ${countText(sourceCount, 'source')}.`,
+  ];
+  if (known.length > 0) {
+    const answered = known.filter((id) => sourced.some((entry) => answers(entry, id))).length;
+    summary.push(`It has evidence for ${answered} of ${countText(known.length, 'required question')}.`);
+  }
+  summary.push('A fallback built this report from the claims one by one. It does not synthesize them.');
+  const lines = [`# ${escapeInline(dossier.question)}`, '', '## Executive summary', '', summary.join(' '), ''];
+  // The summary names the first claim of each group. Without required questions, it names the first three claims.
+  const leading = known.length > 0 ? filled.map((group) => group.claims[0]) : sourced.slice(0, 3);
+  lines.push(...leading.map(claimLine));
+
+  lines.push('', '## Direct answer', '', 'Each statement below cites the sources that support it.');
+  for (const group of filled) {
+    lines.push('');
+    // Without required questions, the claims are one list.
+    if (known.length > 0) lines.push(`### ${escapeInline(group.title)}`, '');
+    lines.push(...group.claims.map(claimLine));
+  }
+  return {
+    success: true,
+    value: { runId: dossier.runId, version, origin: 'fallback', completion: 'complete', text: `${lines.join('\n')}\n` },
+  };
+}
+
+/** The caveats of the research of a dossier as plain text: the required questions without a full answer, the unresolved items and the contested claims. */
+export function caveatsFromDossier(dossier: ResearchDossier): string[] {
+  const caveats: string[] = [];
+  const questionText = new Map(dossier.plan.requiredQuestions.map((question) => [question.id, question.text]));
+  for (const item of dossier.coverage) {
+    if (item.state === 'covered') continue;
+    const question = questionText.get(item.requiredQuestionId);
+    const subject = question === undefined ? 'a required question' : `the required question "${question}"`;
+    caveats.push(`${item.state === 'missing' ? 'No captured evidence answers' : 'The evidence partly answers'} ${subject}.`);
+  }
+  for (const item of dossier.unresolved) caveats.push(`The research left this item unresolved: ${item.description}`);
+  for (const claim of dossier.claims) {
+    if (claim.status === 'contested') caveats.push(`The evidence disagrees on this claim: "${claim.text}".`);
+  }
+  return caveats;
+}
+
+/** What a fallback report needs from its dossier: the question, the freeze time, the citation index, the caveats and the stop reason. */
+export function frameFromDossier(dossier: ResearchDossier): ReportFrame {
+  return {
+    question: dossier.question,
+    frozenAt: dossier.frozenAt,
+    sources: sourcesFromDossier(dossier),
+    caveats: caveatsFromDossier(dossier),
+    stopReason: dossier.stopReason,
+  };
+}
+
+/**
+ * Builds the final artifact of a fallback report. The report gets the status `verified` only when the same citation
+ * checks pass that a report of a writer passes (spec.md §7.3).
+ */
+export function buildFallbackReport(
+  dossier: ResearchDossier,
+  version: number,
+  identity: NewArtifactIdentity,
+): ReportResult<ReportArtifact> {
+  const draft = buildFallbackDraft(dossier, version);
+  if (!draft.success) return draft;
+  const checked = withVerification(draft.value, citationVerification(draft.value, sourcesFromDossier(dossier)));
+  return buildReportArtifact(checked, frameFromDossier(dossier), identity);
+}
