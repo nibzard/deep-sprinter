@@ -30,6 +30,8 @@ export interface PrivateDatabaseOptions {
   serverUrl?: string;
   /** A suffix that tells databases of parallel test files apart. */
   suffix?: string;
+  /** The time that a new cluster gets to accept its first connection. The default is 20 seconds. */
+  readyTimeoutMs?: number;
 }
 
 const MARKER = "looper-resource-prefix";
@@ -38,6 +40,11 @@ const OWNER = "looper-resource";
 /** A connection URL of a local test server. With it, the test needs no PostgreSQL server binaries. */
 const SERVER_VARIABLE = "TEST_DATABASE_URL";
 const SERVER_READY_MS = 20_000;
+const CLUSTER_READY_MS = 20_000;
+/** The lines at the end of the log of the postmaster that the error of a cluster that does not start has. */
+const LOG_TAIL_LINES = 20;
+/** A fast shutdown of a postmaster: it stops each child process at once, and it does not wait for its clients. */
+const FAST_SHUTDOWN = "SIGINT";
 // The Looper cleanup has a limit of 30 seconds, so a connection must not wait longer.
 export const ADMIN_CONNECT_MS = 5_000;
 /** Drops a private database for the Looper cleanup script. */
@@ -55,7 +62,8 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
-function postgresBinDir(): string | null {
+/** The directory of the PostgreSQL server binaries of this machine. Null when the machine has none. */
+export function postgresBinDir(): string | null {
   const override = process.env.SPIKE_PG_BIN;
   if (override) return override;
   const root = "/usr/lib/postgresql";
@@ -104,7 +112,11 @@ function checkServerUrl(connectionString: string): URL {
   return url;
 }
 
-async function waitForServer(connectionString: string, timeoutMs: number): Promise<void> {
+/**
+ * Waits until the server accepts a connection. `stopped` returns the reason why the server ended. A postmaster
+ * that ended cannot accept a connection later, so the wait stops at once.
+ */
+async function waitForServer(connectionString: string, timeoutMs: number, stopped?: () => string | undefined): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = new Error(`PostgreSQL did not accept a connection in ${timeoutMs} ms`);
   while (Date.now() < deadline) {
@@ -116,10 +128,18 @@ async function waitForServer(connectionString: string, timeoutMs: number): Promi
     } catch (error) {
       lastError = error;
       await client.end().catch(() => {});
+      const reason = stopped?.();
+      if (reason) throw new Error(reason, { cause: error });
       await sleep(100);
     }
   }
   throw new Error(`PostgreSQL is not ready: ${String(lastError)}`, { cause: lastError });
+}
+
+/** The last lines of the log of a postmaster. */
+function logTail(path: string): string {
+  const text = existsSync(path) ? readFileSync(path, "utf8").trimEnd() : "";
+  return text ? text.split("\n").slice(-LOG_TAIL_LINES).join("\n") : "(the log is empty)";
 }
 
 interface OwnCluster {
@@ -163,8 +183,12 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Starts a throwaway cluster under its own directory. `name` tells the clusters of test files apart. */
-async function startOwnCluster(prefix: string, logDir: string, name: string): Promise<OwnCluster> {
+/**
+ * Starts a throwaway cluster under its own directory. `name` tells the clusters of test files apart. The cluster
+ * listens on `127.0.0.1` only. When it does not start, its processes stop, its directory goes, and the error has
+ * the last lines of the log of the postmaster.
+ */
+async function startOwnCluster(prefix: string, logDir: string, name: string, readyTimeoutMs: number): Promise<OwnCluster> {
   const bin = postgresBinDir();
   if (!bin) {
     throw new Error(
@@ -175,6 +199,9 @@ async function startOwnCluster(prefix: string, logDir: string, name: string): Pr
   const dir = join(logDir, `${name}-pg`);
   const dataDir = join(dir, "data");
   stopClusterAtPath(dir, dataDir, prefix);
+  // `stopClusterAtPath` removed the directory of an earlier run of this operation. A directory that is still there
+  // has no marker of this operation, so the helper must leave it there.
+  const directoryToKeep = existsSync(dir);
 
   registerCleanup(
     `${name}-pg`,
@@ -208,14 +235,18 @@ fi
     ["-D", dataDir, "-U", "postgres", "--auth=trust", "--no-sync", "--no-locale", "-E", "UTF8"],
     { encoding: "utf8" },
   );
-  writeFileSync(join(dir, "initdb.log"), `${init.stdout ?? ""}${init.stderr ?? ""}`);
   if (init.status !== 0) {
-    throw new Error(`initdb failed with status ${init.status}: ${init.stderr ?? ""}`.slice(0, 2_000));
+    if (!directoryToKeep) rmSync(dir, { recursive: true, force: true });
+    // The status is null when the program could not start. `error` then has the reason.
+    const reason = `${init.stderr ?? ""}${init.error?.message ?? ""}`;
+    throw new Error(`initdb failed with status ${init.status}: ${reason}`.slice(0, 2_000));
   }
+  writeFileSync(join(dir, "initdb.log"), `${init.stdout ?? ""}${init.stderr ?? ""}`);
   writeFileSync(join(dir, MARKER), `${prefix}\n`);
 
   const port = await freePort();
-  const logFd = openSync(join(dir, "postgres.log"), "a");
+  const log = join(dir, "postgres.log");
+  const logFd = openSync(log, "a");
   const child = spawn(
     join(bin, "postgres"),
     [
@@ -225,8 +256,9 @@ fi
       String(port),
       "-c",
       "listen_addresses=127.0.0.1",
-      "-k",
-      dir,
+      // The cluster has no Unix socket, so its directory can have a long path.
+      "-c",
+      "unix_socket_directories=",
       "-c",
       "fsync=off",
       "-c",
@@ -237,17 +269,40 @@ fi
     { stdio: ["ignore", logFd, logFd] },
   );
   closeSync(logFd);
-  const adminUrl = `postgresql://postgres@127.0.0.1:${port}/postgres`;
-  await waitForServer(adminUrl, 20_000);
-  return { dir, dataDir, port, adminUrl, child, pid: child.pid ?? 0 };
+  const cluster: OwnCluster = {
+    dir,
+    dataDir,
+    port,
+    adminUrl: `postgresql://postgres@127.0.0.1:${port}/postgres`,
+    child,
+    pid: child.pid ?? 0,
+  };
+  let stopped: string | undefined;
+  child.once("exit", (code, signal) => {
+    stopped = `PostgreSQL stopped at its start with ${signal ? `signal ${signal}` : `exit status ${code}`}.`;
+  });
+  child.once("error", (error) => {
+    stopped = `PostgreSQL did not start: ${error.message}`;
+  });
+  try {
+    await waitForServer(cluster.adminUrl, readyTimeoutMs, () => stopped);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const tail = logTail(log);
+    await stopOwnCluster(cluster);
+    throw new Error(`The throwaway PostgreSQL cluster does not start. ${reason}\nLast lines of the log of the postmaster:\n${tail}`, {
+      cause: error,
+    });
+  }
+  return cluster;
 }
 
-/** Stops a server of this test and removes its directory. */
+/** Stops a cluster of this test and removes its directory. */
 async function stopOwnCluster(cluster: OwnCluster): Promise<void> {
   const { child, pid } = cluster;
   if (pid && existsSync(`/proc/${pid}`)) {
     try {
-      child.kill("SIGTERM");
+      child.kill(FAST_SHUTDOWN);
     } catch {
       // The server already stopped.
     }
@@ -327,7 +382,12 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
   let cluster: OwnCluster | null = null;
   let adminUrl = options.serverUrl ?? serverFromEnvironment();
   if (!adminUrl) {
-    cluster = await startOwnCluster(prefix, process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir(), name);
+    cluster = await startOwnCluster(
+      prefix,
+      process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir(),
+      name,
+      options.readyTimeoutMs ?? CLUSTER_READY_MS,
+    );
     adminUrl = cluster.adminUrl;
   } else {
     const server = checkServerUrl(adminUrl);
