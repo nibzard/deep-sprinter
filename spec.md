@@ -1049,6 +1049,8 @@ Use the existing Bun/Docker/PostgreSQL development setup where possible. Documen
 
 No new integrations have been executed or benchmarked for this specification. Provider names and the model ID reflect the agreed architecture; exact current SDK signatures, commercial terms and availability require implementation-time verification. The existing repository review was static and targeted, not a complete audit. The file names, storage contracts, limits, UI catalog and delivery milestones above are proposed implementation decisions to make the product concrete, not requirements separately confirmed by the user.
 
+**Note 2026-11-27 (T004, T005).** This note corrects the sentence `No new integrations have been executed or benchmarked for this specification` in the paragraph above. On 2026-11-27, the Pre-Milestone-1 round benchmarked the hosted research model and the hosted decision model (T004). On the same day, the round ran the coordinator prototype on Absurd (T005). The report of T004 is `eval/reports/pre-m1-provider-throughput.md`. The results of T005 are in `spikes/absurd-coordinator/README.md`. The dated notes in section 5.1, section 7.1 and section 12.2 give the results.
+
 ## 17. Reference projects
 
 - [Durable Researcher baseline](https://github.com/nibzard/durable-researcher)
