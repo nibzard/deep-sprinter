@@ -1,6 +1,6 @@
 {
   "name": "search-503",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document and the status 503 of the page of the error codes.",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document and the status 503 of the page of the error codes. The live validation of 2026-11-29 kept this file, because the live API gave no answer with a 5xx on that day. Its body is thus of the form of the documentation.",
   "request": {
     "method": "POST",
     "path": "/v1/search",

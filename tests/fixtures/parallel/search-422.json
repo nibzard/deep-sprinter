@@ -1,0 +1,51 @@
+{
+  "name": "search-422",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:08:38 UTC. The adapter sent the request with a configuration that names a mode that the provider refuses, `slow`. The body states one error of a validation, with its location and its message. The `ref_id` of the body equals the header `x-request-id` of the answer.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "PostgreSQL logical replication limitations"
+      ],
+      "mode": "slow"
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 422,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624eea0ad512a09-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:08:38 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=20.2",
+      "via": "1.1 google",
+      "x-request-id": "07baf75bb65048ad695afccc4b3e01ea"
+    },
+    "body": {
+      "type": "error",
+      "error": {
+        "ref_id": "07baf75bb65048ad695afccc4b3e01ea",
+        "message": "Request validation error.",
+        "detail": {
+          "errors": [
+            {
+              "type": "literal_error",
+              "loc": [
+                "body",
+                "mode"
+              ],
+              "msg": "Input should be 'turbo', 'fast', 'basic' or 'advanced'",
+              "input": "slow",
+              "ctx": {
+                "expected": "'turbo', 'fast', 'basic' or 'advanced'"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "extract-429",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document, the status 429 of the page of the error codes, and a header `retry-after` of 30 seconds.",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document, the status 429 of the page of the error codes, and a header `retry-after` of 30 seconds. The live validation of 2026-11-29 kept this file for the test of the delay. The live API gave a 429 only for a search, and its answer had the body {\"code\": 8, \"message\": \"...\"} and no header `retry-after`.",
   "request": {
     "method": "POST",
     "path": "/v1/extract",

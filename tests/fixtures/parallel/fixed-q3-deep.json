@@ -1,0 +1,122 @@
+{
+  "name": "fixed-q3-deep",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:07:43 UTC. The request is the body that the adapter sent for the query q3 of the fixed query set (keywords: a time-sensitive release). The query has 37 code points. The mode is advanced. The titles and the excerpts are texts of pages of other publishers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "Bun JavaScript runtime latest release"
+      ],
+      "mode": "advanced"
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ed470f993bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:07:44 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=857.1",
+      "via": "1.1 google",
+      "x-request-id": "099567004d04c3e13e8bf9075d97ff49"
+    },
+    "body": {
+      "search_id": "search_099567004d04c3e13e8bf9075d97ff49",
+      "results": [
+        {
+          "url": "https://github.com/oven-sh/bun/releases",
+          "title": "Releases · oven-sh/bun · GitHub",
+          "publish_date": null,
+          "excerpts": [
+            "Bun v1.4.5\n\nBun v1.4.4\n\nBun v1.4.3\n\nBun v1.4.2\n\nBun v1.4.1\n\nBun v1.4\n\nBun v1.3.14\n\nBun v1.3.13\n\nBun v1.3.12\n\nBun v1.3.11\n\nCollapse sidebar\n\n# Releases\n\n## Bun v1.4.5\n\n[Bun v1.4.5](github.com/oven-sh/bun/releases/tag/bun-v1.4.5) [Latest](github.com/oven-sh/bun/releases/latest)\n\n[Latest](github.com/oven-sh/bun/releases/latest)\n\nCompare\n\n@robobun [robobun](github.com/robobun) released this 19 Nov 08:47\n\n[bun-v1.4.5](github.com/oven-sh/bun/tree/bun-v1.4.5)\n\n[`a773343`](github.com/oven-sh/bun/commit/a7733435cf40429e3b35c36072769df2052b80f1)\n\nTo install Bun v1.4.5\n\n```\ncurl -fsSL bun.com/install | bash\n #  or you can use npm \n #  npm install -g bun\n```\n\nWindows:\n\n```\npowershell -c \" irm bun.com/install.ps1|iex \"\n```\n\nTo upgrade to Bun v1.4.5:\n\n```\nbun upgrade\n```\n\n### [Read Bun v1.4.5's release notes on Bun's blog](bun.com/blog/bun-v1.4.5)\n\n### Thanks to 3 contributors!\n\n* [@dylan-conway](github.com/dylan-conway)\n\n...\n\n## Bun v1.4.4\n\n[Bun v1.4.4](github.com/oven-sh/bun/releases/tag/bun-v1.4.4)\n\nCompare\n\n@Jarred-Sumner [Jarred-Sumner](github.com/Jarred-Sumner) released this 22 Oct 10:11\n\n[bun-v1.4.4](github.com/oven-sh/bun/tree/bun-v1.4.4)\n\n[`38afee6`](github.com/oven-sh/bun/commit/38afee6c84fcf48c0edb2466aa4b27d287a59c30) This commit was created on GitHub.com and signed with GitHub’s **verified signature** ."
+          ]
+        },
+        {
+          "url": "https://bun.com/blog/bun-v1.4.5",
+          "title": "Bun v1.4.5 | Bun Blog",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "Bun v1.4.5\n\nDylan Conway\n·\nNovember 19, 2026 1 min read \nThis is a security release. It updates lsquic, c-ares, SQLite, llhttp and BoringSSL.\n\nTo install Bun\n\ncurl npm powershell scoop brew docker\ncurl\ncurl -fsSL bun.sh/install  |  bash\n\nTo upgrade Bun\n\nbun upgrade\n\nSecurity #\n\nThis release includes security fixes for HTTP/3, TLS and DNS. These protocols, APIs and commands are affected:\nHTTP/3, HTTP/1.1, TLS, DNS, Zstandard, Bun.serve , Bun.connect , Bun.dns , Bun.zstdDecompress , node:tls , node:https , node:http , node:quic , node:dns , node:zlib , fetch , DecompressionStream\n\nUpdated dependencies #\n\n* Dependency | Bun v1.4.4 | Bun v1.4.5\n* lsquic | 4.9.4 | 4.11.2\n* c-ares | 1.34.8 | 1.34.9\n* SQLite | 3.53.4 | 3.54.1\n* llhttp | 9.4.2 | 9.4.4\n* BoringSSL | August 2026 | November 2026\nSQLite 3.54 no longer lets ALTER TABLE add, rename or drop a column named rowid , oid or _rowid_ , and runs the setAuthorizer() callback for functions in DEFAULT expressions. On macOS, Bun uses the system's SQLite.\n\nBugfixes #\n\n* Fixed: various stability issues in HTTP/3 and node:quic .\n* Fixed: RSA signatures with SHA-3, SHA-512/224, SHA-512/256 and RIPEMD-160 threw ERR_OSSL_RSA_UNKNOWN_ALGORITHM_TYPE in node:crypto .\n* Fixed: an expired certificate from an unknown issuer now reports CERT_HAS_EXPIRED , like Node.js.\n* Fixed: allowPartialTrustChain with crl now requires the chain to end at a self-issued certificate, like Node.js."
+          ]
+        },
+        {
+          "url": "https://bun.com/rss.xml",
+          "title": "https://bun.com/rss.xml",
+          "publish_date": null,
+          "excerpts": [
+            "bun.com\n\nA fast all-in-one JavaScript runtime and toolkit\n\nBun v1.4.5\n\nPublished: Thu, 19 Nov 2026 07:10:25 GMT  ·  Link: bun.com/blog/bun-v1.4.5\nThis is a security release. It updates lsquic, c-ares, SQLite, llhttp and BoringSSL.\n\nBun v1.4.4\n\nPublished: Thu, 22 Oct 2026 00:58:24 GMT  ·  Link: bun.com/blog/bun-v1.4.4\nFixes 271 issues, addressing 544 👍. bun fmt, a Prettier-compatible formatter built into Bun that is 3x to 6x faster than oxfmt, bun check is 1.4x to 7.8x faster on large projects, bun install migrates Yarn Berry lockfiles, retries with exponential backoff and closes 133 issues, up to 3.2x faster hoisted installs from a warm cache on Linux, bun pm fetch, bun publish --recursive, packageExtensions, Bun.SQL uses up to 48% less CPU per query, query.cancel(), COPY streams, column name transforms, user-defined functions and update hooks in bun:sqlite, ws rewritten to behave like npm ws on Node.js, ws.pause() and ws.resume() in Bun.serve, a JavaScriptCore upgrade with 54x faster toLocaleString, up to 2.8x faster Headers iteration, up to 2.6x faster response.body streams, extglob and brace ranges in Bun.Glob, a redesigned error overlay in the dev server, and many bugfixes and Node.js compatibility improvements."
+          ]
+        },
+        {
+          "url": "https://bun.sh/",
+          "title": "Bun — A fast all-in-one JavaScript runtime",
+          "publish_date": null,
+          "excerpts": [
+            "[Docs](bun.sh/docs) [Guides](bun.sh/guides) [Reference](bun.sh/reference) [Blog](bun.sh/blog)\n\nSearch docs, APIs, guides… `/`\n\n[](github.com/oven-sh/bun) [](bun.sh/discord) [Install](bun.sh/get)\n\n[**Bun v1.4.5** Security release: HTTP/3, TLS and DNS. →](bun.sh/blog/bun-v1.4.5)\n\n# Bun is a fast  \nJavaScript runtime  \n& toolkit. All in one.\n\nRuntime, package manager, test runner, bundler, type checker and formatter in a single binary. Use [bun install](bun.sh/package-manager) or [bun test](bun.sh/docs/cli/test) in an existing Node.js project, or run the whole thing on Bun.\n\n$ `curl -fsSL bun.sh/install | bash`\n\nmacOS & Linux Windows\n\n[View install script ↗](bun.sh/install)\n\n[Quickstart](bun.sh/docs/quickstart) [Read the docs](bun.sh/docs)\n\nbun install Express Postgres WebSockets\n\n...\n\nShow all 25 rows\n\n**Bun v1.4.5** , November 2026\n\n## Security release: HTTP/3, TLS and DNS.\n\n[Read the release notes](bun.sh/blog/bun-v1.4.5) `$ bun upgrade`\n\n* [Security fixes for HTTP/3, TLS and DNS](bun.sh/blog/bun-v1.4.5)\n* [`bun:sqlite` SQLite 3.54.1](bun.sh/docs/runtime/sqlite)\n* [`node:crypto` RSA signatures with SHA-3, SHA-512/224, SHA-512/256 and RIPEMD-160](bun.sh/docs/runtime/nodejs-compat)\n* [All releases](bun.sh/blog)\n\n## Try it on the repo you have open right now.\n\nInstall Bun, open the project you were already working on, and run `bun install` . Your code, dependencies and scripts stay exactly as they are."
+          ]
+        },
+        {
+          "url": "https://bun.com/blog/release-notes/bun-v1.4.5",
+          "title": "Bun v1.4.5 | Bun Blog",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "Updated dependencies #\n\n* Dependency | Bun v1.4.4 | Bun v1.4.5\n* lsquic | 4.9.4 | 4.11.2\n* c-ares | 1.34.8 | 1.34.9\n* SQLite | 3.53.4 | 3.54.1\n* llhttp | 9.4.2 | 9.4.4\n* BoringSSL | August 2026 | November 2026\nSQLite 3.54 no longer lets ALTER TABLE add, rename or drop a column named rowid , oid or _rowid_ , and runs the setAuthorizer() callback for functions in DEFAULT expressions. On macOS, Bun uses the system's SQLite.\n\nBugfixes #"
+          ]
+        },
+        {
+          "url": "https://bun.com/blog",
+          "title": "Blog | Bun",
+          "publish_date": null,
+          "excerpts": [
+            "# Blog\n\n[RSS](bun.com/rss.xml)\n\n[Latest Nov 19, 2026 ## Bun v1.4.5 This is a security release. It updates lsquic, c-ares, SQLite, llhttp and BoringSSL. Dylan](bun.com/blog/bun-v1.4.5)\n\n## Articles\n\n* [### Rewriting Bun in Rust Jarred · Jul 8, 2026](bun.com/blog/bun-in-rust)\n* [### Bun is joining Anthropic Jarred · Dec 2, 2025](bun.com/blog/bun-joins-anthropic)\n* [### Vercel now supports the Bun Runtime Jarred, Lydia · Oct 28, 2025](bun.com/blog/vercel-adds-native-bun-support)\n* [### Behind The Scenes of Bun Install Lydia · Sep 10, 2025](bun.com/blog/behind-the-scenes-of-bun-install)\n\nEverything Articles Releases\n\n181posts\n\n## 2026\n\n* [Oct 22, 2026 ### Bun v1.4.4 Release Fixes 271 issues, addressing 544 👍. bun fmt, a Prettier-compatible formatter built into Bun that is 3x to 6x faster than oxfmt, bun check is 1.4x to 7.8x faster on large projects, bun install migrates Yarn Berry lockfiles, retries with exponential backoff and closes 133 issues, up to 3.2x faster hoisted installs from a warm cache on Linux, bun pm fetch, bun publish --recursive, packageExtensions, Bun.SQL uses up to 48% less CPU per query, query.cancel(), COPY streams, column name transforms, user-defined functions and update hooks in bun:sqlite, ws rewritten to behave like npm ws on Node.js, ws.pause() and ws.resume() in Bun.serve, a JavaScriptCore upgrade with 54x faster toLocaleString, up to 2.8x faster Headers iteration, up to 2.6x faster response.body streams, extglob and brace ranges in Bun.Glob, a redesigned error overlay in the dev server, and many bugfixes and Node.js compatibility improvements. Jarred](bun.com/blog/bun-v1.4.4)\n* [Oct 10, 2026 ### Bun v1.4.3 Release Fixes 166 issues, addressing 122 👍."
+          ]
+        },
+        {
+          "url": "https://patchletter.com/en/software/bun",
+          "title": "Bun: latest version & changelog — patchletter",
+          "publish_date": null,
+          "excerpts": [
+            "Bun-Logo\n\n# Bun : updates and versions\n\nOven · current 1\\.4.5\n\n[Are you Oven? Claim this page →](patchletter.com/en/for-vendors?produkt=bun)\n\n[Turn on update emails](patchletter.com/en=bun) [RSS](patchletter.com/en/software/bun/feed.xml)\n\nThe latest version of Bun is 1.4.5 (as of 20/11/2026). The list further down carries 6 versions of Bun with their dates; what the updates change in detail is in the vendor's changelog, where the vendor publishes one. patchletter checks the official source daily and emails you new releases.\n\nSource last checked: 25/11/2026, 06:31 (Berlin time)\n\n...\n\n## Version history & changelog · as detected by patchletter\n\n|Version |Channel |Date |Notes |\n| --- | --- | --- | --- |\n|1\\.4.5 |STABLE |20/11/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.4.5) |\n|1\\.4.4 |STABLE |23/10/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.4.4) |\n|1\\.4.3 |STABLE |10/10/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.4.3) |\n|1\\.4.2 |STABLE |05/09/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.4.2) |\n|1\\.4.0 |STABLE |21/08/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.4.0) |\n|1\\.3.14 |STABLE |08/07/2026 |[Release notes →](github.com/oven-sh/bun/releases/tag/bun-v1.3.14) |\n\nNo release date is known for the 6 versions listed; the table shows the day patchletter recorded them. patchletter reads the Bun versions from the Git tags on GitHub.\n\n## Frequently asked questions\n\nWhat is the latest version of Bun?\n    Bun 1.4.5, released 20/11/2026. patchletter checks the official source daily and emails you new releases.\n\nWhere can I find the Bun release notes?\n    The Bun version history above carries a link per version where the source provides one. It leads to the release notes or, where the source names none, to the project or package page. patchletter deliberately stores no vendor full texts.\n\nHow do I get notified about new Bun updates?\n    Tick Bun off in the catalogue and leave your address. From then on new versions go out by email, one at a time or bundled in the daily or weekly digest."
+          ]
+        },
+        {
+          "url": "https://releases.sh/bun",
+          "title": "Overview",
+          "publish_date": null,
+          "excerpts": [
+            "---\nname: Bun\nslug: bun\ndomain: bun.com\ndescription: Fast all-in-one JavaScript runtime, bundler, test runner, and package manager\ncategory: framework\nsources: 1\ntotal_releases: 107\nreleases_last_30d: 1\navg_releases_per_week: 0.4\nlast_updated: 2026-11-24\ntracking_since: 2024-01-02\ncanonical: releases.sh/bun\noverview_url: releases.sh/bun/overview.md\naliases:\n  - bun.sh\naccounts:\n  github: \"oven-sh\"\n  x: \"bunjavascript\"\n  youtube: \"@bunjs\"\n---\n\n## Overview\n\nShipped Bun v1.4.5 in November, the latest in a run of patches since v1.4 in August, installable via `bun.com/install` or `bun upgrade`.\n\nTest runs gained isolation and sharding. The CI flags now cover the common cases:\n- `--isolate` gives each test file clean module state\n- `--parallel` and `--shard` spread work across processes and machines\n- `--changed` runs only what a diff touches\n\nInstalls got much cheaper. Streaming tarball extraction cut install memory 17x, and the isolated linker took a peer-heavy monorepo from 20.5s to 2.4s.\n\nNew native APIs landed.\n- `Bun.WebView` for embedded browser views\n- `Bun.cron()` for in-process scheduled jobs\n- Markdown-to-ANSI rendering, so `bun ./file.md` prints formatted docs to the terminal\n\nPlatform reach widened.\n- A REPL rewritten in Zig\n- Windows ARM64 builds\n- Self-contained HTML bundles through `--compile --target=browser`\n\nRuntime internals got leaner and safer. Source maps moved to a bit-packed binary format using 8x less memory, and gzip got 5.5x faster. A request smuggling fix and an HTTP response splitting patch landed across the series.\n\n<Source name=\"Bun\" slug=\"bun\" type=\"github\" releases=\"107\" latest-version=\"bun-v1.4.5\" latest-date=\"2026-11-19T08:47:28.000Z\" url=\"releases.sh/bun/bun\" />\n\n## Recent Releases\n\n_Summaries below — fetch `url` for the original source, or `canonical` for the releases.sh copy of the full content._\n\n<Release source=\"bun\" version=\"bun-v1.4.5\" date=\"November 19, 2026\" published=\"2026-11-19T08:47:28.000Z\" url=\"github.com/oven-sh/bun/releases/tag/bun-v1.4.5\" canonical=\"releases.sh/release/rel_oe0FmP3W02u8e5w5c53VA\" truncated=\"true\">\n### Bun v1.4.5\n\nThe Bun v1.4.5 release is available to install or upgrade via bun upgrade, with 3 contributors credited. Detailed changes are published in the release notes on Bun's blog.\n</Release>\n\n<Release source=\"bun\" version=\"bun-v1.4.4\" date=\"October 22, 2026\" published=\"2026-10-22T10:11:32.000Z\" url=\"github.com/oven-sh/bun/releases/tag/bun-v1.4.4\" canonical=\"releases.sh/release/rel_393a1sKtf6ZNwXcyE3k_O\" truncated=\"true\">\n### Bun v1.4.4\n\nTo install Bun v1.4.4\n</Release>\n\n<Release source=\"bun\" version=\"bun-v1.4.3\" date=\"October 10, 2026\" published=\"2026-10-10T05:24:54.000Z\" url=\"github.com/oven-sh/bun/releases/tag/bun-v1.4.3\" canonical=\"releases.sh/release/rel_g3PzTnvAG4WmAuMNnMEoJ\" truncated=\"true\">"
+          ]
+        },
+        {
+          "url": "https://bun.sh/blog",
+          "title": "Blog | Bun",
+          "publish_date": null,
+          "excerpts": [
+            "Blog\n\nRSS\nLatest Nov 19, 2026 ## Bun v1.4.5 This is a security release. It updates lsquic, c-ares, SQLite, llhttp and BoringSSL. Dylan\n\nArticles\n\n* ### Rewriting Bun in Rust Jarred · Jul 8, 2026\n* ### Bun is joining Anthropic Jarred · Dec 2, 2025\n* ### Vercel now supports the Bun Runtime Jarred, Lydia · Oct 28, 2025\n* ### Behind The Scenes of Bun Install Lydia · Sep 10, 2025\nEverything Articles Releases\n181posts\n\n2026\n\n* Oct 22, 2026 ### Bun v1.4.4 Release Fixes 271 issues, addressing 544 👍. bun fmt, a Prettier-compatible formatter built into Bun that is 3x to 6x faster than oxfmt, bun check is 1.4x to 7.8x faster on large projects, bun install migrates Yarn Berry lockfiles, retries with exponential backoff and closes 133 issues, up to 3.2x faster hoisted installs from a warm cache on Linux, bun pm fetch, bun publish --recursive, packageExtensions, Bun.SQL uses up to 48% less CPU per query, query.cancel(), COPY streams, column name transforms, user-defined functions and update hooks in bun:sqlite, ws rewritten to behave like npm ws on Node.js, ws.pause() and ws.resume() in Bun.serve, a JavaScriptCore upgrade with 54x faster toLocaleString, up to 2.8x faster Headers iteration, up to 2.6x faster response.body streams, extglob and brace ranges in Bun.Glob, a redesigned error overlay in the dev server, and many bugfixes and Node.js compatibility improvements."
+          ]
+        },
+        {
+          "url": "https://www.gitwatchman.com/track/oven-sh/bun",
+          "title": "oven-sh/bun bun-v1.3.14 - Latest Release | GitWatchman",
+          "publish_date": null,
+          "excerpts": [
+            "GitWatchman BETA\nFeatures Track Blog\noven-sh avatar\n\nBun Release Notes & Changelog\n\noven-sh/bun\nThe latest Bun release is bun-v1.4.5 , published on November 19, 2026 .\nIncredibly fast JavaScript runtime, bundler, test runner, and package manager – all in one\n96,978 stars Rust bun-v1.4.5\nbun bundler javascript javascriptcore jsx nodejs npm react\nGet notified of new Bun releases Official releases on GitHub\n\nJump to a Bun version\n\n* bun-v1.4.5\n* bun-v1.4.4\n* bun-v1.4.3\n* bun-v1.4.2\n* bun-v1.4.1\n* bun-v1.4.0\n* bun-v1.3.14\n* bun-v1.3.13\n* bun-v1.3.12\n* bun-v1.3.11\n\nBun release notes\n\nBunbun-v1.4.5\n\nBun v1.4.5 November 19, 2026 Latest\nOfficial release notes\nTo install Bun v1.4.5\nWindows:\nTo upgrade to Bun v1.4.5:\n\nRead Bun v1.4.5's release notes on Bun's blog\n\nThanks to 3 contributors!\n\n* @dylan-conway\n* @Jarred-Sumner\n* @robobun\n\nBunbun-v1.4.4\n\nBun v1.4.4 October 22, 2026\nOfficial release notes\nTo install Bun v1.4.4\nWindows:\nTo upgrade to Bun v1.4.4:\n\nRead Bun v1.4.4's release notes on Bun's blog\n\nThanks to 39 contributors!\n\n* @0xh3x\n* @1cedsoda"
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "metadata": null,
+      "session_id": "session_099567004d04c3e13e8bf9075d97ff49"
+    }
+  }
+}

@@ -329,113 +329,195 @@ Open questions:
 
 ### Parallel search adapter
 
-Built on 2026-11-28 (task T019). `src/providers/parallel` has the default broad `SearchProvider` adapter for Parallel (spec.md §4.4). The adapter is for excerpts first: `search` gives snippets, and `extract` gives the full content of known links. No call to the live application programming interface (API) confirmed the contract, the prices or the headers. The worker had no key for the API. Each of the 12 recorded answers in `tests/fixtures/parallel` is built from the public documentation of Parallel as that documentation was on 2026-11-28. No test reaches a network. Task T021 makes the live validation. The [research notes on the Parallel adapter](/notes/2026-11-28-t019-parallel-search-adapter.md) have the sources, the commands and the open questions.
+Built on 2026-11-28 (task T019). Validated on the live application programming interface (API) of Parallel on 2026-11-29 (task T021). `src/providers/parallel` has the default broad `SearchProvider` adapter for Parallel (spec.md §4.4). The adapter is for excerpts first: `search` gives snippets, and `extract` gives the full content of known links. The validation made 872 calls to the live API in 10 runs, from 21:28 to 22:08 Coordinated Universal Time (UTC). Each fact below states its source. "Documentation" is a page of Parallel read on 2026-11-29. "Live" is a call of that day. The [research notes on the adapter](/notes/2026-11-28-t019-parallel-search-adapter.md) and [the research notes on the live validation](/notes/2026-11-29-t021-parallel-live-validation.md) have the sources, the commands and the open questions.
 
 Layout:
 
 - `src/providers/parallel/index.ts` has `createParallelSearchProvider(options)`. The options are `apiKey` and `configuration`, and the optional `ledger`, `now` and `fetch`.
 - `src/providers/parallel/contract.ts` has `ParallelConfigurationSchema`, `DOCUMENTED_PARALLEL_CONFIGURATION`, the schemas of the two answers, and the change of an answer to the types of the port.
-- `src/providers/parallel/http.ts` has the rules that depend on the Hypertext Transfer Protocol (HTTP). They are the code for a status, the delay of the header `retry-after`, and the values of the configured headers. They are also the text of an error answer, and the removal of the key from a message.
-- `src/providers/errors.ts` has the codes `provider_rejected`, `authentication_failed`, `rate_limited` and `provider_unavailable`, and the member `retryAfterMs` of `ProviderError`. T019 added them, because its worktree had no code for these classes. The finding `provider-error-codes-http-status` on T018 states the rules.
+- `src/providers/parallel/http.ts` has the rules that depend on the Hypertext Transfer Protocol (HTTP). They are the code for a status, the delay of the header `retry-after`, and the values of the configured headers. They are also the text of an error answer, and the removal of the key from a message. The adapters of Cerebras and of Jev import them.
+- `src/providers/errors.ts` has the codes `provider_rejected`, `authentication_failed`, `rate_limited` and `provider_unavailable`, and the member `retryAfterMs` of `ProviderError`.
 - `src/providers/requests.ts` gives the mode of a search request to the adapter: `fast`, `deep` or no mode.
-- `tests/fixtures/parallel` has 12 recorded answers. `tests/providers.parallel.test.ts` has 108 tests.
+- `tests/fixtures/parallel` has 27 recorded answers. 21 are answers of the live API of 2026-11-29, and 6 are built from the documentation of 2026-11-28. The member `source` of each file states the origin of the answer. `tests/providers.parallel.test.ts` has 120 tests. No test reaches a network.
 
 Decisions:
 
 - The adapter has `search(request, context)` and `extract(request, context)`. spec.md §4.4 makes provider-managed extraction the default in V1, so extraction sits behind the `extract` port of the same adapter.
 - Each call goes through `createProviderCaller`. The caller ends the call at the earlier one of the deadline of the stage and the limit of the adapter. The limits are 15 seconds for a search and 60 seconds for an extraction, and both are configuration. The adapter does not retry.
-- A search request has `search_queries` with one entry, the query of the request. It has `mode`, and `advanced_settings.max_results` only when the request states a maximum. It has no `objective`.
-- The mode `fast` of the port maps to the mode `fast` of the provider, and `deep` maps to `advanced`. A request without a mode takes `fast`. Both names are configuration, as are the two endpoints, the prices, the limits, the two time limits and the names of the headers. `DOCUMENTED_PARALLEL_CONFIGURATION` states the values of the documentation, and a test pins each value.
+- A search request has `search_queries` with one entry, the query of the request. It has `mode`, and `advanced_settings.max_results` only when the request states a maximum. It has no `objective`. The live API accepts this form.
+- The request states at most `limits.queryChars` code points of the query, and that limit is 200. The live API uses only the first 200 code points of a query and cuts the rest. Before 2026-11-29, a query above `limits.queryChars` gave `invalid_input`. Now the adapter cuts the query, and the port refuses a query only above its own limit of 4,000 code points.
+- The mode `fast` of the port maps to the mode `fast` of the provider, and `deep` maps to `advanced`. A request without a mode takes `fast`. Both names are configuration, as are the two endpoints, the prices, the limits, the two time limits and the names of the headers. `DOCUMENTED_PARALLEL_CONFIGURATION` states the values of the documentation and of the live API of 2026-11-29, and a test pins each value.
 - An extraction request has `urls` and `advanced_settings.full_content: true`, because the provider gives full content only on request.
-- A maximum of results above `limits.maxResults` becomes that limit. The documentation states that the service reduces a higher value to 20. So the reservation of a call covers no more results than the service can return.
-- A page of a search answer gives a result only when an excerpt shows text. The excerpts of the page make one snippet, and a blank line separates them.
-- The publication date is the first instant of the day in Coordinated Universal Time (UTC). It is present only when the provider states a day that exists in the form `YYYY-MM-DD`. Each other value means that the day is not known.
-- The title is the title of the provider, cut to 300 code points. A page with no title that the contract permits gets the host of its link, with the port of the host.
-- A link that the contract refuses fails the call with `invalid_response`. The caller gets no result and no snapshot with such a link.
-- A page of an extraction answer gives a snapshot `full_content` when it has full content, and a snapshot `search_excerpt` when it has only excerpts. A page without text gives no snapshot.
-- The provider states no charge in its answer. So each call states an estimate from the price list: the price of the mode, and the price of the results above the included results. The ledger gets the reservation before the call and the estimate after it. A call that was sent and failed keeps an `uncertain` charge of the amount of its reservation.
+- A maximum of results above `limits.maxResults` becomes that limit. The live API reduced 21 and 50 to 20 and stated a warning. So the reservation of a call covers no more results than the service returns.
+- A page of a search answer gives no result in two cases. The page has no excerpt text, or its link is one that the contract refuses. The other results of the answer stay. Before 2026-11-29, a refused link failed the whole call with `invalid_response`. The part "Links that the contract refuses" states the count and the reason of this decision.
+- The excerpts of the page make one snippet, and a blank line separates them.
+- The publication date is the first instant of the day in UTC. It is present only when the provider states a day that exists in the form `YYYY-MM-DD`. Each other value means that the day is not known.
+- The title is the title of the provider. Each run of whitespace becomes one space, and the whitespace at the ends is removed. Then the title is cut to 300 code points. A page with no title that the contract permits gets the host of its link, with the port of the host.
+- A page of an extraction answer gives a snapshot `full_content` when it has full content, and a snapshot `search_excerpt` when it has only excerpts. A page without text gives no snapshot, and so does a page with a link that the contract refuses.
+- The provider states no price in its answer. So each call states an estimate from the price list. For a search, the estimate is the price of the mode and the price of the results of the answer above the included results. For an extraction, the reservation before the call counts each link of the request. The estimate after the call counts the pages of the answer, because `usage` counts those (live). The ledger gets the reservation before the call and the estimate after it. A call that was sent and failed keeps an `uncertain` charge of the amount of its reservation.
 - `httpFailureCode` gives the code of a status. A 429 gives `rate_limited`, 401 and 403 give `authentication_failed`, 408 gives `timeout`, a 5xx and a failed connection give `provider_unavailable`, and each other 4xx gives `provider_rejected`. Of these codes, only `rate_limited`, `provider_unavailable` and `timeout` are retryable (spec.md §7.2).
 - The adapter reads the header `retry-after` of each answer with a status that is not a success. A number of seconds or an HTTP date gives the member `retryAfterMs` of the `ProviderError`, in milliseconds. The adapter does not wait. The record of an attempt in the ledger has no member for the delay, so a scheduler reads the delay from the error.
 - `ProviderAnswer` has no member for the quota and the rate-limit headers. So the adapter keeps the headers of the last answer in `lastHeaders()`: `operation`, `status`, `rateLimit`, `quota` and `retryAfterMs`. The result is `undefined` before the first answer. A call that reached no answer keeps the state of the last answer.
+- `DOCUMENTED_PARALLEL_CONFIGURATION` has `headers.rateLimit: []` and `headers.quota: []`, because the live API sent no such header in 872 answers. So `lastHeaders()` gives two empty records for Parallel. A configuration can name a header, and the adapter reads it when the provider starts to send it. A name has no case.
 - The adapter sends the key in the header `x-api-key` and states it nowhere else. Each message of an error removes the key when text from outside contains it, because a provider can state a key that it refuses.
 - The key must have 1 to 4,096 visible characters of American Standard Code for Information Interchange (ASCII), and no space. The client of the runtime refuses another character, and it removes a space at an end.
+- The message of an error states the status and the message of the body. For a 422, the message also states the location and the message of the first three errors of the validation, and the reference of the answer.
 - The schemas of the answers ignore a member that the documentation does not name. They refuse a known member of another type. An answer of another form gives `invalid_response`, and `detail` names the first member with a problem.
 - The body of an error answer can be unreadable. The call then fails with the code of its status, and the message of the error names the status. A successful answer whose body does not arrive makes the call fail with `provider_unavailable`.
 - A malformed option of the construction gives `adapter_error`. The error has the operation `configure` and `sent: false`, and its message names the option.
-- A query above `limits.queryChars` gives `invalid_input`, and so do more links than `limits.urlsPerExtract`. The adapter sends nothing in each case.
+- More links than `limits.urlsPerExtract` give `invalid_input`. The adapter sends nothing in that case.
 
-The contract of Parallel as its documentation states it. Each item was read on 2026-11-28. None was seen on the live API.
+The contract of Parallel as the live API stated it on 2026-11-29. Each item is a verified finding of that day, unless it states "documentation".
 
-- The endpoints are `POST https://api.parallel.ai/v1/search` and `POST https://api.parallel.ai/v1/extract`. The key goes in the header `x-api-key`. The documentation asks for `/v1` for each new integration, and it permits `/v1beta` only for an integration that exists. [OpenAPI document](https://docs.parallel.ai/public-openapi.json)
-- A search request needs `search_queries`. `mode` is `turbo`, `fast`, `basic` or `advanced`, and the default is `advanced`. `advanced_settings.max_results` is above 0, has the default 10, and the public modes cap it at 20. [Search modes](https://docs.parallel.ai/search/modes) and [advanced search settings](https://docs.parallel.ai/search/advanced-search-settings)
-- A result of a search has `url` and `excerpts`. It can have `title` and `publish_date` in the form `YYYY-MM-DD`, or the value `null` for each. An answer also has `search_id`, `session_id`, `warnings` and `usage`.
-- An extraction request needs `urls`, with at most 20 links. `advanced_settings.full_content` is `false` by default. A page of the answer can have `full_content` and `acquired_at`. The links that the provider could not read are in `errors`. [Advanced extract settings](https://docs.parallel.ai/extract/advanced-extract-settings)
-- An error answer has `type` and `error` with `ref_id`, `message` and `detail` in the OpenAPI document. The page of errors shows only `error.message` and `error.detail`. The statuses are 401, 402, 403, 404, 408, 422, 429, 500, 502 and 503. [Warnings and errors](https://docs.parallel.ai/resources/warnings-and-errors)
-- The default quota is 600 requests per minute for Search and 600 for Extract. Each POST counts. The limit applies to a rolling window of 60 seconds, and not to a minute of the clock. [API rate limits](https://docs.parallel.ai/getting-started/rate-limits) and [the section on 429](https://docs.parallel.ai/resources/warnings-and-errors)
-- The prices are $1 per 1,000 requests for `turbo` and `fast`, and $5 per 1,000 requests for `basic` and `advanced`. Each request includes 10 results. A result above the first 10 in a request costs $1 per 1,000. Extract costs $1 per 1,000 Uniform Resource Locators (URLs). [Pricing](https://docs.parallel.ai/getting-started/pricing)
-- The documented latency is about 200 ms for `turbo`, 700 ms for `fast`, 1 s for `basic` and 3 s for `advanced`. Extract takes 1 to 20 seconds, and a live fetch of a page can take up to one minute.
-- The mode `turbo` supports queries in English and in Japanese only. The endpoint `https://eu.parallel.ai` supports the mode `basic` only.
-- The usage endpoint gives the billed usage of an organization for each day, by API key. It needs a token of the Account API with the scope `usage:read`, and the caller must be an administrator of the organization. Its limit is 10 requests per minute. [Usage Data API](https://docs.parallel.ai/integrations/usage-api)
+- The endpoints are `POST https://api.parallel.ai/v1/search` and `POST https://api.parallel.ai/v1/extract`. The key goes in the header `x-api-key`. [OpenAPI document](https://docs.parallel.ai/public-openapi.json)
+- A search request needs `search_queries`. It is a list of 1 to 5 queries. An empty list or a query of only spaces gives 422. The service uses the first 5 entries of a longer list and states a warning. A request with only `objective` gives 422. [Search best practices](https://docs.parallel.ai/search/best-practices)
+- The service uses only the first 200 code points of a query. It cuts the rest and states the warning "1 of 1 search_queries were truncated to the maximum allowed length of 200 characters." A query of 201 code points gets the warning, and a query of 200 gets none. The limit counts code points and not bytes. A query of 190 code points with emoji had 310 bytes and got no warning.
+- `objective` is optional and has at most 5,000 characters. A value of 5,001 characters gives 422.
+- `mode` is `turbo`, `fast`, `basic` or `advanced`. Without a mode, and with `null`, the service uses `advanced`. Another name gives 422.
+- `advanced_settings.max_results` is above 0, and 0 gives 422. The default is 10 and the cap is 20. A value above 20 gives 20 results and the warning "Reducing max_results=21 to 20." [Search modes](https://docs.parallel.ai/search/modes) and [advanced search settings](https://docs.parallel.ai/search/advanced-search-settings)
+- The service refuses a member that it does not name, with 422.
+- The service accepts a repeated query, an empty second entry of `search_queries`, spaces around a query and a query in capital letters. `advanced_settings.location` with an unknown code is ignored with a warning. `client_model` changed no link.
+- A `session_id` in a request comes back in the answer. Without it, `session_id` is `session_` and `search_id` is `search_`, each followed by the value of the header `x-request-id`.
+- A search answer has `search_id`, `results`, `warnings`, `usage`, `metadata` and `session_id`. `metadata` was `null` in each of the 810 answers with 200, and the OpenAPI document does not name it. `warnings` is `null` or a list of `{type, message, detail}`.
+- A page of the answer has exactly `url`, `title`, `publish_date` and `excerpts`. Each of the 3,077 pages had one excerpt, and no page had an excerpt without text.
+- `publish_date` is a day in the form `YYYY-MM-DD` (2,172 pages) or `null` (905 pages). The member was never absent, and it had no other form.
+- `title` was never `null`, absent or blank. 91 titles had whitespace at an end, 81 had a run of whitespace inside, and 208 had a non-breaking space.
+- `usage` is `[{"name":"sku_search","count":1}]` for one request. The count is 1 also when the list has 3 or 6 queries. An answer with more than 10 results adds `{"name":"sku_additional_search_results","count":N}`. N is the number of results above 10. A result that the request asked for and that the answer does not have is not counted. A request for 20 results gave 18 results and stated 8.
+- The number of results is 10 by default and 20 at most. An answer had 18 or 19 results when the service found fewer for a request of 20. No answer had no result, also not for a query of nonsense words.
+- `max_chars_total` is the budget of excerpt characters for the whole request, and the adapter sends no value. The default gave about 25,000 characters to an answer of 10 results in `fast` and in `basic`. It gave about 15,000 in `advanced`. In `turbo`, it gave 7,800 to 10,100 characters for 14 of 20 queries and about 24,900 for the other 6. An answer of 20 results got the same budget as an answer of 10. With 5 results, each result got about 5,000 characters. An explicit 5,000 gave 4,985 characters. An explicit 100,000 gave 66,956 characters in `fast` and 59,362 in `advanced`.
+- An extraction request needs `urls`. The documentation states at most 20 links. The live API accepted a request of 22 links, gave 22 pages and stated no warning about the number of links. No request had exactly 21 links. [Advanced extract settings](https://docs.parallel.ai/extract/advanced-extract-settings)
+- The request of the adapter has no `objective` and no `search_queries`. So each of its answers has the warning "Neither objective nor search_queries were provided, provide at least one to increase the relevance of excerpts."
+- An extraction answer has `extract_id`, `results`, `errors`, `warnings`, `usage`, `metadata` and `session_id`. A page has `url`, `title`, `excerpts`, `full_content`, `publish_date` and `acquired_at`. `acquired_at` is a date-time in UTC at the start of a day, for example `2026-11-29T00:00:00Z`.
+- `errors` has one entry for each link that the provider could not read. An entry has `url`, `error_type`, `http_status_code` and `content`. The types seen are `http_error` with 404, `connect_error` and `fetch_error`. Such a link gives no page, and `usage` does not count it. `usage` is `[{"name":"sku_extract_excerpts","count":N}]`, where N is the number of pages of the answer. It is `[]` for an answer with no page.
+- The provider parsed a document in the portable document format (PDF). A file of one line gave that line. The text has no page numbers. For an image, the provider gave a description that a model wrote, in an `<img>` element. That text is not the content of the image.
+- `advanced_settings.full_content` can be an object. The value `{max_chars_per_result: 2000}` cut each page at 2,000 characters. The adapter sends `true`. Then a page had up to 187,648 characters, and an answer of 20 pages was 2.55 MB.
+- The link of a page in the answer is the link of the request. The provider gave a page for a link of 2,139 characters and for a link with a user name and a password. The adapter refuses each of them in the request, before any call.
+- A link that is two times in a request gives one page. Two links that differ only in `http` and `https` gave one page and no entry in `errors`. The order of the pages is not the order of the request.
+- An answer with 422 has `type` and `error` with `ref_id`, `message` and `detail`, as in the OpenAPI document. `detail` is `null` or has `errors`, a list of `{type, loc, msg, input}`. `ref_id` equaled the header `x-request-id` in each of the 19 answers. [Warnings and errors](https://docs.parallel.ai/resources/warnings-and-errors)
+- An answer with 401 or with 429 has only `code` and `message`. It has no `type` and no `ref_id`. A `POST` with no key gave 401 with `{"code":16,"message":"No API key provided (C.0)"}`. A `POST` with a wrong key gave 401 with `{"code":16,"message":"Invalid API key (C.1)"}`. A `GET` gave 401 with `{"code":7,"message":"Product(s) unavailable to provided credential"}`. The adapter sends only `POST`. A 429 gave `{"code": 8, "message": "Rate limit exceeded for quota: /*/search@key-quota_search_pm. Please contact support@parallel.ai for higher rate limits."}`. An answer with 404 has only `detail`.
+- A 401 and a 429 have no header `x-request-id` and no header `server-timing`. Each other answer has both.
+- Through the adapter, a 401 gives `authentication_failed` with `retryable` false. A 422 gives `provider_rejected`. The charge of each stays `uncertain`.
+- No call gave 402, 403, 408 or a 5xx. The tests of these statuses use built answers.
+
+The headers of a rate limit and of a quota:
+
+- No answer of the 872 had a header that states a rate limit or a quota. The names seen are `cf-cache-status`, `cf-ray`, `connection`, `content-encoding`, `content-type`, `date`, `server`, `server-timing`, `set-cookie`, `transfer-encoding`, `via` and `x-request-id`. The documentation names no header of a rate limit. [API rate limits](https://docs.parallel.ai/getting-started/rate-limits)
+- An answer with 429 has no header `retry-after`. The adapter then gives `rate_limited` without `retryAfterMs`. Such an answer came in about 650 milliseconds (ms).
+- The limit is 600 POST requests to `/v1/search` in a window of 60 seconds that rolls. The first 429 was the 601st search request in such a window. Exactly 600 requests before it got 200, and each refused request did not count. The 7 requests in flight with it got 429 too. A request 2.2 seconds later got 200. The documentation states 600 requests per minute for Search and 600 for Extract.
+
+The prices. The page of pricing stated them on 2026-11-29. No call confirmed them on the account of the project.
+
+- Search costs $1 per 1,000 requests for `turbo` and for `fast`. It costs $5 per 1,000 requests for `basic` and for `advanced`. Each request includes 10 results. A result above the first 10 in a request costs $1 per 1,000. Extract costs $1 per 1,000 Uniform Resource Locators (URLs). [Pricing](https://docs.parallel.ai/getting-started/pricing)
+- The price on the account is not readable from a worker. The usage endpoint needs a token of the Account API with the scope `usage:read`, and the caller must be an administrator of the organization. It refused the key of the Search API in each of 4 calls. So the validation cannot confirm a price on the account, the quota of the account, its spend limit, or the sum that the provider bills. [Usage Data API](https://docs.parallel.ai/integrations/usage-api)
+- The member `usage` of an answer counts items and not dollars. It gives three signs on the billing. `sku_search` is 1 for each answer with 200, also for a request with 6 queries. A link that Extract could not read is not counted. A result that the request asked for and that the answer does not have is not counted. The billing of a failed call is unknown. The page of pricing states "Failed runs are not billed" for the Task API and for the Responses API only.
+- The cost of the validation at these prices is $1.622 for the 840 answers with 200. The price of the 36 answers with another status is not known. The limit of the task is $6.
 
 What the prices mean for the budgets of spec.md §12.2:
 
 - `fast` costs $0.001 for each request with at most 10 results. The illustrative model of a Deep run holds for this mode: 60 calls at $0.001 cost $0.060.
 - `advanced` costs $0.005 for each request with at most 10 results. That is five times the illustrative price. A request with 20 results costs $0.015. So 60 such requests cost $0.90, and 100 cost $1.50.
-- Extraction is not in the illustrative model. It costs $0.001 for each link of a request.
-- spec.md §4.4 asks for fast search modes for most calls. The mode `deep` of the port maps to `advanced`, so a deep call costs five times a fast call before its additional results.
+- `turbo` has the price of `fast` and the same 10 results a request. Its answers were faster. For 14 of 20 queries, its excerpts had 31% to 41% of the characters of `fast`. For the other 6 queries, it gave the same number of characters as `fast`. The cause of the difference is not known (live).
+- Extraction is not in the illustrative model. The estimate of the adapter is $0.001 for each page of the answer. The reservation is $0.001 for each link of the request.
+- spec.md §4.4 asks for fast search modes for most calls. The mode `deep` of the port maps to `advanced`. So a deep call costs five times a fast call before its additional results. It also took about 3.5 times longer (live).
 
-Parts that remain unverified. Each item needs a call to the live API (T021), or the account of the provider.
+Latency on the live API (2026-11-29). Each time is from the request to the end of the answer. p50 is the median.
 
-The contract:
+- A sequential search with 20 different queries in each mode gave these times. `turbo`: p50 456 ms and at most 608 ms. `fast`: p50 595 ms and at most 742 ms. `basic`: p50 1,425 ms and at most 2,278 ms. `advanced`: p50 2,066 ms and at most 3,770 ms.
+- The 14 searches of the fixed query set through the final adapter took 522 to 997 ms in `fast`. They took 757 to 2,057 ms in `advanced`.
+- 32 calls of `fast` at the same time gave p50 805 ms and at most 1,577 ms.
+- An extraction through the adapter took 198 to 284 ms for 3 links. It took 1,480 to 4,942 ms for 10 links of mixed kinds, and 491 to 1,528 ms for 20 links.
+- One raw request with an objective and the full content took 6,646 ms. One raw request for 2 links with `fetch_policy.max_age_seconds: 600` took 3,742 ms. That policy asks for a copy of the page that is at most 600 seconds old.
+- The documentation states 200 ms to 3 seconds for Search and 1 to 20 seconds for Extract. It also states that a live fetch of a page has a dynamic timeout, typically 15 to 60 seconds. The slowest search of the validation took 3,770 ms against the limit of 15 seconds. The slowest extraction took 6,646 ms against the limit of 60 seconds. So the two time limits hold for each answer of the validation, and they do not change. An extraction with a live fetch of a slow page can reach the limit of 60 seconds. The limit has no margin for that case.
 
-- Whether the live API accepts the request that the adapter sends: one query as the only entry of `search_queries`, with no `objective`. The documentation asks for keyword queries of 3 to 6 words, 2 to 3 entries for the best results, and a goal-style `objective`. It names as a common mistake the raw question as the only entry of `search_queries`. [Search best practices](https://docs.parallel.ai/search/best-practices)
-- The form of each answer in practice, and the form of `publish_date` in practice.
-- The body of an error for each status, and whether `type` and `ref_id` are present.
-- The member `usage` and its names for each mode. The answer states no price.
-- The member `warnings`, also the warning that a maximum above 20 causes.
-- The cap of 20 results and the default of 10 in practice.
-- The default of `max_chars_total`, which bounds the characters of all excerpts of an answer. The adapter sends no value.
-- Whether the API has a limit for the characters of a query. The documentation states none, so the limit of the port (4,000 characters) applies.
-- The members `session_id` and `client_model`. The adapter sends neither.
-- Whether `turbo` refuses a query in another language.
-- The latency of each mode, and so the two time limits of the adapter.
+The fixed query set and the form of the request:
 
-The pricing:
+- The set has seven queries. Four are keyword queries of 37 to 48 characters: a technical limitation, a time-sensitive release, a niche algorithm, and the technical limitation in German. Two are questions. One has 107 characters. The other has 311 code points, and that is above the limit of the service. One query has nonsense words. The file `fixed_queries.json` in the evidence of T021 has the seven queries with an objective and three keyword queries for each.
+- Each query ran in `fast` and in `advanced` through the final adapter. The 14 answers each have 10 results. The files `search-success.json` and `search-deep.json` hold the two answers of the first query. The files `fixed-q2-fast.json` to `fixed-q7-deep.json` hold the other 12 answers. Three more calls asked for 20 results in each mode and for 5 results in `fast`.
+- The adapter of the run `fixed` sent the whole query of 311 code points. The service used its first 200 code points and stated the warning of the cut. The file `search-truncated.json` holds that answer. The final adapter sends the first 200 code points itself. Its two answers to that query are `fixed-q5-fast.json` and `fixed-q5-deep.json`, and they have no warning.
+- A request for 20 results gave 20 results in `fast` and 19 in `advanced`. The file `search-max-results.json` holds the answer with 20 results. A request for 5 results gave 5 results.
+- The forms of the request in the comparison are `a`, `b` and `c`. `a` is the request of the adapter, with one query. `b` adds a goal-style `objective`. `c` has an `objective` and three keyword queries. Each answer has 10 results, so two answers have 70 links in all.
 
-- Each price of the page of pricing, on the account of the project.
-- Whether a result above the first 10 is billed when it is requested and not returned.
-- Whether a failed call is billed: a 429, a 5xx, a timeout, and a call that ends at the limit of the adapter.
-- Whether a link that Extract could not read is billed. The estimate of the adapter counts each link of the request.
+| The two answers | Links in common, `fast` | Links in common, `advanced` |
+| --- | --- | --- |
+| The same request `a`, seconds apart | 66 of 70 (94%) | 63 of 70 (90%) |
+| `a` and `b` | 37 of 70 (53%) | 37 of 70 (53%) |
+| `a` and `c` | 31 of 70 (44%) | 35 of 70 (50%) |
+| `b` and `c` | 42 of 70 (60%) | 43 of 70 (61%) |
+| `a` in `fast` and `a` in `advanced` | 33 of 70 (47%) | the same comparison |
 
-The quota and rate-limit headers:
+- The mode changes more links than the form of the request does. `fast` and `advanced` share 47% of their links for the same request.
+- The documented best practice is `c`: a goal-style `objective` and 1 to 3 short keyword queries. It shares 44% to 50% of its links with the request of the adapter. So the two forms lead to different pages, and neither form is known to be better.
+- The mean number of distinct hosts in an answer of 10 results was 8.3 for `a` in `fast`, 7.1 for `b` and 7.4 for `c`. It was 6.5 for `a` in `advanced`, 6.4 for `b` and 6.1 for `c`.
+- A request for 20 results held the first 10 results of the answer to the same request in 62 of 70 cases (89%). A request for 5 results held the first 5 results in 28 of 35 cases (80%).
+- The sample has no label of relevance. So it cannot show which form gives results of a better quality.
+- For the question of 311 code points, the forms with the whole question as `objective` gave the same 10 links. The cut query alone shared 5 of its 10 links with them.
 
-- Whether the live API sends a header that states a rate limit or a quota. The documentation names no such header. The adapter reads the names that the configuration states, and `DOCUMENTED_PARALLEL_CONFIGURATION` has the usual names.
-- Whether a 429 answer has the header `retry-after`.
-- The default quota of 600 requests per minute on the account of the project, and its spend limit. T020 records the spend limit.
+Differences from the assumptions of spec.md §4.4 and from the table of spec.md §12.2. Each item was verified on 2026-11-29.
+
+1. spec.md §12.2 states $0.001 for each of 60 calls of Parallel. That price is for `turbo` and for `fast` only. `basic` and `advanced` cost $0.005 for a request (documentation). Each result above 10 in a request costs $0.001, and each page of an extraction costs $0.001.
+2. spec.md §4.4 asks to verify the quota headers. The live API sends no header of a rate limit and no header of a quota. So there is no such header to read. A 429 has no `retry-after`. The limit is 600 requests in a window of 60 seconds that rolls. A scheduler must count the calls itself, and the adapter gives `rate_limited` without `retryAfterMs`.
+3. spec.md §4.4 asks to prefer the fast modes and to use a deeper mode only for a gap. The mode `advanced` costs five times `fast` and takes about 3.5 times longer. The provider also has the mode `turbo`. It has the price of `fast` and it was the fastest mode. For 14 of 20 queries, its excerpts had about a third of the characters of `fast`. For the other 6 queries, it gave the same number of characters (live). The documentation states that it supports queries in English and in Japanese only. One query in German gave 10 results (live).
+4. The documentation recommends a goal-style `objective` and 1 to 3 short keyword queries. `SearchRequest` has one query and no objective, and the adapter sends that one query. The request of the adapter shares only 44% to 53% of its links with the two forms that have an `objective`. The quality of the results of the forms is not measured.
+5. The service uses only the first 200 code points of a query. A longer question loses its end. The adapter now sends at most 200 code points and no longer refuses a long query.
+6. spec.md §4.4 asks to preserve the publication date. The provider states a day and no time, and 905 of 3,077 pages (29%) had `null`. The adapter gives the first instant of the day in UTC.
+7. spec.md §4.4 asks to use a dedicated parser for a document in PDF and to preserve page numbers. The provider parses the document itself. Its text has no page numbers, and the adapter does not know the type of the file.
+8. spec.md §4.4 asks to keep optical character recognition out of the default path. For an image, the provider added the description of a model to the content (live). The adapter cannot separate that text from the text of a page. A scanned document was not tested.
+9. spec.md §4.4 asks for a typed status when a file is scanned, oversized or unreadable. The port has no typed status for an extraction. The provider puts a link that it could not read in `errors`. The adapter drops that member, and the link gives no snapshot. The caller must compare its links with the snapshots to find the gap. An oversized file was not tested.
+10. spec.md §4.4 asks to store bounded content. The request of the adapter has no limit on the full content of a page. One page had 187,648 characters, and one answer was 2.55 MB (live). The provider has `max_chars_per_result` for that.
+11. spec.md §4.4 asks to respect robots and access controls. With provider-managed extraction, the provider does the fetch. The validation did not test how the provider treats a source that refuses a robot or asks for authentication.
+12. An error answer is not always the object of the OpenAPI document. A 401 and a 429 have only `code` and `message`, and a 404 has only `detail`. A 401 and a 429 have no header `x-request-id`.
+13. `usage` counts items and not dollars. Its names are `sku_search`, `sku_additional_search_results` and `sku_extract_excerpts`. The answer states no charge, so the charge of each call stays an estimate.
+14. The answer has the member `metadata`, which the OpenAPI document does not name. It was `null` in each answer.
+15. The service accepts more than the documentation states in two cases. An extraction accepted 22 links, where the documentation states 20. A search accepted 6 entries of `search_queries` and used the first 5. The adapter keeps its limit of 20 links and its one query.
+16. The request of an extraction has no `objective` and no `search_queries`. So each answer of the adapter has one warning. The provider recommends at least one of the two for a better relevance of the excerpts.
+17. spec.md §4.4 asks for a bounded retry when a provider is throttled. A retry 2.2 seconds after a 429 got 200 (live). The window of 60 seconds had begun to free. No header states how long a new attempt must wait.
+
+Links that the contract refuses, and the decision:
+
+- The rule is `SourceUrlSchema` in `src/service/validation/primitives.ts`. It refuses four kinds of link. `too_big`: a link above 2,048 code points (`CONTRACT_LIMITS.urlChars`). `unsafe_uri_scheme`: a scheme that is not `http` or `https`. `invalid_url`: a link that is not absolute, or that has a hidden character. `url_with_credentials`: a link with a user name or a password.
+- Count on 2026-11-29, for the recorded answers of the fixed query set. The sample has 100 answers with a successful answer and 1,114 results. 253 links are distinct. `SourceUrlSchema` refuses 0 of the 1,114 links. No rule refused a link. A second rule in Python also refuses 0. The longest link has 210 code points, the median is 68 and the 99th percentile is 152, against the limit of 2,048. 26 links have `http` and 1,088 have `https`.
+- Count for all the searches of the validation. The sample has 810 answers and 3,077 results, with 692 distinct links on 335 hosts. `SourceUrlSchema` refuses 0 of the 3,077 links.
+- The 16 recorded search answers in `tests/fixtures/parallel` have 170 results. `SourceUrlSchema` refuses 0.
+- The only refused links are two that a raw probe of the extraction sent on purpose. One has 2,139 code points, and the rule is `too_big`. One has a user name and a password, and the rule is `url_with_credentials`. The provider gave a page for each. The adapter refuses each of them in the request, before any call.
+- The cause of the finding is a call at `f40d8fd` on 2026-11-29 before this validation. One link of 2,135 characters in an answer of a search made `searchResultsOf` fail the whole call with `invalid_response`. The charge stayed `uncertain`.
+- The decision is to remove only the result with the refused link, or only the page of an extraction. The other results of the answer stay.
+- The reason has six parts. No link of a search answer was refused in 3,077 results. The provider bills the request, because `sku_search` is 1 in each answer with 200. So a failure of the whole call would lose an answer that the run paid for. The provider gives the same links again for the same query: 94% in `fast` and 90% in `advanced` for two requests seconds apart. So a new attempt would fail in the same way. The other results pass the same checks. spec.md §4.5 step 1 asks to normalize the results. The worker in `src/worker/jobs.ts` already skips a link that the contract refuses.
+- The change is in `searchResultsOf` and in `snapshotsOf`, which use `isSourceUrl`. The tests "a result with a link that the contract refuses gives no result, and the other results stay" and "a page with a link that the contract refuses gives no snapshot, and the other pages stay" are in `tests/providers.parallel.test.ts`.
+
+Parts that remain unverified. Each item needs the account of the provider, or a call that the validation did not make.
+
+- The price of each mode on the account of the project, the quota of the account and its spend limit. The usage endpoint needs a token of the Account API with the scope `usage:read`, and an administrator of the organization must make it.
+- Whether the provider bills a call that failed. The validation has 36 answers without 200: 4 with 401, 1 with 404, 19 with 422 and 8 with 429. A 5xx, a timeout and a call that ends at the limit of the adapter were not seen.
+- The body of an answer with 402, 403, 408, 500, 502 or 503. The tests of these statuses use built answers.
+- An answer with no result, and a page with no excerpt. Neither came in 810 answers. The tests of these cases use built answers.
+- The quality of the results of the request with one query against the documented form. The sample has no label of relevance.
+- The mode `turbo` with a language other than English and Japanese. One query in German gave 10 results. The endpoint `https://eu.parallel.ai` was not called.
+- An oversized file in an extraction, and a page for which the provider can give no text.
+- A scanned document in an extraction. The validation sent one image, and the provider gave a description of a model for it.
+- Whether the limit of Extract is also 600 in a window of 60 seconds, and whether the two endpoints share one limit. The validation sent at most 14 extractions in a minute.
 
 Evidence:
 
-- `tests/providers.parallel.test.ts` has 108 tests. They use a fixed clock and a client that gives recorded answers. No test reaches a network. The client of the runtime refuses each call, and a check after each test proves that no test reached it.
-- The tests refuse 28 configurations and 9 keys. The other 71 tests cover eight groups, for example the search, the extraction, the headers and the codes of a status.
-- Acceptance item 1: for each operation, a recorded success, an empty result, a timeout, a 429 and a 5xx. For a search there are also a 401 and an answer with rate-limit headers. Each of the 12 files is the input of at least one test, and one test proves that.
-- Acceptance item 2: each result of the recorded success becomes a `search_excerpt` snapshot with `excerptSnapshotOf`. The snapshot has the canonical link, the hash of the snippet and the time of retrieval, and it passes `SourceSnapshotSchema`.
-- Acceptance item 4: the tests read the headers of a 429, of a successful answer, and of a configuration that names other headers. A call that reached no answer keeps the state of the last answer.
-- `tests/providers.test.ts` needs no change and passes its 256 tests.
-- A mutation check changed one rule at a time in 206 places of 5 files of `src/providers` and in 19 values of 9 recorded answers. 222 of the 225 changes made at least one test fail. The three others changed no behavior that a test can see. One is a guard that no permitted link can reach. One is the member `acquired_at`, which the adapter does not read. One is a description in a recorded answer.
-- `bun run typecheck` passes. `bun run verify` passed on the tree of this result merged with the tip `dab799a` of the run. It ran 1,139 tests in 54 seconds with Docker Compose, and in 48 seconds with a private cluster.
+- `tests/providers.parallel.test.ts` has 120 tests. They use a fixed clock and a client that gives recorded answers. The client of the runtime refuses each call, and a check after each test proves that no test reached it.
+- One test sends each of the 16 recorded search answers of the live API through the adapter. The adapter sends the request of the record. Each result passes `SourceSnapshotSchema`, and the estimate equals the price of the mode and of the results of the answer.
+- The other files of tests of the providers pass without a change: `tests/providers.test.ts`, `tests/providers.cerebras.test.ts` and `tests/providers.jev.test.ts`.
+- The 14 searches of the fixed query set through the final adapter form acceptance item 1. The run `final` has 22 calls and cost $0.097 at the prices of the page.
+- The 27 recorded answers are the input of the offline tests. They form acceptance item 2. A script compared each file with the record of its call, and each file equals its record.
+- The evidence of T021 is under `evidence/` of its artifact directory. It has the 10 runs with each request and answer, the plans, the scripts, the analyses, the copies of 11 pages of the documentation and the log of each test. The key of the API is in no record.
+- `bun run typecheck` passes. The mutation check changed one rule at a time in 212 places of the three modules of the adapter and in 8 values of 6 recorded answers. 209 of the 220 mutants made at least one test fail. The other 11 did not, and each has a reason from the inputs of its value.
+- `bun run verify` passes on the tree of the result merged with the tip of the run: 1,835 tests and 0 fail. The research notes have the commands and the evidence.
 
 Work for later tasks:
 
-- T021: check each item of the lists above against the live API. Correct `DOCUMENTED_PARALLEL_CONFIGURATION` and its test when the live API differs. Add a recorded answer of the live API for each case, and measure the latency of each mode.
-- T022: make the adapter in `startWorker` for the live mode. Read the key from the environment. Give the adapter the ledger and the clock of the process.
-- T018: use `httpFailureCode` and `retryAfterMsOf` of `src/providers/parallel/http.ts` for the Qwen adapter, so that the two adapters agree.
-- T050: read the delay of a 429 from `ProviderError.retryAfterMs`, because the record of the attempt has no member for it. The limit of Parallel applies to a rolling window of 60 seconds.
-- T049: the charge of each call of Parallel is an estimate, and it is uncertain after a failure. `lastHeaders()` has the rate-limit headers of the last answer. The usage endpoint of Parallel gives the billed usage of a day.
+- T050: read the delay of a 429 from `ProviderError.retryAfterMs`, because the record of the attempt has no member for it. The live API of Parallel sends no `retry-after`, so `retryAfterMs` is absent. A scheduler must then choose its own delay. The limit of Parallel is 600 searches in a window of 60 seconds that rolls, and no header states the use of the window.
+- T049: the charge of each call of Parallel is an estimate, and it is uncertain after a failure. `lastHeaders()` gives empty records for Parallel, because its live API states no rate limit and no quota. The usage endpoint of Parallel gives the billed usage of a day, but it needs a token of the Account API with the scope `usage:read`.
+- The task that owns the retrieval policy: a query loses its end above 200 code points. The coordinator must send keywords or a short question, and not a long question. The documented form of the request needs an objective and more queries, and that is a change of the port.
 
 Open questions:
 
-- `SearchRequest` has one query and no objective. The documentation of Parallel recommends 1 to 3 short keyword queries and a goal-style `objective`. The live validation (T021) can show whether one query gives results of the same quality. A change of the port is the work of the task that owns it.
-- The provider states `acquired_at` for a page of an extraction. The adapter does not read it, and the time of retrieval is the clock of the adapter. The live validation (T021) can compare the two values.
+- `SearchRequest` has one query and no objective. The live API accepts it, and the documented form shares about half of its links with it. The quality of the two forms is not measured. A change of the port is the work of the task that owns it.
+- The provider states `acquired_at` for a page of an extraction. The adapter does not read it, and the time of retrieval is the clock of the adapter. `acquired_at` was the start of a day in UTC, in 14 distinct values from 2026-08-20 to 2026-11-29. So it is the day of the cache of the provider and not the time of the call.
+- Will the provider send a header of a rate limit later? The configuration can name it, and `lastHeaders()` will give its value.
 - The scheduler reads the delay from the error in the process of the call. A scheduler that reads the record of the attempt after a restart finds no delay.
 
 ### Qwen research model adapter

@@ -1,30 +1,30 @@
 {
   "name": "search-401",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the error object ErrorResponse of the OpenAPI document and the status 401 of the page of the error codes.",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:08:36 UTC. The adapter sent the request with a key that the provider refuses. The body of the answer has the members `code` and `message`, and not the error object of the OpenAPI document. The provider answered in 1.2 seconds. Its answer has no header `x-request-id` and no header `server-timing`.",
   "request": {
     "method": "POST",
     "path": "/v1/search",
     "body": {
-      "objective": "Find latest information about Parallel Web Systems. Focus on new product releases, benchmarks, or company announcements.",
       "search_queries": [
-        "Parallel Web Systems products",
-        "Parallel Web Systems announcements"
-      ]
+        "PostgreSQL logical replication limitations"
+      ],
+      "mode": "fast"
     }
   },
   "response": {
     "kind": "answer",
     "status": 401,
     "headers": {
-      "content-type": "application/json"
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ee96ece62a09-LJU",
+      "content-type": "application/json; charset=utf-8",
+      "date": "Sun, 29 Nov 2026 22:08:38 GMT",
+      "server": "cloudflare",
+      "via": "1.1 google"
     },
     "body": {
-      "type": "error",
-      "error": {
-        "ref_id": "search_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d",
-        "message": "Invalid API key.",
-        "detail": null
-      }
+      "code": 16,
+      "message": "Invalid API key (C.1)"
     }
   }
 }
