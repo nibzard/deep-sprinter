@@ -78,7 +78,7 @@ import {
   type StoredTask,
 } from '../src/persistence/index';
 import { insertForRun } from '../src/persistence/postgres/internal';
-import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { runEventFixtures } from './fixtures/contracts';
 
 // Each test of this file runs on a private PostgreSQL database. The name of the database starts with the resource
@@ -89,6 +89,19 @@ const MIGRATIONS = join(ROOT, 'src', 'persistence', 'migrations');
 const ABSURD_SHA256 = '9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc';
 const SLOW = 60_000;
 const SETUP = 180_000;
+
+/**
+ * The time limit of a test with `statements` statements which create or drop a database.
+ *
+ * A long duration of one of these tests comes from a stall of the disk of the worker machine, and not from a
+ * defect of the store. Each `drop database` of a database that exists forces a checkpoint of PostgreSQL, and the
+ * statement waits for the end of that checkpoint. On 2026-11-28 one checkpoint took 32.019 seconds. On
+ * 2026-11-29, in an emulation with 60 seconds on each checkpoint, a test of this file timed out after 60000 ms,
+ * its limit at that time. Each statement now has the time of `STALL_MS`, and the rest of the test has `SLOW`.
+ * A comment above each limit counts the statements of that test or of the two hooks, also a statement that runs
+ * only after an interrupted run.
+ */
+const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
 const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
@@ -232,19 +245,23 @@ let system: PostgresStore;
 let fresh: PostgresStore;
 let appliedInSetup: readonly string[] = [];
 
+// Each statement which creates or drops a database has the time of a stall of the disk in the limit of a hook.
+// The base time of a hook is `SETUP`, and `limitFor` above has the cause of a long duration.
+// Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
 beforeAll(async () => {
   database = await createPrivateDatabase({ suffix: 'persistence' });
   pool = new pg.Pool({ connectionString: database.url, max: 12 });
   system = PostgresStore.open(pool);
   fresh = PostgresStore.open(new pg.Pool({ connectionString: database.url, max: 4 }));
   appliedInSetup = (await migrate(pool)).applied.map((item) => item.id);
-}, SETUP);
+}, SETUP + 2 * STALL_MS);
 
+// One statement: `drop database if exists` at `close`.
 afterAll(async () => {
   await pool?.end();
   await fresh?.pool.end();
   await database?.close();
-}, SETUP);
+}, SETUP + STALL_MS);
 
 function it(name: string, run: () => Promise<void> | void, timeout = SLOW): void {
   test(name, run, timeout);
@@ -873,6 +890,8 @@ describe('the migration runner', () => {
     ]);
   });
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   it('the package command applies the migrations and reports a database that is up to date', async () => {
     const cli = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_cli' });
     try {
@@ -917,7 +936,7 @@ describe('the migration runner', () => {
     } finally {
       await cli.close();
     }
-  });
+  }, limitFor(3));
 
   it('the migration table prevents the second application of the Absurd schema', async () => {
     const sql = readFileSync(join(MIGRATIONS, '0002_absurd_0.5.1.sql'), 'utf8');
@@ -935,6 +954,8 @@ describe('the migration runner', () => {
     expect(tables.rows.map((row) => row.table_name)).toEqual(['queues']);
   });
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   it('runners that start at the same time apply each migration once', async () => {
     const race = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_race' });
     const racePool = new pg.Pool({ connectionString: race.url, max: 8 });
@@ -949,8 +970,10 @@ describe('the migration runner', () => {
       await racePool.end();
       await race.close();
     }
-  });
+  }, limitFor(3));
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   it('a migration that fails leaves the database as it was, and the next run applies the migrations', async () => {
     const atomic = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_atomic' });
     const atomicPool = new pg.Pool({ connectionString: atomic.url, max: 2 });
@@ -975,8 +998,10 @@ describe('the migration runner', () => {
       await atomicPool.end();
       await atomic.close();
     }
-  });
+  }, limitFor(3));
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   it('a directory gives the migrations in the order of the names, and two files with one number are an error', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ds-migrations-'));
     const order = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_order' });
@@ -1003,7 +1028,7 @@ describe('the migration runner', () => {
       await order.close();
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
     const [first, second] = readMigrations(MIGRATIONS);
@@ -2848,6 +2873,8 @@ describe('a write that needs more than one statement', () => {
 });
 
 describe('the order of the rows that a reader gives', () => {
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   it('a reader gives the order of the sequence or of the position, and not the order of the table', async () => {
     // A database with the rows of this test only. The rows of each table are on one page, and a statement that writes a
     // row again keeps that row on the page, after the other rows.
@@ -2919,7 +2946,7 @@ describe('the order of the rows that a reader gives', () => {
       await reader.end();
       await own.close();
     }
-  });
+  }, limitFor(3));
 });
 
 describe('the runs', () => {
