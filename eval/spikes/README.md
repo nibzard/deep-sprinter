@@ -74,5 +74,5 @@ The exit code is 0 for success, 1 for an error and 2 for a blocked run. A run is
 
 The tests use offline copies of the two APIs on `127.0.0.1`. They need no credential and spend nothing.
 
-1. Typecheck: `./node_modules/.bin/tsc --noEmit -p eval/spikes/tsconfig.json`.
+1. Typecheck: `./node_modules/.bin/tsc --noEmit -p eval/spikes/tsconfig.json`. `bun run typecheck` at the root also checks the files of this directory.
 2. Tests: `bun test eval/spikes`.
