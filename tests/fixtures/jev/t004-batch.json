@@ -1,0 +1,99 @@
+{
+  "name": "t004-batch",
+  "source": "Recorded by T004 on 2026-11-27: sample 0 of the group \"batch, sequential\" in `jev.groups` of eval/reports/data/pre-m1-provider-throughput.json. The request is the shape of that name in eval/spikes/lib/workloads.ts for that sample. The raw record states the two counts of tokens and no member `usage`: the fixture builds that member from the two counts.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "How do fast inference providers change the economics of deep research?",
+        "claim": "Cerebras lists qwen-3.8-27b at $0.99 per million input tokens and $1.49 per million output tokens.",
+        "passage": "Model ID: qwen-3.8-27b. Pricing: $0.99 per million input tokens and $1.49 per million output tokens. Context window: 64K tokens for Free Trial.",
+        "covered": "Pricing of two inference providers, published decode speeds, one case study",
+        "gap": "No primary source gives the cost per verified report before 2025"
+      },
+      "questions": {
+        "intent": {
+          "type": "choice",
+          "instructions": "Which kind of research request is `state.question`?",
+          "criteria": {
+            "lookup": "A specific fact, figure, date or definition",
+            "extraction": "Structured data pulled from a known set of sources",
+            "comparison": "A comparison of two or more options, products or methods",
+            "synthesis": "An open-ended analysis that combines many sources into a report"
+          }
+        },
+        "supported": {
+          "type": "noul",
+          "instructions": "Does `state.passage` support `state.claim` as stated, with the same numbers and units?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the claim",
+            "false": "The passage contradicts the claim, lacks a needed part, or is irrelevant"
+          }
+        },
+        "gap_importance": {
+          "type": "score",
+          "instructions": "How important is closing `state.gap` for a complete answer to `state.question`?",
+          "criteria": [
+            "Not needed: the answer is complete without it",
+            "Minor: a nice-to-have detail",
+            "Useful: strengthens one section",
+            "Important: a material part of the answer is weak without it",
+            "Critical: the main conclusion cannot stand without it"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a21da921567e67a98431b3ac1e6f45"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "intent": {
+          "type": "choice",
+          "choice": "synthesis",
+          "confidence": 0.84,
+          "probabilities": {
+            "lookup": 0.05,
+            "extraction": 0.01,
+            "comparison": 0.06,
+            "synthesis": 0.88
+          }
+        },
+        "supported": {
+          "type": "noul",
+          "noul": 0.67
+        },
+        "gap_importance": {
+          "type": "score",
+          "score": 2.83,
+          "confidence": 0.28,
+          "legend": {
+            "0": "Not needed: the answer is complete without it",
+            "1": "Minor: a nice-to-have detail",
+            "2": "Useful: strengthens one section",
+            "3": "Important: a material part of the answer is weak without it",
+            "4": "Critical: the main conclusion cannot stand without it"
+          },
+          "probabilities": {
+            "0": 0.08,
+            "1": 0.09,
+            "2": 0.1,
+            "3": 0.38,
+            "4": 0.35
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 707,
+        "output_tokens": 84
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "name": "live-source",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"judgeSource\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228067fb1717f9d1fcffa9de1c545 and took 186.2 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "cost of Jev 1.14",
+        "title": "TypeSafe documentation: models",
+        "snippet": "Jev 1.14: Price $42 per Btok, which is $0.042 per Mtok."
+      },
+      "questions": {
+        "relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.title with the excerpt state.snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.title with the excerpt state.snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228067fb1717f9d1fcffa9de1c545"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "relevance": {
+          "type": "noul",
+          "noul": 0.96
+        },
+        "primary_source": {
+          "type": "noul",
+          "noul": 0.54
+        }
+      },
+      "usage": {
+        "input_tokens": 470,
+        "output_tokens": 39
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "name": "live-screen",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"screenAnswer-pivotal\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228068468772caad4515bb62d0270 and took 195.6 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "What share of trips must arrive on time for a line to count as reliable?",
+        "answer": "A line is reliable when at least 95 percent of its trips arrive within five minutes of the schedule.",
+        "evidence": "On-time performance is the share of trips that arrive within five minutes of the schedule. The agency counts a line as reliable at 90 percent or above."
+      },
+      "questions": {
+        "relevance": {
+          "type": "noul",
+          "instructions": "Does `state.answer` address `state.question`?",
+          "criteria": {
+            "true": "The answer answers the question, or a material part of it",
+            "false": "The answer answers another question, or a negligible part of this question"
+          }
+        },
+        "correctness": {
+          "type": "noul",
+          "instructions": "Is `state.answer` correct according to `state.evidence`?",
+          "criteria": {
+            "true": "The evidence states or directly implies every part of the answer, with the same numbers, units and dates",
+            "false": "The evidence contradicts the answer, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228068468772caad4515bb62d0270"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "relevance": {
+          "type": "noul",
+          "noul": 0.9
+        },
+        "correctness": {
+          "type": "noul",
+          "noul": 0.02
+        }
+      },
+      "usage": {
+        "input_tokens": 484,
+        "output_tokens": 40
+      }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "name": "live-citation",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"checkCitation\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a22806852f7000858c3852649bc515 and took 162.6 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "statement": "The agency counts a line as reliable at 90 percent or above.",
+        "passage": "On-time performance is the share of trips that arrive within five minutes of the schedule. The agency counts a line as reliable at 90 percent or above. Headway reliability measures the gaps between consecutive buses: the share of gaps that stay within half of the scheduled headway."
+      },
+      "questions": {
+        "entailed": {
+          "type": "noul",
+          "instructions": "Does state.passage entail state.statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a22806852f7000858c3852649bc515"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "entailed": {
+          "type": "noul",
+          "noul": 0.97
+        }
+      },
+      "usage": {
+        "input_tokens": 416,
+        "output_tokens": 21
+      }
+    }
+  }
+}

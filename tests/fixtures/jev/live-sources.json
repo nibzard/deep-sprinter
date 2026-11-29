@@ -1,0 +1,118 @@
+{
+  "name": "live-sources",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"judgeSources-3\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a22806807075ab80bfaa4c0c194e75 and took 210.2 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "cost of Jev 1.14",
+        "items": [
+          {
+            "title": "TypeSafe documentation: models",
+            "snippet": "Jev 1.14: Price $42 per Btok, which is $0.042 per Mtok."
+          },
+          {
+            "title": "A blog about trains",
+            "snippet": "The weather in Lisbon is mild in November, with daytime temperatures near 18 degrees."
+          },
+          {
+            "title": "Pricing",
+            "snippet": "See the table."
+          }
+        ]
+      },
+      "questions": {
+        "item_0_relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.items[0].title with the excerpt state.items[0].snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "item_0_primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.items[0].title with the excerpt state.items[0].snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        },
+        "item_1_relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.items[1].title with the excerpt state.items[1].snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "item_1_primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.items[1].title with the excerpt state.items[1].snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        },
+        "item_2_relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.items[2].title with the excerpt state.items[2].snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "item_2_primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.items[2].title with the excerpt state.items[2].snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a22806807075ab80bfaa4c0c194e75"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "item_0_relevance": {
+          "type": "noul",
+          "noul": 0.97
+        },
+        "item_0_primary_source": {
+          "type": "noul",
+          "noul": 0.55
+        },
+        "item_1_relevance": {
+          "type": "noul",
+          "noul": 0.02
+        },
+        "item_1_primary_source": {
+          "type": "noul",
+          "noul": 0.14
+        },
+        "item_2_relevance": {
+          "type": "noul",
+          "noul": 0.08
+        },
+        "item_2_primary_source": {
+          "type": "noul",
+          "noul": 0.09
+        }
+      },
+      "usage": {
+        "input_tokens": 876,
+        "output_tokens": 127
+      }
+    }
+  }
+}

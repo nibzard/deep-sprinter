@@ -1,0 +1,45 @@
+{
+  "name": "live-citation-non-ascii",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"checkCitation-non-ascii\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a22806875874e8996f8ae13ce6978e and took 161.5 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "statement": "这条公交线路周末的发车间隔是十五分钟。",
+        "passage": "根据时刻表，这条公交线路的发车间隔是十分钟，周末为十五分钟。يفتح المكتب في الساعة الثامنة صباحًا ويغلق في الساعة التاسعة مساءً.Расписание меняется дважды в год: в мае и в октябре. 🚌 Каждые четыре недели проверяют тормоза.Το κατάστημα πουλάίνει εβδομαδιαία εισιτήρια σε χαμηλότερη τιμή. ØłŁ ąć ęń."
+      },
+      "questions": {
+        "entailed": {
+          "type": "noul",
+          "instructions": "Does state.passage entail state.statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a22806875874e8996f8ae13ce6978e"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "entailed": {
+          "type": "noul",
+          "noul": 0.96
+        }
+      },
+      "usage": {
+        "input_tokens": 567,
+        "output_tokens": 21
+      }
+    }
+  }
+}

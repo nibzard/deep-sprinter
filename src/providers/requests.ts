@@ -31,6 +31,10 @@ export const PROVIDER_LIMITS = {
   labelsPerClassification: 50,
   claimChars: 2_000,
   passageChars: 50_000,
+  /** Sources in one request of relevance judgments. */
+  sourcesPerJudgment: 50,
+  /** Pairs in one request: a claim and a passage, or a statement and a passage. */
+  pairsPerJudgment: 50,
   /** The text of one message of a request for text, for example the context of a report writer. */
   textMessageChars: 400_000,
   messagesPerTextRequest: 8,
