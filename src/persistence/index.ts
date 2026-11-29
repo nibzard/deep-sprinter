@@ -1,23 +1,13 @@
-import type { SourceSnapshot } from '../research/evidence/index';
-import type { ReportArtifact } from '../research/reports/index';
-import type { Id } from '../research/runs/index';
-import type { RunEvent, RunSnapshot } from '../service/index';
-
-export interface RunRepository {
-  findById(ownerId: Id, runId: Id): Promise<RunSnapshot | null>;
-  listByOwner(ownerId: Id): Promise<RunSnapshot[]>;
-  deleteById(ownerId: Id, runId: Id): Promise<void>;
-}
-
-export interface EvidenceRepository {
-  listSources(runId: Id): Promise<SourceSnapshot[]>;
-}
-
-export interface EventStore {
-  appendAndAssignSeq(runId: Id, events: Omit<RunEvent, 'runId' | 'seq' | 'createdAt'>[]): Promise<RunEvent[]>;
-  listAfter(runId: Id, afterSeq: number): Promise<RunEvent[]>;
-}
-
-export interface ReportRepository {
-  findLatest(runId: Id): Promise<ReportArtifact | null>;
-}
+export { PersistenceError, type PersistenceErrorCode } from './errors';
+export { candidateKeyOf } from './evidence-keys';
+export { refuseSecrets } from './guards';
+export { runMigrations } from './migrate';
+export { migrate, readMigrations, type AppliedMigration, type Migration, type MigrationReport } from './runner';
+export { SOURCE_CONTENT_MAX_BYTES } from './postgres/evidence';
+export { PostgresStore } from './postgres/store';
+export type { CreateRunInput, CreateRunResult, CoordinatorState, RunPage, StoredRun } from './postgres/runs';
+export type { StoredTask, TaskIntent, TaskState } from './postgres/tasks';
+export type { EvidenceRepository } from './postgres/evidence';
+export type { EventsRepository } from './postgres/events';
+export type { ArtifactsRepository } from './postgres/artifacts';
+export { PostgresProviderAttemptLedger } from './postgres/provider-attempts';
