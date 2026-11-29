@@ -16,7 +16,7 @@ import {
   type SeedInput,
   type Style,
 } from "./lib/store";
-import { applyAbsurdSchema, createPrivateDatabase, type PrivateDatabase } from "./testing/pg";
+import { applyAbsurdSchema, createPrivateDatabase, STALL_MS, type PrivateDatabase } from "./testing/pg";
 import { registerProcessCleanup, resourcePrefix } from "./testing/resources";
 
 const PROCESS = resolve(import.meta.dir, "lib/process.ts");
@@ -69,6 +69,10 @@ interface TaskRow {
   completed_payload: unknown;
 }
 
+// Each statement which creates or drops a database has the time of a stall of the disk in the limit of a hook.
+// The cause of a long duration is that stall, and not a defect of the coordinator. `testing/pg.test.ts` has
+// the cause, and `testing/pg.ts` has the time.
+// Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
 beforeAll(async () => {
   registerProcessCleanup(resourcePrefix());
   database = await createPrivateDatabase();
@@ -76,14 +80,15 @@ beforeAll(async () => {
   pool = new pg.Pool({ connectionString: database.url, max: 12 });
   await installAppSchema(pool);
   seeder = new Absurd({ db: pool });
-}, 60_000);
+}, 60_000 + 2 * STALL_MS);
 
+// One statement: `drop database if exists` at `close`.
 afterAll(async () => {
   for (const child of children) if (child.proc.exitCode === null) child.proc.kill(9);
   for (const node of nodes) await node.stop().catch(() => {});
   if (pool) await pool.end();
   if (database) await database.close();
-}, 60_000);
+}, 60_000 + STALL_MS);
 
 /** Polls until `read` returns a value. */
 async function until<T>(
