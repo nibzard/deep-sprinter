@@ -36,9 +36,20 @@ import {
   type ResearchPlan,
   type ResearchRun,
   type RunPolicy,
+  type RunTransitionResult,
 } from '../src/research/runs/index';
 import type { ReportArtifact } from '../src/research/reports/index';
-import type { RunEvent, RunEventPayload } from '../src/service/index';
+import {
+  ServiceError,
+  createResearchService,
+  requestHashOf,
+  type CreateRunInput,
+  type RecordEvidenceInput,
+  type RunEvent,
+  type RunEventPayload,
+  type RunIdentity,
+  type RunStore,
+} from '../src/service/index';
 import { ContractValidationError, parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { FindingCardSchema, RunEventPayloadSchema } from '../src/service/validation/schemas';
@@ -58,6 +69,7 @@ import {
   candidateKeyOf,
   migrate,
   PersistenceError,
+  PostgresRunStore,
   PostgresStore,
   readMigrations,
   SOURCE_CONTENT_MAX_BYTES,
@@ -3401,10 +3413,18 @@ describe('the transactions and the errors of the store', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let reportLock!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      reportLock = resolve;
+    });
     const holder = system.transaction(async (tx) => {
       await tx.runs.lock(id);
+      reportLock();
       await gate;
     });
+    // The other writer starts after the holder has the lock. Two requests of the lock that start together reach the
+    // server in no fixed order, so the other writer can be the first. Then it writes before the holder has the lock.
+    await Promise.race([locked, holder]);
     const waiting = fresh.events.append(id, deltas(1, 'after'));
     let written = false;
     void waiting
@@ -3497,5 +3517,425 @@ describe('the transactions and the errors of the store', () => {
     const store = PostgresStore.open({ connect: async () => client } as unknown as pg.Pool);
     expect((await refused(() => store.transaction(async () => 'done'))).code).toBe('unavailable');
     expect(released).toEqual([true]);
+  });
+});
+
+describe('the adapter of the service port', () => {
+  const CLIENT = 'owner_service';
+  /** A request of the client. Each test gives its own idempotency key. */
+  const REQUEST: Omit<CreateRunInput, 'idempotencyKey'> = { topic: 'What does a verified report cost?', depth: 'deep', harness: { type: 'massively_parallel' } };
+  const PHASE: RunEventPayload = { type: 'run.phase', phase: 'writing' };
+
+  /** A service on an adapter, with identifiers and a clock that the test controls. */
+  function serviceOn(store: RunStore, identity: Partial<RunIdentity> = {}) {
+    return createResearchService({
+      store,
+      configuration: POLICY,
+      identity: { newRunId: () => nextId('run_service_'), now: () => AT, ...identity },
+    });
+  }
+
+  /** The input of `recordEvidence` for a batch. The identifier of the batch is the key of its task. */
+  const recordOf = ({ id: taskKey, branchId, sources, passages, candidates }: EvidenceBatch): RecordEvidenceInput => ({
+    taskKey,
+    branchId,
+    sources: [...sources],
+    passages: [...passages],
+    candidates: [...candidates],
+  });
+
+  /** A store in which one statement fails with `error`, in each transaction. The other statements work. */
+  function failing(store: RunStore, statement: 'events.append' | 'evidence.saveCaptures', error: Error): RunStore {
+    const fail = async (): Promise<never> => {
+      throw error;
+    };
+    const groups = statement === 'events.append' ? { events: { ...store.events, append: fail } } : { evidence: { ...store.evidence, saveCaptures: fail } };
+    return {
+      ...store,
+      ...groups,
+      transaction: (work) => store.transaction((tx) => work(failing(tx, statement, error))),
+      forOwner: (ownerId) => failing(store.forOwner(ownerId), statement, error),
+    };
+  }
+
+  /** The typed error with which a use case refuses. */
+  async function refusal(run: () => Promise<unknown>): Promise<ServiceError> {
+    const error = await failureOf(run);
+    if (!(error instanceof ServiceError)) throw new Error(`The use case failed with "${error.message}", not with a ServiceError.`);
+    return error;
+  }
+
+  /** The run after a rule of the lifecycle. The rule must succeed. */
+  function applied(result: RunTransitionResult): ResearchRun {
+    if (!result.success) throw new Error(result.error.message);
+    return result.run;
+  }
+
+  it('makes a run once for each idempotency key of one owner, and the snapshot has the effective request', async () => {
+    const service = serviceOn(PostgresRunStore.open(pool));
+    const input: CreateRunInput = { topic: '  What changed in inference pricing?  ', depth: 'deep', harness: { type: 'massively_parallel', maxCostUsd: 0.5 }, idempotencyKey: 'key-service-create' };
+    const created = await service.createRun(CLIENT, input);
+    // The admission removed the whitespace of the topic and applied each default.
+    expect(created).toMatchObject({
+      status: 'queued',
+      topic: 'What changed in inference pricing?',
+      depth: 'deep',
+      optimizeFor: 'balanced',
+      harness: { type: 'massively_parallel', reportWriterMode: 'default', maxCostUsd: 0.5 },
+      limits: { maxBranches: 64, maxSearchRequests: 100, maxCostUsd: 0.5 },
+      createdAt: AT,
+      updatedAt: AT,
+      eventWatermark: 0,
+      findings: [],
+    });
+    const stored = await fresh.runs.find(created.id);
+    expect(stored?.idempotencyKey).toBe('key-service-create');
+    // The hash covers the effective request.
+    expect(stored?.requestHash).toBe(requestHashOf({ topic: created.topic, depth: created.depth, optimizeFor: created.optimizeFor, harness: created.harness }));
+    // The same request with another identifier gives the run of the first request.
+    expect(await service.createRun(CLIENT, input)).toEqual(created);
+    expect((await refusal(() => service.createRun(CLIENT, { ...input, topic: 'Another question.' }))).code).toBe('idempotency_conflict');
+    expect(await fresh.runs.find(created.id)).toEqual(stored);
+    // Requests with the same key that start at the same time make one run.
+    const key = 'key-service-race';
+    const concurrent = await Promise.all(Array.from({ length: 6 }, () => service.createRun(CLIENT, { ...REQUEST, idempotencyKey: key })));
+    expect(new Set(concurrent.map((run) => run.id)).size).toBe(1);
+    const rows = await pool.query<{ count: number }>('select count(*)::int as count from research_runs where owner_id = $1 and idempotency_key = $2', [CLIENT, key]);
+    expect(rows.rows[0]?.count).toBe(1);
+    // The same key is free for another owner.
+    const other = await service.createRun('owner_bob', input);
+    expect([other.id === created.id, other.topic]).toEqual([false, created.topic]);
+  });
+
+  it('the store of one owner refuses each read and each write of a run of another owner', async () => {
+    const port = PostgresRunStore.open(pool);
+    const service = serviceOn(port);
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-owned' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    const batch = sampleBatch(id, 'b1:1', 'b1');
+    await service.recordEvidence(id, recordOf(batch));
+    // Each use case of a client.
+    const uses: [name: string, work: () => Promise<unknown>][] = [
+      ['getRun', () => service.getRun(INTRUDER, id)],
+      ['listSources', () => service.listSources(INTRUDER, id)],
+      ['listEvents', () => service.listEvents(INTRUDER, id)],
+      ['getReport', () => service.getReport(INTRUDER, id)],
+      ['finalizeRun', () => service.finalizeRun(INTRUDER, id)],
+      ['cancelRun', () => service.cancelRun(INTRUDER, id)],
+      ['deleteRun', () => service.deleteRun(INTRUDER, id)],
+    ];
+    for (const [name, work] of uses) expect((await refusal(work)).code, name).toBe('not_found');
+    expect(await service.listRuns(INTRUDER)).toEqual({ runs: [], nextCursor: null });
+    // Each statement of the port.
+    const intruder = port.forOwner(INTRUDER);
+    const ledger = await loadedLedger(id);
+    const statements: [name: string, work: () => Promise<unknown>][] = [
+      ['lock', () => intruder.runs.lock(id)],
+      ['update', () => intruder.runs.update(id, cancelRun)],
+      ['delete', () => intruder.runs.delete(id)],
+      ['append', () => intruder.events.append(id, [PHASE], { at: AT })],
+      ['loadLedger', () => intruder.evidence.loadLedger(id)],
+      ['saveLedger', () => intruder.evidence.saveLedger(ledger)],
+      ['saveCaptures', () => intruder.evidence.saveCaptures(id, batch.sources)],
+      ['saveReport', () => intruder.reports.saveReport(reportOf(id, 1))],
+    ];
+    for (const [name, work] of statements) expect((await refused(work)).code, name).toBe('not_found');
+    // The reads of another owner see no record. The run is as its owner left it.
+    expect([
+      await intruder.runs.find(id),
+      await intruder.runs.list({ limit: 10 }),
+      await intruder.events.listAfter(id, 0, 10),
+      await intruder.evidence.listSources(id),
+      await intruder.evidence.findContent(id, 's1'),
+      await intruder.reports.findLatestReport(id),
+    ]).toEqual([null, { runs: [], nextBefore: null }, [], [], null, null]);
+    expect((await fresh.runs.find(id))?.run.status).toBe('researching');
+    expect(await fresh.evidence.loadLedger(id)).toEqual(ledger);
+    expect(await fresh.events.listAfter(id, 0, 10)).toHaveLength(1);
+    expect(await rowCount('source_contents', id)).toBe(1);
+    expect(await service.listSources(CLIENT, id)).toMatchObject([{ id: 's1', url: ONE.url }]);
+  });
+
+  it('a page of the list has the cards and the watermark of each run, and it agrees with getRun', async () => {
+    // An owner of its own: the list has the runs of the earlier tests of one owner also.
+    const PAGE_OWNER = 'owner_page';
+    let clock = AT;
+    const service = serviceOn(PostgresRunStore.open(pool), { now: () => clock });
+    const first = await service.createRun(PAGE_OWNER, { ...REQUEST, idempotencyKey: 'key-service-page-1' });
+    clock = '2026-11-27T12:38:00.000Z';
+    const second = await service.createRun(PAGE_OWNER, { ...REQUEST, idempotencyKey: 'key-service-page-2' });
+    await service.createRun('owner_bob', { ...REQUEST, idempotencyKey: 'key-service-page-3' });
+    await service.advanceRun(first.id, { to: 'researching' });
+    await service.setPlan(first.id, { plan: planOf(REQUEST.topic) });
+    await service.recordEvidence(first.id, recordOf(sampleBatch(first.id, 'b1:1', 'b1')));
+    const result = await service.consolidateEvidence(first.id);
+    expect(result.events.length).toBeGreaterThan(0);
+    const page = await service.listRuns(PAGE_OWNER);
+    expect(page.runs.map((run) => run.id)).toEqual([second.id, first.id]);
+    expect(page.nextCursor).toBeNull();
+    // The page has the runs of the owner only. `run.started` and then one event for each card.
+    expect(page.runs[0]?.findings).toEqual([]);
+    expect(page.runs[1]?.findings).toEqual([...result.ledger.cards]);
+    expect(page.runs.map((run) => run.eventWatermark)).toEqual([0, 1 + result.events.length]);
+    for (const run of page.runs) expect(await service.getRun(PAGE_OWNER, run.id)).toEqual(run);
+    // A repeated request returns the run as it is now, with its cards.
+    expect(await service.createRun(PAGE_OWNER, { ...REQUEST, idempotencyKey: 'key-service-page-1' })).toEqual(page.runs[1]);
+    // A page ends where the next page starts.
+    const head = await service.listRuns(PAGE_OWNER, { limit: 1 });
+    expect([head.runs.map((run) => run.id), head.nextCursor]).toEqual([[second.id], { createdAt: '2026-11-27T12:38:00.000Z', id: second.id }]);
+    const tail = await service.listRuns(PAGE_OWNER, { limit: 1, cursor: head.nextCursor ?? undefined });
+    expect([tail.runs.map((run) => run.id), tail.nextCursor]).toEqual([[first.id], null]);
+  });
+
+  it('the status of a run and the event of the change commit in one transaction', async () => {
+    const port = PostgresRunStore.open(pool);
+    const service = serviceOn(port);
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-lifecycle' });
+    expect((await service.advanceRun(id, { to: 'researching' })).status).toBe('researching');
+    expect(await service.getRun(CLIENT, id)).toMatchObject({ status: 'researching', eventWatermark: 1 });
+    expect(await service.listEvents(CLIENT, id)).toEqual([{ type: 'run.started', runId: id, seq: 1, createdAt: AT, startedAt: AT }]);
+    // The append of the event fails after the store wrote the status. The transaction changes nothing.
+    const broken = new Error('The statement of the event failed.');
+    expect(await failureOf(() => serviceOn(failing(port, 'events.append', broken)).cancelRun(CLIENT, id))).toBe(broken);
+    expect((await fresh.runs.find(id))?.run.status).toBe('researching');
+    expect(await fresh.events.listAfter(id, 0, 10)).toHaveLength(1);
+    // The cancel writes the status and its event. A repeated cancel changes nothing.
+    const cancelled = await service.cancelRun(CLIENT, id);
+    expect(cancelled).toMatchObject({ status: 'cancelled', eventWatermark: 2 });
+    expect(await service.listEvents(CLIENT, id, { afterSeq: 1 })).toMatchObject([{ type: 'run.terminal', status: 'cancelled', seq: 2 }]);
+    expect(await service.cancelRun(CLIENT, id)).toEqual(cancelled);
+    // No event follows `run.terminal`, and a late batch writes nothing.
+    const late: [name: string, work: () => Promise<unknown>][] = [
+      ['recordEvidence', () => service.recordEvidence(id, recordOf(sampleBatch(id, 'b1:1', 'b1')))],
+      ['publishEvents', () => service.publishEvents(id, [PHASE])],
+    ];
+    for (const [name, work] of late) expect((await refusal(work)).code, name).toBe('run_terminal');
+    expect(await fresh.events.listAfter(id, 0, 10)).toHaveLength(2);
+    expect(await fresh.evidence.loadLedger(id)).toBeNull();
+  });
+
+  it('the finalize action stops the research of a run in research, and the dossier then freezes with that reason', async () => {
+    const service = serviceOn(PostgresRunStore.open(pool));
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-finalize' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    await service.recordEvidence(id, recordOf(sampleBatch(id, 'b1:1', 'b1')));
+    const committed = await service.consolidateEvidence(id);
+    const finalized = await service.finalizeRun(CLIENT, id);
+    // The committed evidence stays, and the action publishes no event.
+    expect(finalized).toMatchObject({ status: 'synthesizing', stopReason: 'user_finalize', eventWatermark: 1 + committed.events.length, findings: [...committed.ledger.cards] });
+    expect((await fresh.runs.find(id))?.run.finalizeRequested).toBe(true);
+    expect(await service.finalizeRun(CLIENT, id)).toEqual(finalized);
+    const frozen = await service.freezeDossier(id, { stopReason: 'user_finalize' });
+    expect(frozen.dossier).toMatchObject({ stopReason: 'user_finalize', claims: [{ text: TOLL }, { text: REVENUE }] });
+    expect((await loadedLedger(id)).dossier).toEqual(frozen.dossier);
+  });
+
+  it('the ledger, the captures and the card events commit in one transaction', async () => {
+    const port = PostgresRunStore.open(pool);
+    const service = serviceOn(port);
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-evidence' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    const batch = sampleBatch(id, 'b1:1', 'b1');
+    // The plan is in the ledger. The capture of the content fails after the store wrote the batch: the ledger of the
+    // plan stays, and the batch is not recorded.
+    const planned = await loadedLedger(id);
+    expect([planned.plan?.question, planned.sources.length]).toEqual([REQUEST.topic, 0]);
+    const broken = new Error('The statement of the captures failed.');
+    expect(await failureOf(() => serviceOn(failing(port, 'evidence.saveCaptures', broken)).recordEvidence(id, recordOf(batch)))).toBe(broken);
+    expect(await fresh.evidence.loadLedger(id)).toEqual(planned);
+    expect(await rowCount('evidence_batches', id)).toBe(0);
+    expect(await port.evidence.findContent(id, 's1')).toBeNull();
+    // The batch is recorded with the captured content.
+    expect(await service.recordEvidence(id, recordOf(batch))).toEqual({ outcome: 'applied', accepted: { sources: 1, passages: 2, candidates: 2 }, rejected: [] });
+    expect([await rowCount('evidence_batches', id), await rowCount('source_snapshots', id), await rowCount('source_contents', id)]).toEqual([1, 1, 1]);
+    expect(await port.evidence.findContent(id, 's1')).toBe(CONTENT);
+    // A second delivery of the task changes nothing.
+    expect((await service.recordEvidence(id, recordOf(batch))).outcome).toBe('duplicate');
+    expect(await rowCount('evidence_batches', id)).toBe(1);
+    // The card events fail after the store wrote the consolidated ledger. The ledger stays pending.
+    const lost = new Error('The statement of the card events failed.');
+    expect(await failureOf(() => serviceOn(failing(port, 'events.append', lost)).consolidateEvidence(id))).toBe(lost);
+    const pending = await loadedLedger(id);
+    expect([pending.pending, pending.claims.length, pending.cards.length]).toEqual([true, 0, 0]);
+    expect(await fresh.events.listAfter(id, 0, 100)).toHaveLength(1);
+    // The consolidation writes the ledger and its card events.
+    const result = await service.consolidateEvidence(id);
+    expect([result.changed, result.events.length > 0]).toEqual([true, true]);
+    const stored = await loadedLedger(id);
+    expect([stored.pending, stored.claims.map((claim) => claim.id)]).toEqual([false, ['claim-1', 'claim-2']]);
+    expect((await fresh.runs.find(id))?.eventWatermark).toBe(1 + result.events.length);
+    expect((await service.getRun(CLIENT, id)).findings).toEqual([...stored.cards]);
+    // A second consolidation changes nothing.
+    expect((await service.consolidateEvidence(id)).changed).toBe(false);
+    expect((await fresh.runs.find(id))?.eventWatermark).toBe(1 + result.events.length);
+  });
+
+  it('the delete of the run removes each record that belongs to it, and another owner cannot delete it', async () => {
+    const port = PostgresRunStore.open(pool);
+    const service = serviceOn(port);
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-delete' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    await service.recordEvidence(id, recordOf(sampleBatch(id, 'b1:1', 'b1')));
+    await service.recordEvidence(id, recordOf(anotherBatch(id, 'b2:1')));
+    await service.consolidateEvidence(id);
+    await service.freezeDossier(id, { stopReason: 'sufficient' });
+    await service.publishEvents(id, [{ type: 'report.started', version: 1 }]);
+    await port.reports.saveReport(reportOf(id, 1));
+    await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-a', input: { step: 1 } });
+    await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
+    for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBeGreaterThan(0);
+    expect(await service.getReport(CLIENT, id)).toMatchObject({ runId: id, version: 1 });
+    // Another owner cannot delete the run.
+    expect((await refusal(() => service.deleteRun(INTRUDER, id))).code).toBe('not_found');
+    expect((await service.listEvents(CLIENT, id)).length).toBeGreaterThan(2);
+    await service.deleteRun(CLIENT, id);
+    expect(await fresh.runs.find(id)).toBeNull();
+    for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBe(0);
+    expect((await refusal(() => service.getRun(CLIENT, id))).code).toBe('not_found');
+    expect((await refusal(() => service.deleteRun(CLIENT, id))).code).toBe('not_found');
+    expect((await refusal(() => service.recordEvidence(id, recordOf(sampleBatch(id, 'b1:1', 'b1'))))).code).toBe('not_found');
+  });
+
+  it('revise gives the run before and after the change, and it writes nothing when the rule changes nothing', async () => {
+    const run = newRun();
+    const stored = await storeRun(system, run);
+    const id = run.id;
+    const started = await system.runs.revise(id, (current) => applied(transition(current, 'researching')));
+    expect([started.before.run.status, started.after.run.status, started.after.eventWatermark]).toEqual(['queued', 'researching', 0]);
+    expect(started.before.updatedAt).toBe(stored.updatedAt);
+    // The run was created two days before. The change is now.
+    expect(started.after.updatedAt > started.after.createdAt).toBe(true);
+    // The rule reads the run as the store has it under the lock.
+    const stopped = await system.runs.revise(id, (current) => applied(stopResearch(current, 'deadline')));
+    expect([stopped.before.run.status, stopped.after.run]).toEqual(['researching', { ...run, status: 'synthesizing', stopReason: 'deadline' }]);
+    // A rule that changes nothing writes nothing: the time of the last change stays.
+    const same = await system.runs.revise(id, (current) => current);
+    expect(same).toEqual({ before: stopped.after, after: stopped.after });
+    expect(await fresh.runs.find(id)).toEqual(stopped.after);
+    // The identity of the run does not change.
+    expect((await refused(() => system.runs.revise(id, (current) => ({ ...current, id: nextId('run_other_') })))).code).toBe('invalid');
+    expect((await fresh.runs.find(id))?.run.id).toBe(id);
+    // A run that the store cannot read or write.
+    expect((await refused(() => system.forOwner(INTRUDER).runs.revise(id, cancelRun))).code).toBe('not_found');
+    expect((await refused(() => system.runs.revise(nextId('run_missing_'), cancelRun))).code).toBe('not_found');
+  });
+
+  it('cardsOf reads the cards of a list of runs in groups of 500', async () => {
+    // 501 runs in one statement. Each has its own idempotency key.
+    await system.query(
+      `insert into research_runs (id, owner_id, status, topic, mode, optimize_for, report_writer_mode, requested_limits,
+         configuration, idempotency_key, request_hash, created_at, updated_at)
+       select 'run_cards_' || series, $2::varchar, 'queued', $3::varchar, 'deep', 'balanced', 'default', '{}'::jsonb, '{}'::jsonb,
+         'key-cards-' || series, 'h', now(), now()
+       from generate_series(1, 501) as series
+       where $1::text is null`,
+      [null, OWNER, 'What does a verified report cost?'],
+    );
+    try {
+      const ids = range(1, 501).map((series) => `run_cards_${series}`);
+      // The first run of the second group has the cards.
+      const last = 'run_cards_501';
+      const result = consolidate(appended(ledgerOf(newRun(OWNER, last)), sampleBatch(last)));
+      await save(result.ledger, result.events);
+      const cards = await fresh.evidence.cardsOf(ids);
+      expect([...cards.keys()]).toEqual([last]);
+      expect(cards.get(last)).toEqual([...result.ledger.cards]);
+      expect(await fresh.evidence.cardsOf([])).toEqual(new Map());
+    } finally {
+      await pool.query("delete from research_runs where id like 'run_cards_%'");
+    }
+  });
+
+  it('the lock of the port stops the writers of one run until the transaction releases it', async () => {
+    const holder = PostgresRunStore.open(pool);
+    const other = PostgresRunStore.open(pool);
+    const { id } = await serviceOn(holder).createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-lock' });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reportLock!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      reportLock = resolve;
+    });
+    const holding = holder.transaction(async (tx) => {
+      // The operations of the evidence take the lock before their first read of the run.
+      await tx.runs.lock(id);
+      reportLock();
+      await gate;
+    });
+    // The other writer starts after the holder has the lock. Two requests of the lock that start together reach the
+    // server in no fixed order, so the other writer can be the first. Then it writes before the holder has the lock.
+    // `holding` ends first only when the lock of the holder fails.
+    await Promise.race([locked, holding]);
+    const waiting = other.runs.update(id, cancelRun);
+    let written: 'no' | 'ended' | 'failed' = 'no';
+    let failure: unknown;
+    void waiting.then(
+      () => {
+        written = 'ended';
+      },
+      (error: unknown) => {
+        written = 'failed';
+        failure = error;
+      },
+    );
+    // TypeScript narrows `written` to its first value in this function, because only the callbacks change it.
+    const stateOf = (): typeof written => written;
+    try {
+      await sleep(250);
+      const state = stateOf();
+      const how = state === 'failed' ? `It failed with "${String(failure)}".` : 'It ended.';
+      expect(state, `The other writer did not wait for the lock of the holder. ${how}`).toBe('no');
+      expect((await fresh.runs.find(id))?.run.status).toBe('queued');
+    } catch (error) {
+      // A failed check must not leave the transaction open: a connection in use stops the pool from ending.
+      release();
+      await Promise.all([holding, waiting]).catch(() => undefined);
+      throw error;
+    }
+    release();
+    await holding;
+    expect((await waiting).after.run.status).toBe('cancelled');
+    // The lock of another owner refuses.
+    expect((await refused(() => holder.forOwner(INTRUDER).transaction((tx) => tx.runs.lock(id)))).code).toBe('not_found');
+  });
+
+  it('cardsOf gives the cards of a run in the order of their rank, whatever the order of the rows and the plan', async () => {
+    // The helper needs a page with room for the rows that it writes again. With the cards of the other tests, PostgreSQL
+    // can put a new version on another page, and the rows then keep the order of the position. An empty table has a page
+    // with room. The transaction rolls back at the end, so the cards of the other tests stay.
+    try {
+      await system.transaction(async (tx) => {
+        await tx.query('truncate finding_cards');
+        const run = newRun();
+        const id = (await storeRun(tx, run)).run.id;
+        const result = consolidate(appended(ledgerOf(run), sampleBatch(id)));
+        await tx.evidence.saveLedger(result.ledger);
+        expect(result.ledger.cards.map((card) => card.rank)).toEqual([1, 2]);
+        // The rows of the table are now in the reverse order of the position.
+        expect(await rewriteRows(tx, 'finding_cards', id, 'position')).toEqual(['2', '1']);
+        expect((await tx.evidence.cardsOf([id, id])).get(id)).toEqual([...result.ledger.cards]);
+        // That plan reads the rows through the index on the position. The clause on the position is the rule in a plan
+        // that reads the table, where the rows of one run come in the order of the table.
+        await tx.query('set local enable_indexscan = off');
+        await tx.query('set local enable_bitmapscan = off');
+        const plan = await tx.query<{ 'QUERY PLAN': string }>(
+          `explain select position from finding_cards where run_id = $1 order by run_id, position`,
+          [id],
+        );
+        expect(plan.rows.map((row) => row['QUERY PLAN']).join('\n')).toContain('Seq Scan on finding_cards');
+        expect((await tx.evidence.cardsOf([id])).get(id)).toEqual([...result.ledger.cards]);
+        // A store of another owner reads no card of the run.
+        expect(await tx.forOwner(INTRUDER).evidence.cardsOf([id])).toEqual(new Map());
+        throw ROLLBACK;
+      });
+    } catch (error) {
+      if (error !== ROLLBACK) throw error;
+    }
   });
 });

@@ -126,6 +126,12 @@ export const runSnapshotFixture: RunSnapshot = {
   status: 'researching',
   topic: 'How do fast inference providers change the economics of deep research?',
   depth: 'deep',
+  // The effective request of the illustrative payload of spec.md §8.3: `optimizeFor` as the request sent it, and the
+  // harness after its defaults with one limit that the request sent.
+  optimizeFor: 'latency',
+  harness: { type: 'massively_parallel', reportWriterMode: 'sota', maxCostUsd: 0.4 },
+  // The limits in force: the Deep preset, with the cost limit that the request lowered.
+  limits: { maxBranches: 64, maxSearchRequests: 100, researchDeadlineMs: 20_000, maxCostUsd: 0.4, maxWallClockMs: 120_000 },
   eventWatermark: 4,
   findings: [findingCardFixtures.finding, findingCardFixtures.chart],
   createdAt: TIMESTAMP,

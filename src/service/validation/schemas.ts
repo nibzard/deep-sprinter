@@ -246,11 +246,28 @@ export const ReportArtifactSchema = z.strictObject({
   createdAt: ISODateTimeSchema,
 });
 
+/** The effective request of a run: `params` of `ResearchRun` in the `/v1` contract. Each omitted request value is the default. */
+export const RunParamsSchema = z.strictObject({
+  topic: text(CONTRACT_LIMITS.topicChars),
+  depth: z.enum(API_DEPTHS),
+  optimizeFor: z.enum(OPTIMIZE_FOR),
+  harness: HarnessSchema,
+});
+
+/** The limits in force for a run (`RunLimits` in the `/v1` contract): the limits of the preset, lowered by the limits of the request. */
+export const RunLimitsSchema = z.strictObject({
+  maxBranches: PositiveIntSchema,
+  maxSearchRequests: PositiveIntSchema,
+  researchDeadlineMs: PositiveIntSchema,
+  maxCostUsd: z.number().positive(),
+  maxWallClockMs: PositiveIntSchema,
+});
+
 export const RunSnapshotSchema = z.strictObject({
   id: IdSchema,
   status: z.enum(RUN_LIFECYCLE_STATUSES),
-  topic: text(CONTRACT_LIMITS.topicChars),
-  depth: z.enum(API_DEPTHS),
+  ...RunParamsSchema.shape,
+  limits: RunLimitsSchema,
   stopReason: z.enum(STOP_REASONS).optional(),
   eventWatermark: CountSchema,
   findings: z.array(FindingCardSchema).max(CONTRACT_LIMITS.snapshotFindings),
