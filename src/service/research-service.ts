@@ -1,15 +1,25 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type {
   CardEvent,
   CandidateClaimInput,
   EvidenceLedger,
+  EvidenceRejection,
   PassageInput,
   SourceCapture,
   SourceSnapshot,
 } from '../research/evidence/index';
 import { appendBatch, consolidate, createEvidenceLedger, freezeDossier, setPlan } from '../research/evidence/index';
-import type { ReportArtifact } from '../research/reports/index';
+import type { ReportArtifact, ReportDraft } from '../research/reports/index';
+import {
+  buildFallbackDraft,
+  buildReportArtifact,
+  citationVerification,
+  frameFromDossier,
+  sourcesFromDossier,
+  withVerification,
+} from '../research/reports/index';
 import {
   admitRun,
   cancelRun,
@@ -46,9 +56,11 @@ import type {
   FreezeDossierInput,
   ListEventsInput,
   ListRunsInput,
+  LoadedRun,
   PlanUpdate,
   RecordEvidenceInput,
   RecordedEvidence,
+  ReportVersionInput,
   ResearchOperations,
   ResearchService,
   RunEvent,
@@ -57,10 +69,11 @@ import type {
   RunSnapshotPage,
   SetPlanInput,
   StopResearchInput,
+  TaskDispatch,
 } from './index';
-import type { RunIdentity, RunStore, RunView } from './ports';
+import type { RunIdentity, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
 import { parseContract, safeParseContract } from './validation/errors';
-import { CONTRACT_LIMITS } from './validation/limits';
+import { CONTRACT_LIMITS, STORE_LIMITS } from './validation/limits';
 import { CountSchema, IdSchema, ISODateTimeSchema, text } from './validation/primitives';
 import {
   CreateRunInputSchema,
@@ -95,6 +108,9 @@ const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject
   passages: z.array(z.custom<PassageInput>()),
   candidates: z.array(z.custom<CandidateClaimInput>()),
 });
+const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
+const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
+const TaskDispatchSchema = z.strictObject({ queueName: z.string().min(1), absurdTaskId: z.string().min(1) });
 
 const systemIdentity: RunIdentity = {
   newRunId: () => `run_${randomUUID()}`,
@@ -125,6 +141,28 @@ function acceptedCaptures(ledger: EvidenceLedger, captures: readonly SourceCaptu
     if (snapshot === null || typeof snapshot !== 'object') return false;
     return stored.has(`${snapshot.id}\n${snapshot.canonicalUrl}\n${snapshot.contentHash}`);
   });
+}
+
+/**
+ * Takes the captures out of a batch that the store cannot keep (spec.md §4.3: one value above a limit is a rejection
+ * of that value). The ledger then rejects the passages that quote such a source and the candidates that need them, and
+ * it applies the other values of the batch.
+ */
+function withinStoreLimit(captures: readonly SourceCapture[]): { sources: SourceCapture[]; rejected: EvidenceRejection[] } {
+  const sources: SourceCapture[] = [];
+  const rejected: EvidenceRejection[] = [];
+  captures.forEach((capture, index) => {
+    if (typeof capture?.content === 'string' && Buffer.byteLength(capture.content, 'utf8') > STORE_LIMITS.sourceContentBytes) {
+      rejected.push({
+        path: `sources[${index}].content`,
+        code: 'too_big',
+        message: `The captured content of the source has more than ${STORE_LIMITS.sourceContentBytes} bytes.`,
+      });
+      return;
+    }
+    sources.push(capture);
+  });
+  return { sources, rejected };
 }
 
 export interface ResearchServiceOptions {
@@ -299,22 +337,26 @@ class DefaultResearchService {
       this.store.transaction(async (tx) => {
         const batch = this.parse(RecordEvidenceInputSchema, input);
         const { run, ledger } = await this.ledgerOf(tx, runId);
+        // A capture above the limit of the store is one rejection. The batch goes on without that source.
+        const storable = withinStoreLimit(batch.sources);
         // The identifier of the batch is the key of the branch task. A task key is unique in the run, so a second
         // delivery of the task gives `duplicate` and changes nothing.
         const result = appendBatch(ledger, {
           id: batch.taskKey,
           runId,
           branchId: batch.branchId,
-          sources: batch.sources,
+          sources: storable.sources,
           passages: batch.passages,
           candidates: batch.candidates,
         });
         if (!result.success) throw evidenceRefusal(result.error);
-        if (result.outcome === 'applied') {
-          await this.commit(tx, run, result.ledger, []);
-          await tx.evidence.saveCaptures(runId, acceptedCaptures(result.ledger, batch.sources));
+        if (result.outcome === 'duplicate') {
+          // The first delivery wins. Its answer named the rejections of the batch.
+          return { outcome: result.outcome, accepted: result.accepted, rejected: result.rejected };
         }
-        return { outcome: result.outcome, accepted: result.accepted, rejected: result.rejected };
+        await this.commit(tx, run, result.ledger, []);
+        await tx.evidence.saveCaptures(runId, acceptedCaptures(result.ledger, storable.sources));
+        return { outcome: result.outcome, accepted: result.accepted, rejected: [...storable.rejected, ...result.rejected] };
       }),
     );
   }
@@ -376,6 +418,103 @@ class DefaultResearchService {
     );
   }
 
+  loadRun(runId: Id): Promise<LoadedRun> {
+    return this.use(async () => ({
+      run: (await this.view(this.store, runId)).run,
+      ledger: await this.store.evidence.loadLedger(runId),
+      draft: await this.store.reports.findLatestDraft(runId),
+      report: await this.store.reports.findLatestReport(runId),
+    }));
+  }
+
+  startTask(runId: Id, taskKey: string, dispatch?: TaskDispatch): Promise<StoredTask> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        this.parse(TaskKeySchema, taskKey, 'taskKey');
+        const known = dispatch === undefined ? undefined : this.parse(TaskDispatchSchema, dispatch, 'dispatch');
+        const task = await tx.tasks.get(runId, taskKey);
+        if (task === null) throw runNotFound(runId);
+        // A task that ended has its completion time. That task is a delivery that comes late: the worker gets the
+        // stored outcome and does no work.
+        if (task.completedAt !== null) return task;
+        const { run } = await tx.runs.lock(runId);
+        this.refuseTerminal(run);
+        // A worker that has the task proves that a queue sent it, also when no spawn marked the record.
+        if (known !== undefined && (task.state === 'intended' || task.queueName === null)) {
+          await tx.tasks.markDispatched(runId, taskKey, known);
+        }
+        return tx.tasks.start(runId, taskKey);
+      }),
+    );
+  }
+
+  endTask(runId: Id, taskKey: string, outcome: TaskOutcome): Promise<StoredTask> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        this.parse(TaskKeySchema, taskKey, 'taskKey');
+        // The lock of the run row comes first, as in each writer of a run. The store gives the completion its sequence.
+        await tx.runs.lock(runId);
+        return outcome.ok ? tx.tasks.complete(runId, taskKey, outcome.result) : tx.tasks.fail(runId, taskKey, outcome.error);
+      }),
+    );
+  }
+
+  writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        const { version } = this.parse(ReportVersionInputSchema, input);
+        const { run, ledger } = await this.ledgerOf(tx, runId);
+        this.refuseTerminal(run);
+        if (ledger.dossier === undefined) {
+          throw new ServiceError('conflict', `Run "${runId}" has no frozen dossier. The report needs the dossier of a stopped research.`);
+        }
+        const built = buildFallbackDraft(ledger.dossier, version);
+        if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
+        return tx.reports.saveReportDraft(built.value);
+      }),
+    );
+  }
+
+  verifyReport(runId: Id): Promise<ReportArtifact> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        const { run, ledger } = await this.ledgerOf(tx, runId);
+        this.refuseTerminal(run);
+        const draft = await tx.reports.findLatestDraft(runId);
+        const previous = await tx.reports.findLatestReport(runId);
+        // The report of the version exists: a second verification gives it and publishes no event again.
+        if (previous !== null && draft !== null && previous.version === draft.version) return previous;
+        if (draft === null || ledger.dossier === undefined) {
+          throw new ServiceError('conflict', `Run "${runId}" has no draft of the report, so there is nothing to verify.`);
+        }
+        // The citation checks of the report domain are the verification of this revision (spec.md §7.3). A draft that
+        // carries a finished result keeps it.
+        const checked = draft.verification === undefined ? withVerification(draft, citationVerification(draft, sourcesFromDossier(ledger.dossier))) : draft;
+        const built = buildReportArtifact(checked, frameFromDossier(ledger.dossier), {
+          id: `report_${randomUUID()}`,
+          createdAt: this.identity.now(),
+        });
+        if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
+        const stored = await tx.reports.saveReport(built.value);
+        // The event of the report comes before the terminal status of the run: the coordinator ends the run after this call.
+        await tx.events.append(
+          runId,
+          [
+            {
+              type: 'report.completed',
+              artifactId: stored.id,
+              version: stored.version,
+              revised: stored.revised,
+              verificationStatus: stored.verificationStatus,
+            },
+          ],
+          { at: this.identity.now() },
+        );
+        return stored;
+      }),
+    );
+  }
+
   /**
    * Changes the status of a run with a rule of the run domain. One table says whether a refusal of the rule is a typed
    * error or an idempotent result. The status and the events of the change commit in one transaction.
@@ -420,12 +559,16 @@ class DefaultResearchService {
 
   /** Writes the ledger and publishes its card events with it, in the transaction of the caller (spec.md §3.2, §8.2). */
   private async commit(tx: RunStore, run: ResearchRun, ledger: EvidenceLedger, events: readonly CardEvent[]): Promise<void> {
-    // A late batch, plan or consolidation cannot change a run that ended (spec.md §7.3).
+    this.refuseTerminal(run);
+    await tx.evidence.saveLedger(ledger);
+    if (events.length > 0) await tx.events.append(run.id, events, { at: this.identity.now() });
+  }
+
+  /** A late batch, plan, consolidation or report cannot change a run that ended (spec.md §7.3). The run is read under its lock. */
+  private refuseTerminal(run: ResearchRun): void {
     if (isTerminalStatus(run.status)) {
       throw new ServiceError('run_terminal', `Run "${run.id}" has the terminal status "${run.status}". A late change is refused.`);
     }
-    await tx.evidence.saveLedger(ledger);
-    if (events.length > 0) await tx.events.append(run.id, events, { at: this.identity.now() });
   }
 
   /**

@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg';
 import type { Id, ResearchPlan } from '../../research/runs/index';
+import { STORE_LIMITS } from '../../service/validation/limits';
 import type {
   CardRanking,
   CardRankingOptions,
@@ -28,8 +29,12 @@ import { candidateKeyOf } from '../evidence-keys';
 import { insertForRun, OWNED, OWNED_RUN, sha256Hex } from './internal';
 import type { PostgresStore } from './store';
 
-/** The largest number of bytes of the captured content of one source that the store accepts. */
-export const SOURCE_CONTENT_MAX_BYTES = 1_048_576;
+/**
+ * The largest number of bytes of the captured content of one source that the store accepts. The service reads the same
+ * limit and applies it before the store receives a batch. The store keeps its own check, and the schema of the table
+ * `source_contents` keeps the constraint `source_contents_size`.
+ */
+export const SOURCE_CONTENT_MAX_BYTES = STORE_LIMITS.sourceContentBytes;
 
 const CAPTURES_PER_STATEMENT = 20;
 const RUNS_PER_STATEMENT = 500;

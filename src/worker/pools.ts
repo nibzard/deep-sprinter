@@ -1,0 +1,145 @@
+import { Absurd, type SpawnResult, type TaskContext, type TaskHandler, type TaskResultSnapshot } from 'absurd-sdk';
+import type pg from 'pg';
+import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
+import { absurdLog, type WorkerLog, type WorkerSettings } from './settings';
+
+/** The parameters of each Absurd task. Version 0.5.1 has no public run identifier or wake reason on `TaskContext`. */
+export interface TaskParameters {
+  runId: string;
+  taskKey: string;
+  /** The number of the attempt for a job, and the number of the segment for the coordinator. */
+  attempt: number;
+}
+
+export type TaskHandlerOf = (params: TaskParameters, ctx: TaskContext) => Promise<unknown>;
+
+/**
+ * The key of the advisory lock of the creation of the queues: the eight bytes of `absurd-q` as one integer. Each
+ * process that starts takes the same lock.
+ */
+const QUEUE_LOCK = '7017298117664189809';
+
+/**
+ * The shared pools of the workers (spec.md §7.1): one queue for each task type, with the name of the type, and one
+ * `Absurd` client for each queue. Each queue has one task name, the name of its type.
+ *
+ * Each process has a client for each queue, so that it can put a task in each queue. A process starts a worker only
+ * for the queues that it serves, and it registers the handlers of those queues before it claims a task.
+ *
+ * The clients share one connection pool. A process makes a queue only when the database has no queue with that name.
+ */
+export class WorkerPools {
+  private constructor(
+    readonly pool: pg.Pool,
+    private readonly clients: ReadonlyMap<WorkerTaskType, Absurd>,
+    private readonly workers: readonly { close(): Promise<void> }[],
+  ) {}
+
+  static async open(options: {
+    pool: pg.Pool;
+    /** The queues that the process serves with a worker. */
+    queues: readonly WorkerTaskType[];
+    settings: WorkerSettings;
+    log: WorkerLog;
+    /** The name of the process in the `claimed_by` column of Absurd. */
+    workerName: string;
+    /** Gives the handler of one queue. */
+    handler: (taskType: WorkerTaskType) => TaskHandlerOf;
+  }): Promise<WorkerPools> {
+    const { pool, queues, settings, log, workerName, handler } = options;
+    const clients = new Map<WorkerTaskType, Absurd>();
+    const workers: { close(): Promise<void> }[] = [];
+    try {
+      for (const taskType of WORKER_TASK_TYPES) {
+        clients.set(taskType, new Absurd({ db: pool, queueName: taskType, defaultMaxAttempts: settings.jobMaxAttempts, log: absurdLog(log) }));
+      }
+      await WorkerPools.makeQueues(pool, clients);
+      for (const [taskType, client] of clients) {
+        if (!queues.includes(taskType)) continue;
+        // Each client has its own task registry, so the client of a queue registers only the task of that queue.
+        client.registerTask({ name: taskType }, handler(taskType) as TaskHandler);
+        workers.push(
+          await client.startWorker({
+            workerId: `${workerName}:${taskType}`,
+            claimTimeout: settings.claimTimeoutSeconds,
+            pollInterval: settings.pollIntervalSeconds,
+            concurrency: settings.concurrency[taskType],
+            fatalOnLeaseTimeout: settings.fatalOnLeaseTimeout,
+            onError: (error) => log.error('The loop of a worker did not complete a poll.', { error: error.message }),
+          }),
+        );
+      }
+    } catch (error) {
+      await WorkerPools.closeAll(workers, [...clients.values()]);
+      throw error;
+    }
+    return new WorkerPools(pool, clients, workers);
+  }
+
+  /**
+   * Makes each queue that the database does not have. The processes that start together take one advisory lock, so
+   * one process makes a queue and each other process sees that queue.
+   *
+   * A process makes no queue that exists. The creation of a queue that exists takes a shared lock on each table of
+   * the queue until its transaction ends. A transaction of a worker that the creation waits for can wait for one of
+   * those locks in its turn: the database then reports a deadlock. A test run of the worker met that deadlock when
+   * a process started while another process delivered the completion signal of a task.
+   *
+   * The lock holds one connection of the pool, and the creation takes a second connection.
+   */
+  private static async makeQueues(pool: pg.Pool, clients: ReadonlyMap<WorkerTaskType, Absurd>): Promise<void> {
+    const connection = await pool.connect();
+    try {
+      await connection.query('select pg_advisory_lock($1::bigint)', [QUEUE_LOCK]);
+      try {
+        const existing = new Set((await connection.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name));
+        for (const [taskType, client] of clients) {
+          if (!existing.has(taskType)) await client.createQueue(taskType);
+        }
+      } finally {
+        await connection.query('select pg_advisory_unlock($1::bigint)', [QUEUE_LOCK]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
+  /** Puts the task in the queue of its type. The key makes the spawn idempotent: a second spawn gives the first task. */
+  spawn(taskType: WorkerTaskType, params: TaskParameters, options: { idempotencyKey: string; maxAttempts: number }): Promise<SpawnResult> {
+    // The queue is named also for a client that serves the queue, because a process that does not serve it has the
+    // name of the task in no registry.
+    return this.client(taskType).spawn(taskType, params, {
+      queue: taskType,
+      idempotencyKey: options.idempotencyKey,
+      maxAttempts: options.maxAttempts,
+    });
+  }
+
+  /** The state of the Absurd task, or `null` when the queue has no task with that identifier. */
+  state(taskType: WorkerTaskType, absurdTaskId: string): Promise<TaskResultSnapshot | null> {
+    return this.client(taskType).fetchTaskResult(absurdTaskId, { queue: taskType });
+  }
+
+  cancel(taskType: WorkerTaskType, absurdTaskId: string): Promise<void> {
+    return this.client(taskType).cancelTask(absurdTaskId, taskType);
+  }
+
+  /** Stops the workers of this process. The caller closes the pool. */
+  async close(): Promise<void> {
+    await WorkerPools.closeAll(this.workers, [...this.clients.values()]);
+  }
+
+  private client(taskType: WorkerTaskType): Absurd {
+    const client = this.clients.get(taskType);
+    if (client === undefined) throw new Error(`The worker has no pool for the queue "${taskType}".`);
+    return client;
+  }
+
+  private static async closeAll(workers: readonly { close(): Promise<void> }[], clients: readonly Absurd[]): Promise<void> {
+    const stopped = await Promise.allSettled(workers.map((worker) => worker.close()));
+    // The clients do not own the pool, so `close` stops a worker and keeps the connections of the pool.
+    await Promise.allSettled(clients.map((client) => client.close()));
+    const failure = stopped.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+  }
+}
