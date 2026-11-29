@@ -94,54 +94,113 @@ export function answerOf(body: string, site: ProviderCallSite): ModelAnswer {
 }
 
 const STREAM_END = '[DONE]';
+// A stream can end a line with LF, with CRLF or with CR.
+const LINE_BREAK = /\r\n|\r|\n/;
 
-/** The data of each event of a body of server-sent events. A comment and a field of another name give no data. */
-function sseDataOf(body: string): string[] {
-  const events: string[] = [];
+/**
+ * Reads the data of each event of a body of server-sent events, in the parts in which a stream sends the body. A
+ * comment and a field of another name give no data. An event with no line of data, or with blank data only, gives
+ * nothing. The events after `[DONE]` give nothing.
+ */
+export interface EventSplitter {
+  /** Gives the data of each event that one part of the body completes. A part can end between the two bytes of a line break or in an event. */
+  push(part: string): string[];
+  /** Gives the data of the last event when the body ends without an empty line after it. */
+  end(): string[];
+}
+
+export function createEventSplitter(): EventSplitter {
+  // The start of a line that has no line break yet.
+  let line = '';
   let pending: string[] = [];
-  const flush = (): void => {
-    // An event with no line of data, or with blank data only, gives nothing.
-    if (pending.some((data) => data.trim() !== '')) events.push(pending.join('\n'));
-    pending = [];
-  };
-  // A stream can end a line with LF, with CRLF or with CR.
-  for (const line of body.split(/\r\n|\r|\n/)) {
-    if (line === '') {
-      flush();
-    } else if (line.startsWith('data:')) {
-      const data = line.slice('data:'.length).replace(/^ /, '');
-      // The last event can have no empty line before the end of the stream.
-      if (data === STREAM_END) {
-        flush();
-        break;
+  let ended = false;
+
+  /** Reads the lines of `text`. `whole` is true when the text ends with a line break, so its last line is complete. */
+  const read = (text: string, whole: boolean): string[] => {
+    const events: string[] = [];
+    const flush = (): void => {
+      // An event with no line of data, or with blank data only, gives nothing.
+      if (pending.some((data) => data.trim() !== '')) events.push(pending.join('\n'));
+      pending = [];
+    };
+    const lines = text.split(LINE_BREAK);
+    const last = lines.pop() ?? '';
+    if (whole) lines.push(last);
+    for (const part of lines) {
+      if (ended) continue;
+      if (part === '') flush();
+      else if (part.startsWith('data:')) {
+        const data = part.slice('data:'.length).replace(/^ /, '');
+        // The last event can have no empty line before the end of the stream.
+        if (data === STREAM_END) {
+          flush();
+          ended = true;
+        } else pending.push(data);
       }
-      pending.push(data);
     }
-  }
-  // The last event can have no empty line after it.
-  flush();
-  return events;
+    // A part can end between the two characters of CRLF. A CR there waits for the next part.
+    line = whole ? '' : (last === '' && text.endsWith('\r') ? '\r' : last);
+    return events;
+  };
+  return {
+    push: (part: string): string[] => read(line + part, false),
+    end: (): string[] => read(`${line}\n`, true),
+  };
+}
+
+/** The data of each event of a whole body of server-sent events. */
+function sseDataOf(body: string): string[] {
+  const splitter = createEventSplitter();
+  return [...splitter.push(body), ...splitter.end()];
+}
+
+/** One chunk of a stream: the text that it adds, how the answer ended when the chunk states it, and the usage when the chunk states it. */
+export interface StreamChunk {
+  /** The text of `delta.content`. Empty when the chunk adds none. */
+  readonly content: string;
+  /** `undefined` when the chunk states no finish reason. */
+  readonly finishReason: string | undefined;
+  /** `undefined` when the chunk states no usage. */
+  readonly usage: Readonly<TokenUsage> | undefined;
+}
+
+/** Reads one event of a stream of server-sent events. */
+export function streamChunkOf(event: string, site: ProviderCallSite, index: number): StreamChunk {
+  const chunk = parsed(ChunkSchema, event, site, `answer.stream[${index}]`);
+  // The request has one message, so each chunk has at most one choice.
+  const choice: ChunkChoice | undefined = chunk.choices?.[0];
+  return Object.freeze({
+    content: choice?.delta?.content ?? '',
+    finishReason: choice?.finish_reason ?? undefined,
+    usage: usageOf(chunk.usage),
+  });
+}
+
+/**
+ * Collects the chunks of one stream into one answer. The text of the answer is the concatenation of the content of its
+ * chunks. The finish reason is that of the last chunk that states one, and the usage is that of the last chunk that
+ * states one.
+ */
+export function createStreamAnswer(): { add(chunk: StreamChunk): void; answer(): ModelAnswer } {
+  let content = '';
+  let finishReason: string | undefined;
+  let usage: Readonly<TokenUsage> | undefined;
+  return {
+    add(chunk: StreamChunk): void {
+      content += chunk.content;
+      finishReason = chunk.finishReason ?? finishReason;
+      if (chunk.usage !== undefined) usage = chunk.usage;
+    },
+    answer: (): ModelAnswer => Object.freeze({ content, finishReason, usage }),
+  };
 }
 
 /**
  * The body of one answer that the provider sent as a stream of server-sent events. Each event is a chunk in the form
- * of an answer. The text of the answer is the concatenation of the content of its chunks. The finish reason is that
- * of the last chunk that states one, and the usage is that of the last chunk that states one.
+ * of an answer.
  */
 export function streamAnswerOf(body: string, site: ProviderCallSite): ModelAnswer {
-  let content = '';
-  let finishReason: string | undefined;
-  let usage: Readonly<TokenUsage> | undefined;
-  for (const [index, event] of sseDataOf(body).entries()) {
-    const chunk = parsed(ChunkSchema, event, site, `answer.stream[${index}]`);
-    // The request has one message, so each chunk has at most one choice.
-    const choice: ChunkChoice | undefined = chunk.choices?.[0];
-    if (choice !== undefined) {
-      content += choice.delta?.content ?? '';
-      finishReason = choice.finish_reason ?? finishReason;
-    }
-    const stated = usageOf(chunk.usage);
-    if (stated !== undefined) usage = stated;
-  }
-  return Object.freeze({ content, finishReason, usage });
+  const answer = createStreamAnswer();
+  for (const [index, event] of sseDataOf(body).entries()) answer.add(streamChunkOf(event, site, index));
+  return answer.answer();
 }

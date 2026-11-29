@@ -1,6 +1,6 @@
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
 import type { RunStopReason } from '../runs/index';
-import { checkCitations, citationNumber } from './citations';
+import { checkCitations, checkUrls, citationNumber } from './citations';
 import { escapeInline, outline, type Heading } from './markdown';
 import type {
   CoverageLimitation,
@@ -280,6 +280,15 @@ export function buildReportArtifact(
       code: 'unknown_citation',
       citations: unknown,
       message: `The draft has ${countText(unknown.length, 'citation')} without a captured source: ${unknown.join(' ')}.`,
+    });
+  }
+  // A URL that the writer wrote resolves against the captured sources, or the artifact is not built (spec.md §6).
+  const urls = checkUrls(markdown, frame.sources);
+  if (urls.unknown.length > 0) {
+    return failure({
+      code: 'unknown_url',
+      urls: urls.unknown,
+      message: `The draft has ${countText(urls.unknown.length, 'URL')} that ${urls.unknown.length === 1 ? 'is' : 'are'} not the URL of a captured source: ${urls.unknown.join(' ')}.`,
     });
   }
   if (check.cited.length === 0) {

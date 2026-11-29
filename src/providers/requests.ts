@@ -10,6 +10,7 @@ import type {
   ClassificationInput,
   ExtractionInput,
   ExtractionPassage,
+  GenerationMessage,
   JudgmentInput,
   ScoreInput,
 } from './index';
@@ -30,6 +31,9 @@ export const PROVIDER_LIMITS = {
   labelsPerClassification: 50,
   claimChars: 2_000,
   passageChars: 50_000,
+  /** The text of one message of a request for text, for example the context of a report writer. */
+  textMessageChars: 400_000,
+  messagesPerTextRequest: 8,
 } as const;
 
 interface TextField {
@@ -50,6 +54,7 @@ const CONTEXT_SUMMARY = field(PROVIDER_LIMITS.contextSummaryChars);
 const CLASSIFICATION_TEXT = field(PROVIDER_LIMITS.classificationTextChars);
 const CLAIM = field(PROVIDER_LIMITS.claimChars);
 const PASSAGE = field(PROVIDER_LIMITS.passageChars);
+const TEXT_MESSAGE = field(PROVIDER_LIMITS.textMessageChars);
 const IDENTIFIER = field(CONTRACT_LIMITS.idChars);
 
 function invalidInput(site: ProviderCallSite, detail: string, message: string): ProviderError {
@@ -229,4 +234,37 @@ export function parseScoreInput(input: unknown, site: ProviderCallSite): ScoreIn
     prompt: requireText(site, 'input.prompt', record.prompt, TOPIC),
     candidate: requireText(site, 'input.candidate', record.candidate, PASSAGE),
   });
+}
+
+/** A `TextRequest` after its check. Its messages are in the form in which the adapter sends them. */
+export interface ParsedTextRequest {
+  readonly mode: 'fast' | 'deep';
+  readonly messages: readonly GenerationMessage[];
+}
+
+/**
+ * Checks a `TextRequest`. The task is `report` and the mode is `fast` or `deep`. The request has 1 to
+ * `PROVIDER_LIMITS.messagesPerTextRequest` messages, and the content of each is text with at most
+ * `PROVIDER_LIMITS.textMessageChars` characters. Each problem is an `invalid_input` error that names the member.
+ */
+export function parseTextRequest(request: unknown, site: ProviderCallSite): ParsedTextRequest {
+  const record = requireObject(site, 'request', request);
+  if (record.task !== 'report') {
+    throw invalidInput(site, 'request.task', `request.task must be "report", not ${String(record.task)}.`);
+  }
+  const mode = requireMode(site, record.mode);
+  if (mode === undefined) {
+    throw invalidInput(site, 'request.mode', `request.mode must be "fast" or "deep", not ${String(record.mode)}.`);
+  }
+  const list = requireList(site, 'request.messages', record.messages, 1, PROVIDER_LIMITS.messagesPerTextRequest);
+  const messages = list.map((value, index): GenerationMessage => {
+    const detail = `request.messages[${index}]`;
+    const message = requireObject(site, detail, value);
+    const role = message.role;
+    if (role !== 'system' && role !== 'user' && role !== 'assistant') {
+      throw invalidInput(site, `${detail}.role`, `${detail}.role must be "system", "user" or "assistant", not ${String(role)}.`);
+    }
+    return { role, content: requireText(site, `${detail}.content`, message.content, TEXT_MESSAGE) };
+  });
+  return Object.freeze({ mode, messages: Object.freeze(messages) });
 }

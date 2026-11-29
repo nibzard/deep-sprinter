@@ -5,9 +5,8 @@ import { ProviderError, toProviderError, type ProviderCallSite, type ProviderErr
 import type { CallContext } from './index';
 import { isCount, settleCharge, type Charge, type ReservationAmounts, type TokenUsage } from './usage';
 
-/** What an adapter returns to the ledger for one call: the result and the usage that the provider reported. */
-export interface ProviderAnswer<T> {
-  value: T;
+/** What a provider stated for one call: the tokens that it reported and the charge. */
+export interface ProviderStated {
   usage?: Readonly<TokenUsage>;
   /** The charge that the provider stated for the call, in micro-USD. */
   reportedCostMicroUsd?: number;
@@ -15,8 +14,23 @@ export interface ProviderAnswer<T> {
   estimatedCostMicroUsd?: number;
 }
 
+/** What an adapter returns to the ledger for one call: the result and the usage that the provider reported. */
+export interface ProviderAnswer<T> extends ProviderStated {
+  value: T;
+}
+
 /** The request of an adapter to its provider. The signal ends when the call is cancelled or too late. */
 export type ProviderSend<T> = (signal: AbortSignal) => Promise<ProviderAnswer<T>>;
+
+/**
+ * The source of the pieces of one streamed call. It yields each piece of the answer once, as the provider sends it.
+ * It returns what the provider stated when its answer ended. It throws a `ProviderError` after the last piece when
+ * the answer is not usable.
+ */
+export type ProviderStreamSource<T> = AsyncGenerator<T, ProviderStated | void, void>;
+
+/** Opens the source of the pieces of one streamed call. The signal ends when the call is cancelled or too late. */
+export type ProviderOpen<T> = (signal: AbortSignal) => ProviderStreamSource<T>;
 
 export interface ProviderCallSpec {
   /** The adapter that makes the call, for example `fixture`, `local_corpus` or `cerebras`. */
@@ -39,12 +53,26 @@ export interface ProviderCallSpec {
  * 3. It ends the call at the deadline of the stage or at the limit of the adapter, the earlier one.
  * 4. It records the outcome, the error and the usage in the ledger.
  * It does not retry, queue or schedule a call.
+ *
+ * `stated` reads what the provider stated so far in a call that streams. The caller reads it when the signal ends the
+ * call, so that the record keeps the usage that the provider stated before.
  */
-export type ProviderCaller = <T>(
-  context: CallContext,
-  spec: ProviderCallSpec,
-  send: ProviderSend<T>,
-) => Promise<T>;
+export interface ProviderCaller {
+  <T>(context: CallContext, spec: ProviderCallSpec, send: ProviderSend<T>, stated?: () => ProviderStated | undefined): Promise<T>;
+
+  /**
+   * Runs one provider call that streams its answer (spec.md §5.3, §7.3). The call is the same call as above, with
+   * these rules:
+   * - Each piece passes through one slot to the consumer. The call ends only after the consumer has read the last
+   *   piece, so the attempt stays `pending`, the timer stays active and the signal stays active during the stream.
+   * - When the signal fires, the stream ends with `cancelled` or `timeout` after the piece that the consumer read last.
+   * - The stream ends after the ledger recorded the outcome. A ledger that cannot record it gives `ledger_unavailable`
+   *   after the last piece.
+   * - A consumer that stops reading cancels the call.
+   * Nothing is sent before the consumer asks for the first piece.
+   */
+  readonly stream: <T>(context: CallContext, spec: ProviderCallSpec, open: ProviderOpen<T>) => AsyncGenerator<T, void, void>;
+}
 
 export interface ProviderCallerOptions {
   ledger: ProviderAttemptLedger;
@@ -118,11 +146,89 @@ function outcomeFailure(
   );
 }
 
+interface Deferred {
+  readonly promise: Promise<void>;
+  resolve(): void;
+  reject(reason: unknown): void;
+}
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * One slot between the adapter and the consumer of a stream. A piece waits in the slot until the consumer reads it, and
+ * the adapter gets the next piece only then. The end of the call wakes the consumer, and a call that ends while a piece
+ * waits in the slot stops the adapter.
+ */
+interface Handoff<T> {
+  /** The next piece of the stream, its end, or the error of the call. */
+  next(): Promise<IteratorResult<T>>;
+  /** Puts a piece in the slot. It resolves when the consumer has read it, and it rejects when the call ends first. */
+  put(piece: T): Promise<void>;
+  /** Ends the call for the consumer and for the adapter. `error` is absent when the call succeeded. */
+  end(error?: { readonly reason: unknown }): void;
+}
+
+function createHandoff<T>(): Handoff<T> {
+  let queued: IteratorYieldResult<T> | undefined;
+  let ended: { readonly reason: unknown } | undefined | 'succeeded';
+  let reading: Deferred | undefined;
+  let writing: Deferred | undefined;
+  return {
+    async next(): Promise<IteratorResult<T>> {
+      for (;;) {
+        // A call that ended with an error ends the stream with that error. A piece still in the slot is not given.
+        if (ended === 'succeeded') return { value: undefined as never, done: true };
+        if (ended !== undefined) throw ended.reason;
+        if (queued !== undefined) {
+          const piece = queued;
+          queued = undefined;
+          writing?.resolve();
+          writing = undefined;
+          return piece;
+        }
+        reading = deferred();
+        await reading.promise;
+      }
+    },
+    put(piece: T): Promise<void> {
+      queued = { value: piece, done: false };
+      reading?.resolve();
+      reading = undefined;
+      writing = deferred();
+      return writing.promise;
+    },
+    end(error?: { readonly reason: unknown }): void {
+      ended = error ?? 'succeeded';
+      reading?.resolve();
+      reading = undefined;
+      if (writing !== undefined) {
+        // The adapter cannot give its piece to the consumer now. The error makes it stop.
+        if (error === undefined) writing.resolve();
+        else writing.reject(error.reason);
+        writing = undefined;
+      }
+    },
+  };
+}
+
 export function createProviderCaller(options: ProviderCallerOptions): ProviderCaller {
   const { ledger } = options;
   const now = options.now ?? (() => Date.now());
 
-  return async function callProvider<T>(context: CallContext, spec: ProviderCallSpec, send: ProviderSend<T>) {
+  async function callProvider<T>(
+    context: CallContext,
+    spec: ProviderCallSpec,
+    send: ProviderSend<T>,
+    stated?: () => ProviderStated | undefined,
+  ): Promise<T> {
     const site: ProviderCallSite = { provider: spec.provider, operation: spec.operation };
     const callContext = createCallContext(context, site);
     checkCounts(spec.reservation, RESERVATION_MEMBERS, 'reservation', site);
@@ -176,7 +282,7 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
     const controller = new AbortController();
     const signal = AbortSignal.any([callContext.signal, controller.signal]);
     // The adapter cannot tell a cancellation from a time limit. The signal of the caller can.
-    const signalError = (sent: boolean, cause?: ProviderError): ProviderError => {
+    const signalError = (sent: boolean, stated: ProviderStated | undefined, cause?: ProviderError): ProviderError => {
       const cancelled = callContext.signal.aborted;
       return new ProviderError(cancelled ? 'cancelled' : 'timeout', {
         ...site,
@@ -184,9 +290,9 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
           ? 'The call was cancelled before the provider answered.'
           : `The provider did not answer within ${timeoutMs} ms, the time limit of the call.`,
         sent,
-        usage: cause?.usage,
-        reportedCostMicroUsd: cause?.reportedCostMicroUsd,
-        estimatedCostMicroUsd: cause?.estimatedCostMicroUsd,
+        usage: stated?.usage,
+        reportedCostMicroUsd: stated?.reportedCostMicroUsd,
+        estimatedCostMicroUsd: stated?.estimatedCostMicroUsd,
         cause,
       });
     };
@@ -219,7 +325,7 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
     try {
       // The ledger write took time. The call can be cancelled or too late now, and the adapter sent nothing.
       if (signal.aborted || callContext.deadlineMs <= now()) {
-        const early = signalError(false);
+        const early = signalError(false, undefined);
         await settle({
           status: 'failed',
           endedAtMs: now(),
@@ -234,9 +340,10 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
       try {
         answer = checkedAnswer(await Promise.race([send(signal), ended]), site);
       } catch (error) {
-        const failure = signal.aborted
-          ? signalError(true, error instanceof ProviderError ? error : undefined)
-          : toProviderError(error, site);
+        // What the provider stated before the signal fired stays in the record: on the error of the adapter, or on the
+        // source of a stream.
+        const refused = error instanceof ProviderError ? error : undefined;
+        const failure = signal.aborted ? signalError(true, refused ?? stated?.(), refused) : toProviderError(error, site);
         await settle({
           status: 'failed',
           endedAtMs: now(),
@@ -268,5 +375,60 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
       if (timer !== undefined) clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
     }
-  };
+  }
+
+  function streamProvider<T>(context: CallContext, spec: ProviderCallSpec, open: ProviderOpen<T>): AsyncGenerator<T, void, void> {
+    const handoff = createHandoff<T>();
+    // A consumer that stops reading cancels the call. The caller of the ledger sees the signal of this context.
+    const stopped = new AbortController();
+    const streamContext: CallContext = { ...context, signal: AbortSignal.any([context.signal, stopped.signal]) };
+    let stated: ProviderStated | undefined;
+
+    const send: ProviderSend<undefined> = async (signal) => {
+      const source = open(signal);
+      try {
+        for (;;) {
+          const step = await source.next();
+          if (step.done) {
+            stated = step.value ?? undefined;
+            return {
+              value: undefined,
+              ...(stated?.usage === undefined ? {} : { usage: stated.usage }),
+              ...(stated?.reportedCostMicroUsd === undefined ? {} : { reportedCostMicroUsd: stated.reportedCostMicroUsd }),
+              ...(stated?.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: stated.estimatedCostMicroUsd }),
+            };
+          }
+          // The attempt stays pending until the consumer has read this piece.
+          await handoff.put(step.value);
+        }
+      } catch (error) {
+        if (error instanceof ProviderError) stated = error;
+        throw error;
+      } finally {
+        // A call that ended while a piece waited leaves the source at its last piece. Its own end releases the answer.
+        await source.return(undefined).catch(() => undefined);
+      }
+    };
+
+    return (async function* streamed(): AsyncGenerator<T, void, void> {
+      const call = callProvider(streamContext, spec, send, () => stated);
+      call.then(
+        () => handoff.end(),
+        (reason: unknown) => handoff.end({ reason }),
+      );
+      try {
+        for (;;) {
+          const step = await handoff.next();
+          if (step.done) return;
+          yield step.value;
+        }
+      } finally {
+        stopped.abort();
+        // The attempt is recorded once. A consumer that returned early waits here for that record.
+        await call.catch(() => undefined);
+      }
+    })();
+  }
+
+  return Object.assign(callProvider, { stream: streamProvider });
 }

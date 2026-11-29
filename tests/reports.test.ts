@@ -13,6 +13,7 @@ import {
   buildReportArtifact,
   caveatsFromDossier,
   checkCitations,
+  checkUrls,
   coverageLimitationsFor,
   draftFromChunks,
   frameFromDossier,
@@ -24,6 +25,7 @@ import {
   sourcesFromDossier,
   verificationStatus,
   withVerification,
+  withoutTrailingPunctuation,
   citationVerification,
   unresolvedMaterialClaims,
   type CoverageLimitation,
@@ -1594,6 +1596,153 @@ describe('citations', () => {
     expect(checkCitations(['   ```', '[S99]', '   ```', '', '[S1]'].join('\n'), SOURCES)).toEqual({ cited: ['S1'], unresolved: [] });
     // A fence with text after it opens a code block, so it does not close one.
     expect(checkCitations(['```', '[S99]', '```text', '[S98]', '```', '', '[S1]'].join('\n'), SOURCES)).toEqual({ cited: ['S1'], unresolved: [] });
+  });
+});
+
+describe('URLs that the writer wrote', () => {
+  const S1_URL = 'https://pricing.example.com/index';
+  const S2_URL = 'https://reports.example.com/latency';
+  const INVENTED = 'https://invented.example/a';
+  const UNKNOWN_URL = (urls: readonly string[]): ReportError => ({
+    code: 'unknown_url',
+    urls,
+    message: `The draft has ${urls.length === 1 ? '1 URL that is' : `${urls.length} URLs that are`} not the URL of a captured source: ${urls.join(' ')}.`,
+  });
+  const textWith = (sentence: string): string => [TITLE, '', '## Executive summary', '', `${sentence} [S10].`, '', '## Direct answer', '', ANSWER_SENTENCE].join('\n');
+  const writerDraft = (sentence: string): ReportDraft => checked(draft({ text: textWith(sentence) }));
+
+  test('checkUrls finds each URL outside code once, in the order of its first appearance', () => {
+    const text = [
+      `A link [pricing](${S1_URL}), an autolink <${S2_URL}>, a bare ${S1_URL} and a definition [ref]: ${S2_URL}.`,
+      `The same link again: ${S1_URL}. Upper case: HTTPS://PRICING.EXAMPLE.COM/index.`,
+      `Inline code \`${INVENTED}\` and a value in a block:`,
+      '```',
+      INVENTED,
+      '```',
+      `After the block: ${INVENTED},`,
+    ].join('\n');
+    expect(checkUrls(text, SOURCES)).toEqual({
+      urls: [S1_URL, S2_URL, 'HTTPS://PRICING.EXAMPLE.COM/index', INVENTED],
+      unknown: ['HTTPS://PRICING.EXAMPLE.COM/index', INVENTED],
+    });
+    expect(checkUrls('No address in this text. See section 3.2 and file report-1.html.', SOURCES)).toEqual({ urls: [], unknown: [] });
+    // The report domain compares the exact URL: a source is captured with one form of its address.
+    expect(checkUrls(`${S1_URL}/`, SOURCES).unknown).toEqual([`${S1_URL}/`]);
+  });
+
+  test('the punctuation at the end of a URL is removed before the comparison, and a bracket that closes one of the URL stays', () => {
+    // [text with a URL, the URL that the comparison reads]
+    const CASES: readonly [string, string][] = [
+      [`See ${INVENTED}.`, INVENTED],
+      [`(${INVENTED}),`, INVENTED],
+      [`[pricing](${INVENTED})`, INVENTED],
+      [`[pricing](<${INVENTED}>)`, INVENTED],
+      [`[pricing](${INVENTED} "Pricing")`, INVENTED],
+      [`"${INVENTED}?"`, INVENTED],
+      [`https://en.wikipedia.org/wiki/Foo_(bar).`, 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+      [`https://en.wikipedia.org/wiki/Foo_(bar)`, 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+      [`(https://en.wikipedia.org/wiki/Foo_(bar)).`, 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+      [`(https://en.wikipedia.org/wiki/Foo_(bar)`, 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+      [`https://example.org/a[b]`, 'https://example.org/a[b]'],
+      ['https://example.org/a...', 'https://example.org/a'],
+      ['https://example.org/a:8080:', 'https://example.org/a:8080'],
+    ];
+    for (const [text, url] of CASES) {
+      expect([text, checkUrls(text, []).urls], text).toEqual([text, [url]]);
+    }
+    // Only the end of a URL loses its punctuation.
+    expect(withoutTrailingPunctuation('https://example.org/a.b?c=1.')).toBe('https://example.org/a.b?c=1');
+    // The punctuation stays a part of the text of the report.
+    const artifact = artifactOf(writerDraft(`(See ${S1_URL}).`));
+    expect(artifact.markdown).toContain(`(See ${S1_URL}).`);
+  });
+
+  test('an invented link gives unknown_url, and the error lists the URL', () => {
+    expect(failureOf(writerDraft(`Provider A is cheap [S1]([pricing](${INVENTED})).`))).toEqual(UNKNOWN_URL([INVENTED]));
+    // The form of the probe of the review of T012: a Markdown link and a bare address.
+    const probed = draft({
+      text: [`# T`, '', '## Executive summary', '', `Provider A is cheap [S1](${INVENTED}). See https://invented.example/b.`, '', '## Direct answer', '', 'Yes [S1].'].join('\n'),
+    });
+    expect(failureOf(checked(probed))).toEqual(
+      UNKNOWN_URL([INVENTED, 'https://invented.example/b']),
+    );
+    // An autolink and the address of an image give the same error.
+    expect(failureOf(writerDraft(`See <${INVENTED}>`))).toEqual(UNKNOWN_URL([INVENTED]));
+    expect(failureOf(writerDraft(`![chart](${INVENTED}/chart.png)`))).toEqual(UNKNOWN_URL([`${INVENTED}/chart.png`]));
+  });
+
+  test('the URL of a captured source passes, and the artifact keeps it', () => {
+    const artifact = artifactOf(writerDraft(`Provider A publishes prices [S1](${S1_URL}). See also <${S2_URL}> and ${S1_URL}.`));
+    expect(artifact.verificationStatus).toBe('verified');
+    expect(artifact.markdown).toContain(`Provider A publishes prices [S1](${S1_URL}). See also <${S2_URL}> and ${S1_URL}.`);
+    expect(SOURCE_LINES).toContain(`- S1: Inference provider pricing index <${S1_URL}>`);
+  });
+
+  test('a URL in inline code or in a code block passes', () => {
+    const code = [`The address is \`${INVENTED}\` in the configuration:`, '', '```dotenv', `ENDPOINT=${INVENTED}`, '```', '', `A value in a fenced block with another fence inside:`, '', '~~~', '```', INVENTED, '~~~'].join('\n');
+    const result = build(checked(draft({ text: [TITLE, '', '## Executive summary', '', `${code}`, '', '## Direct answer', '', ANSWER_SENTENCE].join('\n') })));
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    if (!result.success) return;
+    expect(result.value.markdown).toContain(code);
+    expect(result.value.verificationStatus).toBe('verified');
+  });
+
+  test('a backslash ends a URL, and an address with http is an address', () => {
+    // [text with a URL, the URL that the comparison reads]
+    const CASES: readonly [string, string][] = [
+      // A table of Markdown escapes a pipe with a backslash. The backslash and the pipe are not parts of the URL.
+      [`| ${INVENTED}\\| next cell |`, INVENTED],
+      // A backslash that follows an address ends it, as a space does.
+      [`See ${INVENTED}\\. then more text.`, INVENTED],
+      ['http://invented.example/a', 'http://invented.example/a'],
+      ['HTTP://INVENTED.EXAMPLE/A.', 'HTTP://INVENTED.EXAMPLE/A'],
+      // A character of format is not a part of a URL, as a space is not: a zero-width space and a soft hyphen.
+      [`See ${INVENTED}\u200Bmore.`, INVENTED],
+      [`See ${INVENTED}\u00ADmore.`, INVENTED],
+    ];
+    for (const [text, url] of CASES) {
+      expect([text, checkUrls(text, []).urls], text).toEqual([text, [url]]);
+    }
+    const both = 'See http://invented.example/a and HTTPS://invented.example/b.';
+    expect(checkUrls(both, SOURCES)).toEqual({
+      urls: ['http://invented.example/a', 'HTTPS://invented.example/b'],
+      unknown: ['http://invented.example/a', 'HTTPS://invented.example/b'],
+    });
+    // The artifact is not built with an address with http that the writer wrote.
+    expect(failureOf(writerDraft('See <http://invented.example/a>.'))).toEqual(UNKNOWN_URL(['http://invented.example/a']));
+  });
+
+  test('a draft with an unknown citation and an unknown URL gives unknown_citation: the citations are checked first', () => {
+    const text = [TITLE, '', '## Executive summary', '', `Provider A is cheap [S99](${INVENTED}).`, '', '## Direct answer', '', ANSWER_SENTENCE].join('\n');
+    expect(failureOf(checked(draft({ text })))).toEqual({
+      code: 'unknown_citation',
+      citations: ['[S99]'],
+      message: 'The draft has 1 citation without a captured source: [S99].',
+    });
+    // Without the unknown citation, the same draft gives the error of the URL.
+    const withCitation = text.replace('[S99]', '[S1]');
+    expect(failureOf(checked(draft({ text: withCitation })))).toEqual(UNKNOWN_URL([INVENTED]));
+    // A draft with no citation and an unknown address also gives the error of the address: that error comes before
+    // the count of the citations.
+    const unsourced = [TITLE, '', '## Executive summary', '', `See ${INVENTED}.`, '', '## Direct answer', '', 'Nothing to cite.'].join('\n');
+    expect(failureOf(checked(draft({ text: unsourced })))).toEqual(UNKNOWN_URL([INVENTED]));
+    expect(failureOf(checked(draft({ text: unsourced.replace(INVENTED, S1_URL) })))).toMatchObject({ code: 'no_citations' });
+  });
+
+  test('[S1](https://invented.example/a) gives unknown_url, although the citation resolves', () => {
+    const text = textWith(`Provider A is cheap [S1](${INVENTED})`);
+    expect(checkCitations(text, SOURCES)).toMatchObject({ cited: ['S1', 'S10'] });
+    expect(checkCitations(text, SOURCES).unresolved).toEqual([]);
+    expect(failureOf(checked(draft({ text })))).toEqual(UNKNOWN_URL([INVENTED]));
+    // A draft with no citation gives no_citations, also when the draft has a URL.
+    const unsourced = [TITLE, '', '## Executive summary', '', `See ${S1_URL}.`, '', '## Direct answer', '', 'Nothing to cite.'].join('\n');
+    expect(failureOf(checked(draft({ text: unsourced })))).toMatchObject({ code: 'no_citations' });
+  });
+
+  test('the URLs that the report domain writes stay out of the check: a caveat keeps its address as text', () => {
+    // A caveat of the research is data and not text of the writer. The report shows its address as text.
+    const artifact = artifactOf(writerDraft('Provider A is cheap.'), frame({ caveats: ['Caveat with a URL: https://invented.example/c'] }));
+    expect(artifact.markdown).toContain('- Caveat with a URL: https\\://invented.example/c');
   });
 });
 
