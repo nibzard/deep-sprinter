@@ -46,12 +46,15 @@ bun run verify
 bun run typecheck
 bun run test
 
-# 5. Run the API or worker entry points
+# 5. Apply the database migrations before you start the API or a worker
+bun run db:migrate
+
+# 6. Run the API or worker entry points
 bun run dev:api
 bun run dev:worker
 ```
 
-In step 2, open `.env`. Set `DATABASE_URL` to `postgresql://postgres:postgres@127.0.0.1:<host-port>/deep_sprinter`. Use the port that `docker compose port postgres 5432` prints. Set `TEST_DATABASE_URL` to the same value. The spike tests of step 4 then use this database, and your machine needs no PostgreSQL installation. See [The database of the tests](#the-database-of-the-tests).
+In step 2, open `.env`. Set `DATABASE_URL` to `postgresql://postgres:postgres@127.0.0.1:<host-port>/deep_sprinter`. Use the port that `docker compose port postgres 5432` prints. Set `TEST_DATABASE_URL` to the same value. The tests of step 4 then use this database, and your machine needs no PostgreSQL installation. The migrations of step 5 use `DATABASE_URL`. See [The database of the tests](#the-database-of-the-tests).
 
 The API listens on address `HOST` and port `PORT`. The defaults are `127.0.0.1` and `3001`, so only this machine can reach the API. The start-up log line names the address and the port. To use a free port and check the API, run these commands:
 
@@ -80,9 +83,21 @@ docker compose down --volumes   # also deletes the data volume
 
 Do not stop a PostgreSQL service or a container that you did not start from this file.
 
+### Database migrations
+
+`bun run db:migrate` applies the migrations of `src/persistence/migrations` to the database of `DATABASE_URL`. Run it before you start the API and before each worker starts. Run it again after you get a change that adds a migration.
+
+The command is safe to repeat, and it starts from an empty database:
+
+- Each migration is one SQL file. `0001_initial_schema.sql` makes the tables of the application. `0002_absurd_0.5.1.sql` makes the schema of Absurd 0.5.1. It is a byte-for-byte copy of `spikes/absurd-coordinator/schema/absurd-0.5.1.sql`.
+- The table `schema_migrations` keeps the identifier and the checksum of each migration that the database applied. The command applies a migration once. This is necessary for the schema of Absurd: it fails when it runs a second time.
+- One run is one transaction. The database has each migration of the run or none of them. Two commands that start at the same time apply each migration once.
+- The command stops with an error when a migration that the database applied has another checksum, or when the database has a migration that this checkout does not have.
+- After the migrations, `select absurd.get_schema_version()` returns `0.5.1`.
+
 ### The database of the tests
 
-`bun run test` also runs the tests of `spikes/absurd-coordinator`. These tests create and drop a private database on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
+`bun run test` also runs `tests/persistence.test.ts` and the tests of `spikes/absurd-coordinator`. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
 
 - With `TEST_DATABASE_URL`, the tests use that server. The database of step 1 serves, and your machine needs no PostgreSQL installation. The tests refuse a server on another host.
 - Without `TEST_DATABASE_URL`, the tests start a throwaway PostgreSQL cluster from the server binaries of your machine, for example `/usr/lib/postgresql/16/bin`. A machine without Docker with Compose needs them. On Ubuntu, install them with `sudo apt-get install -y postgresql`. The package also starts a system cluster on port 5432. The tests do not use that cluster. Set `SPIKE_PG_BIN` when the binaries are in a different directory.
