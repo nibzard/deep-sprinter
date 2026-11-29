@@ -1,0 +1,102 @@
+{
+  "name": "live-claims",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"judgeClaims-3\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a2280682197dcbafb440428536d79a and took 182.6 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "items": [
+          {
+            "claim": "Cerebras lists qwen-3.8-27b at $0.99 per million input tokens and $1.49 per million output tokens.",
+            "passage": "Model ID: qwen-3.8-27b. Pricing: $0.99 per million input tokens and $1.49 per million output tokens. Context window: 64K tokens for Free Trial."
+          },
+          {
+            "claim": "The limit is 300 requests per minute.",
+            "passage": "The service accepts 600 requests per minute on the paid tier."
+          },
+          {
+            "claim": "The bridge opened in 1937.",
+            "passage": "The tower has 42 floors."
+          }
+        ]
+      },
+      "questions": {
+        "item_0_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[0].passage relate to state.items[0].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        },
+        "item_1_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[1].passage relate to state.items[1].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        },
+        "item_2_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[2].passage relate to state.items[2].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a2280682197dcbafb440428536d79a"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "item_0_relation": {
+          "type": "choice",
+          "choice": "supports",
+          "confidence": 0.98,
+          "probabilities": {
+            "supports": 0.99,
+            "contradicts": 0,
+            "insufficient": 0.01
+          }
+        },
+        "item_1_relation": {
+          "type": "choice",
+          "choice": "contradicts",
+          "confidence": 0.96,
+          "probabilities": {
+            "supports": 0,
+            "contradicts": 0.97,
+            "insufficient": 0.03
+          }
+        },
+        "item_2_relation": {
+          "type": "choice",
+          "choice": "insufficient",
+          "confidence": 1,
+          "probabilities": {
+            "supports": 0,
+            "contradicts": 0,
+            "insufficient": 1
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 772,
+        "output_tokens": 137
+      }
+    }
+  }
+}

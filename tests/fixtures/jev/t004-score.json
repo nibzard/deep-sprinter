@@ -1,0 +1,64 @@
+{
+  "name": "t004-score",
+  "source": "Recorded by T004 on 2026-11-27: sample 0 of the group \"score, sequential\" in `jev.groups` of eval/reports/data/pre-m1-provider-throughput.json. The request is the shape of that name in eval/spikes/lib/workloads.ts for that sample. The raw record states the two counts of tokens and no member `usage`: the fixture builds that member from the two counts.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "How do fast inference providers change the economics of deep research?",
+        "covered": "Pricing of two inference providers, published decode speeds, one case study",
+        "gap": "No primary source gives the cost per verified report before 2025"
+      },
+      "questions": {
+        "gap_importance": {
+          "type": "score",
+          "instructions": "How important is closing `state.gap` for a complete answer to `state.question`?",
+          "criteria": [
+            "Not needed: the answer is complete without it",
+            "Minor: a nice-to-have detail",
+            "Useful: strengthens one section",
+            "Important: a material part of the answer is weak without it",
+            "Critical: the main conclusion cannot stand without it"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a21da90b007a93855eead6287c3294"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "gap_importance": {
+          "type": "score",
+          "score": 3,
+          "confidence": 0.51,
+          "legend": {
+            "0": "Not needed: the answer is complete without it",
+            "1": "Minor: a nice-to-have detail",
+            "2": "Useful: strengthens one section",
+            "3": "Important: a material part of the answer is weak without it",
+            "4": "Critical: the main conclusion cannot stand without it"
+          },
+          "probabilities": {
+            "0": 0.03,
+            "1": 0.06,
+            "2": 0.09,
+            "3": 0.53,
+            "4": 0.29
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 420,
+        "output_tokens": 20
+      }
+    }
+  }
+}

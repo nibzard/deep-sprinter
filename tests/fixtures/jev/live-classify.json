@@ -1,0 +1,51 @@
+{
+  "name": "live-classify",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"classify-null-criteria\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228067d7574259e279a1add610cc6 and took 383.2 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "text": "The panel starts at 9:30 in hall B on Tuesday."
+      },
+      "questions": {
+        "label": {
+          "type": "choice",
+          "instructions": "Which option describes `state.text`?",
+          "criteria": {
+            "schedule": null,
+            "pricing": null,
+            "weather": null
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228067d7574259e279a1add610cc6"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "label": {
+          "type": "choice",
+          "choice": "schedule",
+          "confidence": 1,
+          "probabilities": {
+            "schedule": 1,
+            "pricing": 0,
+            "weather": 0
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 317,
+        "output_tokens": 38
+      }
+    }
+  }
+}

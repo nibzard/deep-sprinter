@@ -1,0 +1,63 @@
+{
+  "name": "live-rating",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"score\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228067e407eee8178b1836b4b4df9 and took 177.1 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "prompt": "Is the candidate one clear sentence that states a fact?",
+        "candidate": "The train leaves at noon."
+      },
+      "questions": {
+        "rating": {
+          "type": "score",
+          "instructions": "How well does `state.candidate` meet the request in `state.prompt`?",
+          "criteria": [
+            "Not at all: the candidate does not meet the request",
+            "Slightly: the candidate meets a small part of the request",
+            "Partly: the candidate meets about half of the request",
+            "Mostly: the candidate meets almost all of the request",
+            "Fully: the candidate meets the whole request"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228067e407eee8178b1836b4b4df9"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "rating": {
+          "type": "score",
+          "score": 3.97,
+          "confidence": 0.99,
+          "legend": {
+            "0": "Not at all: the candidate does not meet the request",
+            "1": "Slightly: the candidate meets a small part of the request",
+            "2": "Partly: the candidate meets about half of the request",
+            "3": "Mostly: the candidate meets almost all of the request",
+            "4": "Fully: the candidate meets the whole request"
+          },
+          "probabilities": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0.01,
+            "4": 0.99
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 17
+      }
+    }
+  }
+}

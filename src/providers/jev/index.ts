@@ -1,0 +1,560 @@
+import type { CalibrationSettings } from '../../research/runs/index';
+import { safeParseContract } from '../../service/validation/errors';
+import { text } from '../../service/validation/primitives';
+import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger, type ProviderOperation } from '../attempt-ledger';
+import { createProviderCaller } from '../call';
+import { duplicateByScreen } from '../decisions/deterministic';
+import { binaryOf, choiceOf, decided, deepFreeze, ratingOf } from '../decisions/results';
+import {
+  COMPLEXITIES,
+  DECISION_TYPES,
+  GAP_IMPORTANCE_LEVELS,
+  GAP_NOVELTY_LEVELS,
+  INTENTS,
+  RELATIONS,
+  RETRIEVAL_ROUTES,
+  AnswerScreenInputSchema,
+  CitationBatchInputSchema,
+  CitationInputSchema,
+  ClaimBatchInputSchema,
+  DuplicateInputSchema,
+  GapInputSchema,
+  IntentInputSchema,
+  SourceBatchInputSchema,
+  SourceInputSchema,
+  escalationOf,
+  parseDecisionInput,
+  type AnswerScreening,
+  type CitationCheck,
+  type ClaimRelation,
+  type Complexity,
+  type DuplicateJudgment,
+  type GapScore,
+  type Intent,
+  type IntentClassification,
+  type Relation,
+  type ResearchDecisions,
+  type RetrievalRoute,
+  type SourceJudgment,
+} from '../decisions/types';
+import { ProviderError, type ProviderCallSite } from '../errors';
+import type { CallContext, ClassificationInput, Decision, DecisionProvider, JudgmentInput, ScoreInput } from '../index';
+import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../parallel/http';
+import { parseClassificationInput, parseJudgmentInput, parseScoreInput } from '../requests';
+import type { TokenUsage } from '../usage';
+import {
+  JEV_PROVIDER,
+  JevConfigurationSchema,
+  MEASURED_JEV_CALIBRATION,
+  MEASURED_JEV_CONFIGURATION,
+  checkedCalibrationOf,
+  costOf,
+  operationOf,
+  outputTokensOf,
+  reservationOf,
+  thresholdOf,
+  tokensOf,
+  type JevConfiguration,
+} from './contract';
+import { failureTextOf, readEnvelope } from './http';
+import {
+  QUESTION_NAME,
+  checkAnswer,
+  distributionOf,
+  questionProblemOf,
+  type AnswerCheck,
+  type JevAnswer,
+  type JevQuestionEntry,
+} from './protocol';
+import {
+  RATING_LEVELS,
+  classificationRequest,
+  claimRequest,
+  claimsRequest,
+  citationRequest,
+  citationsRequest,
+  duplicateRequest,
+  gapRequest,
+  intentQuestions,
+  intentState,
+  ratingRequest,
+  screenRequest,
+  sourceRequest,
+  sourcesRequest,
+} from './questions';
+
+export {
+  JevCalibrationSchema,
+  JevConfigurationSchema,
+  MEASURED_JEV_CALIBRATION,
+  MEASURED_JEV_CONFIGURATION,
+  UNCALIBRATED_JEV_THRESHOLDS,
+  thresholdOf,
+  type JevConfiguration,
+} from './contract';
+export type { JevAnswer, JevQuestion, JevQuestionEntry } from './protocol';
+
+/** The client that sends a request of the adapter. It has the signature of the client of the runtime. A test passes a client that gives recorded answers. */
+export type JevTransport = (endpoint: string, init: RequestInit) => Promise<Response>;
+
+export interface JevOptions {
+  /** The key of the account of the provider. The adapter sends it in the header `authorization` and states it nowhere else. */
+  readonly apiKey: string;
+  /** Without it, the adapter uses `MEASURED_JEV_CONFIGURATION`. */
+  readonly configuration?: JevConfiguration;
+  /**
+   * The calibration of the run: the model version whose thresholds apply, and the thresholds by decision type. The
+   * run configuration seals it (spec.md §5.4). Without it, the adapter uses `MEASURED_JEV_CALIBRATION`, whose
+   * thresholds are not calibrated.
+   */
+  readonly calibration?: CalibrationSettings;
+  /** The attempt ledger. Without it, the adapter has its own ledger, which a restart loses. */
+  readonly ledger?: ProviderAttemptLedger;
+  /** The clock in UTC milliseconds. The adapter reads it for the delay of the header `retry-after` only. The caller of the ledger reads the same clock. */
+  readonly now?: () => number;
+  /** The client that sends a request. Without it, the adapter uses the client of the runtime. */
+  readonly fetch?: JevTransport;
+}
+
+/** A request in the System One protocol: the state that each question refers to, and the questions. */
+export interface JevRequest {
+  /** The content that each question of the request refers to: a string, an object or an array. */
+  readonly state: unknown;
+  readonly questions: readonly JevQuestionEntry[];
+}
+
+/** The answers of one request after their check at the boundary of the adapter. */
+export interface JevAnswers {
+  /** The model that answered, as the response states it. */
+  readonly model: string;
+  readonly answers: Readonly<Record<string, JevAnswer>>;
+  readonly usage: Readonly<TokenUsage> | undefined;
+}
+
+/** The threshold of the decision of each question of a request, by the name of the question. `undefined` when no threshold applies. */
+type ThresholdsOf = ReadonlyMap<string, number | undefined>;
+
+/**
+ * The decision provider Jev, hosted by TypeSafe (spec.md §5.2, §7.3, §9). It makes the three requests of
+ * `DecisionProvider` and each decision of `ResearchDecisions` in the System One protocol. `ask` sends questions that
+ * share one state in one request. The operation of an attempt in the ledger is that of the method: a relation, a
+ * relevance, a screening and an entailment are judgments, the intent is a classification, and a gap is a score.
+ */
+export interface JevDecisionProvider extends DecisionProvider, ResearchDecisions {
+  readonly provider: typeof JEV_PROVIDER;
+  /** The model of each request: a name or an alias, for example `jev-latest`. */
+  readonly model: string;
+  readonly ledger: ProviderAttemptLedger;
+  /** A sealed copy of the calibration of the adapter. */
+  readonly calibration: CalibrationSettings;
+  ask(request: JevRequest, context: CallContext): Promise<JevAnswers>;
+}
+
+const CONFIGURE_SITE = { provider: JEV_PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
+// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a space at an end, which would change the key.
+const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
+const REQUEST_ID_HEADER = 'x-typesafe-request-id';
+// An identifier of a request of the provider, as the provider states it in a header of an answer that is not a success.
+const REQUEST_ID = /^[\x21-\x7e]{1,128}$/;
+
+function siteOf(operation: string): ProviderCallSite {
+  return { provider: JEV_PROVIDER, operation };
+}
+
+function describe(cause: unknown): string {
+  const messages: string[] = [];
+  let current: unknown = cause;
+  while (current !== undefined && current !== null && messages.length < 5) {
+    messages.push(current instanceof Error ? current.message : String(current));
+    current = (current as { cause?: unknown }).cause;
+  }
+  return messages.join('; ');
+}
+
+function invalidInput(site: ProviderCallSite, detail: string, message: string, cause?: unknown): ProviderError {
+  return new ProviderError('invalid_input', { ...site, detail, message: `${detail}: ${message}`, cause });
+}
+
+/**
+ * Checks the questions of a request before the adapter sends it. Each problem is an `invalid_input` error that names
+ * the question. The provider answers 400 to a question with a problem, and a call that it refused leaves an uncertain
+ * charge in the ledger.
+ */
+function checkedEntriesOf(questions: readonly JevQuestionEntry[], site: ProviderCallSite): readonly JevQuestionEntry[] {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    throw invalidInput(site, 'request.questions', 'The request must have at least one question.');
+  }
+  const ids = new Set<string>();
+  return questions.map((value, index) => {
+    const detail = `request.questions[${index}]`;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidInput(site, detail, 'Each question must be an object.');
+    const { id, decisionType, question } = value as JevQuestionEntry;
+    if (typeof id !== 'string' || !QUESTION_NAME.test(id)) {
+      throw invalidInput(site, `${detail}.id`, 'The name of a question must have 1 to 64 letters, digits, `_`, `-` or `.`.');
+    }
+    if (ids.has(id)) throw invalidInput(site, `${detail}.id`, `Two questions have the name "${id}". The provider answers by the name.`);
+    ids.add(id);
+    if (!DECISION_TYPES.includes(decisionType)) {
+      throw invalidInput(site, `${detail}.decisionType`, `The type of the decision must be one of: ${DECISION_TYPES.join(', ')}.`);
+    }
+    const problem = questionProblemOf(question);
+    if (problem !== undefined) throw invalidInput(site, detail, problem);
+    return { id, decisionType, question } as const;
+  });
+}
+
+/**
+ * Makes the decision provider Jev. Each HTTP request goes through the attempt ledger: the ledger gets the attempt and
+ * its reservation before the adapter sends the request, and the outcome, the usage and the charge after the call. A
+ * request with several questions is one call and one attempt: the provider answers a batch in the time of one question.
+ * The adapter validates each answer at its boundary, and it makes a decision certain only when the response names the
+ * model version of the calibration and the strength of the answer is at or above the threshold of its type. The adapter
+ * does not retry: the scheduler decides on a new attempt (spec.md §7.2).
+ */
+export function createJevDecisionProvider(options: JevOptions): JevDecisionProvider {
+  const key = safeParseContract(API_KEY, options.apiKey);
+  if (!key.success) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'options.apiKey',
+      message: `options.apiKey must be the key of the provider: ${key.error.message}`,
+      sent: false,
+    });
+  }
+  const checked = safeParseContract(JevConfigurationSchema, options.configuration ?? MEASURED_JEV_CONFIGURATION);
+  if (!checked.success) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'options.configuration',
+      message: `The configuration of the Jev adapter is not valid: ${checked.error.message}`,
+      sent: false,
+      cause: checked.error,
+    });
+  }
+  const configuration = checked.data;
+  const calibration = checkedCalibrationOf(options.calibration ?? MEASURED_JEV_CALIBRATION, configuration, CONFIGURE_SITE);
+  const apiKey = key.data;
+  const { prices } = configuration;
+  const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
+  const now = options.now ?? ((): number => Date.now());
+  const caller = createProviderCaller({ ledger, now });
+  const transport: JevTransport = options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init));
+  const requestHeaders = { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
+
+  /** A call that reached no answer: the adapter could not connect, or the connection ended before the answer. */
+  function unreachable(site: ProviderCallSite, cause: unknown): ProviderError {
+    return new ProviderError('provider_unavailable', {
+      ...site,
+      detail: 'connection',
+      message: withoutSecret(`The adapter could not reach the provider: ${describe(cause)}`, apiKey),
+      cause,
+    });
+  }
+
+  /** Sends one request and gives the body of the answer of the provider when it is a success. */
+  async function post(site: ProviderCallSite, body: string, signal: AbortSignal): Promise<string> {
+    let response: Response;
+    try {
+      response = await transport(configuration.endpoint, { method: 'POST', headers: requestHeaders, body, signal });
+    } catch (cause) {
+      throw unreachable(site, cause);
+    }
+    let bodyOfAnswer: string;
+    try {
+      bodyOfAnswer = await response.text();
+    } catch (cause) {
+      throw unreachable(site, cause);
+    }
+    if (response.ok) return bodyOfAnswer;
+    const stated = failureTextOf(bodyOfAnswer);
+    const label = response.statusText === '' ? String(response.status) : `${response.status} ${response.statusText}`;
+    const requestId = response.headers.get(REQUEST_ID_HEADER) ?? '';
+    const reference = REQUEST_ID.test(requestId) ? ` (request ${requestId})` : '';
+    // The adapter reads its clock for the delay in `retry-after` when the header is present, and for nothing else.
+    const retryAfter = response.headers.get('retry-after');
+    throw new ProviderError(httpFailureCode(response.status), {
+      ...site,
+      detail: 'response.status',
+      message: withoutSecret(`The provider answered ${label}${reference}${stated === '' ? '.' : `: ${stated}`}`, apiKey),
+      retryAfterMs: retryAfter === null ? undefined : retryAfterMsOf(retryAfter, now()),
+    });
+  }
+
+  /** The charge of one answer from its tokens and the price list. The provider states no charge. */
+  function chargeOf(usage: Readonly<TokenUsage> | undefined): number | undefined {
+    if (usage === undefined) return undefined;
+    return costOf(usage.inputTokens ?? 0, prices.tokens.input) + costOf(usage.outputTokens ?? 0, prices.tokens.output);
+  }
+
+  /**
+   * The threshold of the decision of each question of `request`, for the model of one response. A question states its
+   * decision type (`questions.ts`), so the threshold of a type applies to the decision that its question makes.
+   * `undefined` when the question states no type, or when no threshold applies.
+   */
+  function thresholdsFor(request: JevRequest, answers: JevAnswers): ThresholdsOf {
+    return new Map(request.questions.map((entry): readonly [string, number | undefined] => [entry.id, thresholdOf(calibration, answers.model, entry.decisionType)]));
+  }
+
+  /**
+   * Sends one request and gives the answer of each question after its check. `site` names the method in an error of
+   * the request, and `operation` is the operation of the attempt in the ledger. The adapter states each defect of the
+   * request before it sends it. A defect of an answer is an `invalid_response` error with the usage of the answer,
+   * because the provider charged for it.
+   */
+  async function ask(request: JevRequest, context: CallContext, site: ProviderCallSite = siteOf('ask'), operation?: ProviderOperation): Promise<JevAnswers> {
+    const entries = checkedEntriesOf(request.questions, site);
+    let stateText: string | undefined;
+    try {
+      stateText = JSON.stringify(request.state);
+    } catch {
+      stateText = undefined;
+    }
+    const state = request.state;
+    if (stateText === undefined || state === null || typeof state !== 'object' && typeof state !== 'string') {
+      throw invalidInput(site, 'request.state', 'The state must be a string, an object or an array of data that JSON can state.');
+    }
+    const questionTexts = entries.map((entry) => JSON.stringify(entry.question));
+    const body = JSON.stringify({
+      model: configuration.model,
+      state,
+      questions: Object.fromEntries(entries.map((entry) => [entry.id, entry.question])),
+    });
+    // The provider answers 400 to a request above the context of the model. The adapter states it before it sends.
+    const tokens = tokensOf(body, stateText, questionTexts);
+    if (tokens.inputTokens > configuration.context.requestTokens) {
+      throw invalidInput(
+        site,
+        'request.state',
+        `The request has about ${tokens.inputTokens} input tokens, and the model admits ${configuration.context.requestTokens} for a request. Send a shorter state or fewer questions.`,
+      );
+    }
+    if (tokens.questionTokens > configuration.context.questionTokens) {
+      throw invalidInput(
+        site,
+        'request.state',
+        `The state has about ${tokens.questionTokens} tokens, and the model admits ${configuration.context.questionTokens} for a question. Send a shorter state.`,
+      );
+    }
+    const questions = entries.map((entry) => entry.question);
+    // A method of the adapter states the operation of its attempt. A direct request of `ask` has the operation of its first question.
+    const siteOfAttempt = { provider: JEV_PROVIDER, operation: operation ?? operationOf(questions) } as const satisfies ProviderCallSite;
+    return deepFreeze(
+      await caller(
+        context,
+        {
+          ...siteOfAttempt,
+          model: configuration.model,
+          reservation: reservationOf(tokens.inputTokens, outputTokensOf(questions), prices),
+          timeoutMs: configuration.timeouts.answerMs,
+        },
+        async (signal) => {
+          const envelope = readEnvelope(await post(siteOfAttempt, body, signal), siteOfAttempt);
+          const answers: Record<string, JevAnswer> = {};
+          for (const entry of entries) {
+            const raw = Object.hasOwn(envelope.answers, entry.id) ? envelope.answers[entry.id] : undefined;
+            const check: AnswerCheck =
+              raw === undefined ? { ok: false, problem: 'The provider stated no answer for the question.' } : checkAnswer(entry.question, raw);
+            if (!check.ok) {
+              throw new ProviderError('invalid_response', {
+                ...siteOfAttempt,
+                detail: `answers.${entry.id}`,
+                message: `The answer of the question "${entry.id}" is not usable. ${check.problem}`,
+                usage: envelope.usage,
+                estimatedCostMicroUsd: chargeOf(envelope.usage),
+              });
+            }
+            answers[entry.id] = check.answer;
+          }
+          return { value: { model: envelope.model, answers, usage: envelope.usage }, usage: envelope.usage, estimatedCostMicroUsd: chargeOf(envelope.usage) };
+        },
+      ),
+    );
+  }
+
+  /**
+   * The answer of one question, with the type that its question asked for. `ask` refused an answer that was absent or
+   * of another type, so each method reads the answer of a question of its own request. `type` only selects that type.
+   */
+  function answerOf<T extends JevAnswer['type']>(answers: JevAnswers, id: string, _type: T): Extract<JevAnswer, { readonly type: T }> {
+    return answers.answers[id] as Extract<JevAnswer, { readonly type: T }>;
+  }
+
+  /** The result of one decision of the provider. It states the model that answered. */
+  function byProvider<T extends object>(model: string, body: T): T & { readonly source: 'decision_provider'; readonly model: string } {
+    return deepFreeze({ source: 'decision_provider', model, ...body });
+  }
+
+  /** The judgment of two outcomes from the answer of a noul. */
+  function noulOf(answers: JevAnswers, id: string, threshold: ThresholdsOf) {
+    return binaryOf(answerOf(answers, id, 'noul').noul, threshold.get(id));
+  }
+
+  /** The relation of a passage to a claim, with the distribution over the three relations. */
+  function relationOf(answers: JevAnswers, id: string, threshold: ThresholdsOf): ClaimRelation['relation'] {
+    const answer = answerOf(answers, id, 'choice');
+    return choiceOf(answer.choice as Relation, distributionOf(answer.probabilities, RELATIONS), answer.confidence, threshold.get(id));
+  }
+
+  /** The judgment of a source: its relevance and its likelihood of being a primary source. `prefix` is empty for one source, and `item_<number>_` in a batch. */
+  function sourceOf(answers: JevAnswers, prefix: string, threshold: ThresholdsOf): Omit<SourceJudgment, 'source' | 'model'> {
+    return {
+      relevance: noulOf(answers, `${prefix}relevance`, threshold),
+      primarySource: noulOf(answers, `${prefix}primary_source`, threshold),
+    };
+  }
+
+  function citationOf(answers: JevAnswers, id: string, threshold: ThresholdsOf): Omit<CitationCheck, 'source' | 'model'> {
+    const probability = answerOf(answers, id, 'noul').noul;
+    const label = probability >= 0.5 ? 'entailed' : 'not_entailed';
+    return { decision: decided(label, probability >= 0.5 ? probability : 1 - probability, threshold.get(id)), probability };
+  }
+
+  const decisions: ResearchDecisions = {
+    async classifyIntent(input, context): Promise<IntentClassification> {
+      const site = siteOf('classify_intent');
+      const parsed = parseDecisionInput(IntentInputSchema, input, site, 'classifyIntent');
+      const request: JevRequest = { state: intentState(parsed.question), questions: intentQuestions() };
+      const answers = await ask(request, context, site, 'classify');
+      const threshold = thresholdsFor(request, answers);
+      const intent = answerOf(answers, 'intent', 'choice');
+      const complexity = answerOf(answers, 'complexity', 'choice');
+      const route = answerOf(answers, 'route', 'choice');
+      return byProvider(answers.model, {
+        intent: choiceOf(intent.choice as Intent, distributionOf(intent.probabilities, INTENTS), intent.confidence, threshold.get('intent')),
+        complexity: choiceOf(complexity.choice as Complexity, distributionOf(complexity.probabilities, COMPLEXITIES), complexity.confidence, threshold.get('complexity')),
+        route: choiceOf(route.choice as RetrievalRoute, distributionOf(route.probabilities, RETRIEVAL_ROUTES), route.confidence, threshold.get('route')),
+      });
+    },
+
+    async judgeSource(input, context): Promise<SourceJudgment> {
+      const site = siteOf('judge_source');
+      const parsed = parseDecisionInput(SourceInputSchema, input, site, 'judgeSource');
+      const request = sourceRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      return byProvider(answers.model, sourceOf(answers, '', thresholdsFor(request, answers)));
+    },
+
+    async judgeSources(input, context): Promise<readonly SourceJudgment[]> {
+      const site = siteOf('judge_sources');
+      const parsed = parseDecisionInput(SourceBatchInputSchema, input, site, 'judgeSources');
+      const request = sourcesRequest(parsed.question, parsed.sources);
+      const answers = await ask(request, context, site, 'judge');
+      const threshold = thresholdsFor(request, answers);
+      return deepFreeze(parsed.sources.map((_, index) => byProvider(answers.model, sourceOf(answers, `item_${index}_`, threshold))));
+    },
+
+    async judgeClaim(input, context): Promise<ClaimRelation> {
+      const site = siteOf('judge_claim');
+      const parsed = parseJudgmentInput(input, site);
+      const request = claimRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      return byProvider(answers.model, { relation: relationOf(answers, 'relation', thresholdsFor(request, answers)) });
+    },
+
+    async judgeClaims(input, context): Promise<readonly ClaimRelation[]> {
+      const site = siteOf('judge_claims');
+      const parsed = parseDecisionInput(ClaimBatchInputSchema, input, site, 'judgeClaims');
+      const request = claimsRequest(parsed.pairs);
+      const answers = await ask(request, context, site, 'judge');
+      const threshold = thresholdsFor(request, answers);
+      return deepFreeze(parsed.pairs.map((_, index) => byProvider(answers.model, { relation: relationOf(answers, `item_${index}_relation`, threshold) })));
+    },
+
+    async judgeDuplicate(input, context): Promise<DuplicateJudgment> {
+      const site = siteOf('judge_duplicate');
+      const parsed = parseDecisionInput(DuplicateInputSchema, input, site, 'judgeDuplicate');
+      // A comparison of the two texts decides the pairs that it can. The provider judges only a pair that it finds plausible.
+      const screened = duplicateByScreen(parsed.first, parsed.second);
+      if (screened !== undefined) return screened;
+      const request = duplicateRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      const probability = answerOf(answers, 'duplicate', 'noul').noul;
+      return byProvider(answers.model, {
+        decision: decided(probability >= 0.5 ? 'duplicate' : 'distinct', probability >= 0.5 ? probability : 1 - probability, thresholdsFor(request, answers).get('duplicate')),
+        screen: 'decision_provider',
+        probability,
+      });
+    },
+
+    async scoreGap(input, context): Promise<GapScore> {
+      const site = siteOf('score_gap');
+      const parsed = parseDecisionInput(GapInputSchema, input, site, 'scoreGap');
+      const request = gapRequest(parsed);
+      const answers = await ask(request, context, site, 'score');
+      const threshold = thresholdsFor(request, answers);
+      return byProvider(answers.model, {
+        importance: ratingOf(answerOf(answers, 'importance', 'score'), GAP_IMPORTANCE_LEVELS, threshold.get('importance')),
+        novelty: ratingOf(answerOf(answers, 'novelty', 'score'), GAP_NOVELTY_LEVELS, threshold.get('novelty')),
+      });
+    },
+
+    async screenAnswer(input, context): Promise<AnswerScreening> {
+      const site = siteOf('screen_answer');
+      const parsed = parseDecisionInput(AnswerScreenInputSchema, input, site, 'screenAnswer');
+      const request = screenRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      const threshold = thresholdsFor(request, answers);
+      const relevance = noulOf(answers, 'relevance', threshold);
+      const correctness = noulOf(answers, 'correctness', threshold);
+      return byProvider(answers.model, {
+        relevance,
+        correctness,
+        escalation: escalationOf(relevance, correctness, { pivotal: parsed.pivotal, researchModelChecked: false }),
+      });
+    },
+
+    async checkCitation(input, context): Promise<CitationCheck> {
+      const site = siteOf('check_citation');
+      const parsed = parseDecisionInput(CitationInputSchema, input, site, 'checkCitation');
+      const request = citationRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      return byProvider(answers.model, citationOf(answers, 'entailed', thresholdsFor(request, answers)));
+    },
+
+    async checkCitations(input, context): Promise<readonly CitationCheck[]> {
+      const site = siteOf('check_citations');
+      const parsed = parseDecisionInput(CitationBatchInputSchema, input, site, 'checkCitations');
+      const request = citationsRequest(parsed.citations);
+      const answers = await ask(request, context, site, 'judge');
+      const threshold = thresholdsFor(request, answers);
+      return deepFreeze(parsed.citations.map((_, index) => byProvider(answers.model, citationOf(answers, `item_${index}_entailed`, threshold))));
+    },
+  };
+
+  const port: DecisionProvider = {
+    async classify(input: ClassificationInput, context: CallContext): Promise<Decision> {
+      const site = siteOf('classify');
+      const parsed = parseClassificationInput(input, site);
+      const request = classificationRequest(parsed);
+      const answers = await ask(request, context, site, 'classify');
+      const answer = answerOf(answers, 'label', 'choice');
+      return choiceOf(answer.choice, distributionOf(answer.probabilities, parsed.labels), answer.confidence, thresholdsFor(request, answers).get('label')).decision;
+    },
+
+    async judge(input: JudgmentInput, context: CallContext): Promise<Decision> {
+      const site = siteOf('judge');
+      const parsed = parseJudgmentInput(input, site);
+      const request = claimRequest(parsed);
+      const answers = await ask(request, context, site, 'judge');
+      return relationOf(answers, 'relation', thresholdsFor(request, answers)).decision;
+    },
+
+    async score(input: ScoreInput, context: CallContext): Promise<Decision> {
+      const site = siteOf('score');
+      const parsed = parseScoreInput(input, site);
+      const request = ratingRequest(parsed);
+      const answers = await ask(request, context, site, 'score');
+      return ratingOf(answerOf(answers, 'rating', 'score'), RATING_LEVELS, thresholdsFor(request, answers).get('rating')).decision;
+    },
+  };
+
+  return Object.freeze({
+    provider: JEV_PROVIDER,
+    model: configuration.model,
+    ledger,
+    calibration,
+    ask,
+    ...port,
+    ...decisions,
+  });
+}

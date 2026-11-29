@@ -1,0 +1,46 @@
+{
+  "name": "live-422-criteria",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"choice-criteria-array\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228068c997035adfac1b455f51f48 and took 137.8 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "text": "A note."
+      },
+      "questions": {
+        "label": {
+          "type": "choice",
+          "criteria": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 422,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228068c997035adfac1b455f51f48"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "dict_type",
+          "loc": [
+            "body",
+            "questions",
+            "label",
+            "choice",
+            "criteria"
+          ],
+          "msg": "Input should be a valid dictionary",
+          "input": "[\"a\",\"b\"]"
+        }
+      ]
+    }
+  }
+}

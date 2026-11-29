@@ -1,0 +1,45 @@
+{
+  "name": "live-duplicate",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"judgeDuplicate-plausible\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a2280682d0713ea0d3b718c1e1a046 and took 188.5 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "first": "The limit is 300 requests.",
+        "second": "The limit is 300 requests in a minute."
+      },
+      "questions": {
+        "duplicate": {
+          "type": "noul",
+          "instructions": "Do `state.first` and `state.second` make the same statement?",
+          "criteria": {
+            "true": "They state the same fact or claim with the same meaning, numbers, dates and qualifiers",
+            "false": "They state different facts or claims, or they differ in a number, a date, a unit, a negation or an entity"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a2280682d0713ea0d3b718c1e1a046"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "duplicate": {
+          "type": "noul",
+          "noul": 0.05
+        }
+      },
+      "usage": {
+        "input_tokens": 374,
+        "output_tokens": 20
+      }
+    }
+  }
+}

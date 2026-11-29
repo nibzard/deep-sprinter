@@ -1,0 +1,40 @@
+{
+  "name": "live-422-no-questions",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"no-questions\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228068db47502a8e1e2dfdaf62a2e and took 140.1 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "text": "A note."
+      },
+      "questions": {}
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 422,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228068db47502a8e1e2dfdaf62a2e"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "too_short",
+          "loc": [
+            "body",
+            "questions"
+          ],
+          "msg": "Dictionary should have at least 1 item after validation, not 0",
+          "input": "{}",
+          "ctx": {
+            "field_type": "Dictionary",
+            "min_length": 1,
+            "actual_length": 0
+          }
+        }
+      ]
+    }
+  }
+}

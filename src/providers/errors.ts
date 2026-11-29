@@ -138,6 +138,7 @@ export class ProviderError extends Error {
       reportedCostMicroUsd: this.reportedCostMicroUsd,
       estimatedCostMicroUsd: this.estimatedCostMicroUsd,
       retryAfterMs: this.retryAfterMs,
+      cause: this.cause,
     });
   }
 
