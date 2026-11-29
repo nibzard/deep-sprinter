@@ -40,3 +40,50 @@ export function checkCitations(text: string, sources: readonly ReportSource[]): 
   }
   return { cited: [...cited], unresolved: [...unresolved] };
 }
+
+// A URL in the text of a report: `http` or `https`, a colon, two slashes, and a run of characters without whitespace, angle brackets, a backslash or a control character.
+const URL_IN_TEXT = /https?:\/\/[^\s<>\p{C}\\]+/giu;
+// The punctuation that can end a URL in a sentence, as in "See https://example.org/a.".
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', "'", '"', '*', '_', '~', ')', ']', '}']);
+const OPENING_BRACKET: Readonly<Record<string, string>> = { ')': '(', ']': '[', '}': '{' };
+
+function occurrences(text: string, character: string): number {
+  return text.split(character).length - 1;
+}
+
+/** The URL without the punctuation at its end. A closing bracket stays when the URL has its opening bracket, as in `https://example.org/a_(b)`. */
+export function withoutTrailingPunctuation(url: string): string {
+  let end = url.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(url[end - 1] as string)) {
+    const last = url[end - 1] as string;
+    const opening = OPENING_BRACKET[last];
+    // The part before the last character has as many opening brackets, so the last one closes one of them.
+    if (opening !== undefined && occurrences(url.slice(0, end), opening) >= occurrences(url.slice(0, end), last)) break;
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+export interface UrlCheck {
+  /** Each URL of the text outside code, each once, in the order of its first appearance. */
+  readonly urls: readonly string[];
+  /** The URLs that are not the URL of a source of the citation index, each once, in the order of their first appearance. */
+  readonly unknown: readonly string[];
+}
+
+/**
+ * Finds each URL of a Markdown text and resolves it against the citation index (spec.md §6: a report trusts no URL
+ * that a model wrote). A URL is a link, an autolink or a bare address with `http` or `https`. The punctuation at the
+ * end of a URL is not a part of it. A URL in code is text: a code block or inline code.
+ */
+export function checkUrls(text: string, sources: readonly ReportSource[]): UrlCheck {
+  const known = new Set(sources.map((source) => source.url));
+  const urls = new Set<string>();
+  const unknown = new Set<string>();
+  for (const match of withoutCode(text).matchAll(URL_IN_TEXT)) {
+    const url = withoutTrailingPunctuation(match[0]);
+    urls.add(url);
+    if (!known.has(url)) unknown.add(url);
+  }
+  return { urls: [...urls], unknown: [...unknown] };
+}

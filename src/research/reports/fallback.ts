@@ -1,4 +1,5 @@
 import type { ResearchClaim, ResearchDossier } from '../evidence/index';
+import type { Id } from '../runs/index';
 import { buildReportArtifact, countText } from './artifact';
 import { citationNumber } from './citations';
 import { escapeInline } from './markdown';
@@ -21,23 +22,52 @@ interface SourcedClaim {
   readonly citations: readonly string[];
 }
 
-/** The supported claims of a dossier that have a supporting passage from a source of the citation index, in the order of the dossier. */
-function sourcedClaims(dossier: ResearchDossier, sources: readonly ReportSource[]): SourcedClaim[] {
-  const citationOfSource = new Map(sources.map((source) => [source.sourceId, source.citationId]));
+/** A link of a claim that the citation index resolves: the passage and the citation of the source that captured it. */
+export interface ClaimEvidence {
+  readonly passageId: Id;
+  /** The identifier of the source of the passage in the index of the dossier, such as `S1`. */
+  readonly citation: string;
+}
+
+/** The links of a claim that the citation index resolves, by their relation, in the order of the links of the dossier. */
+export interface ClaimLinks {
+  readonly supports: readonly ClaimEvidence[];
+  readonly contradicts: readonly ClaimEvidence[];
+}
+
+/**
+ * The links of each claim that name a passage of a source of the citation index (spec.md §6). The identifiers are
+ * those of the index of the dossier: `S1` is its first source. A claim without such a link has no entry. The fallback
+ * report and the context of the writer read the same rule.
+ */
+export function claimLinksByClaim(dossier: ResearchDossier): ReadonlyMap<Id, ClaimLinks> {
+  const citationOfSource = new Map(sourcesFromDossier(dossier).map((source) => [source.sourceId, source.citationId]));
   const sourceOfPassage = new Map(dossier.passages.map((passage) => [passage.id, passage.sourceId]));
-  const citationsOfClaim = new Map<string, Set<string>>();
+  const links = new Map<string, { supports: ClaimEvidence[]; contradicts: ClaimEvidence[] }>();
   for (const link of dossier.links) {
-    const citation = link.relation === 'supports' ? citationOfSource.get(sourceOfPassage.get(link.passageId) ?? '') : undefined;
+    if (link.relation !== 'supports' && link.relation !== 'contradicts') continue;
+    const citation = citationOfSource.get(sourceOfPassage.get(link.passageId) ?? '');
     if (citation === undefined) continue;
-    const citations = citationsOfClaim.get(link.claimId) ?? new Set<string>();
-    citations.add(citation);
-    citationsOfClaim.set(link.claimId, citations);
+    const sides = links.get(link.claimId) ?? { supports: [], contradicts: [] };
+    sides[link.relation].push({ passageId: link.passageId, citation });
+    links.set(link.claimId, sides);
   }
+  return links;
+}
+
+/** Each citation once, in the order of its number. */
+function citationsOf(evidence: readonly ClaimEvidence[]): string[] {
+  return [...new Set(evidence.map((link) => link.citation))].sort((left, right) => citationNumber(left) - citationNumber(right));
+}
+
+/** The supported claims of a dossier that have a supporting passage from a source of the citation index, in the order of the dossier. */
+function sourcedClaims(dossier: ResearchDossier): SourcedClaim[] {
+  const links = claimLinksByClaim(dossier);
   const sourced: SourcedClaim[] = [];
   for (const claim of dossier.claims) {
     // A claim that is open, contested or refuted is not a statement that the evidence supports.
     if (claim.status !== 'supported') continue;
-    const citations = [...(citationsOfClaim.get(claim.id) ?? [])].sort((left, right) => citationNumber(left) - citationNumber(right));
+    const citations = citationsOf(links.get(claim.id)?.supports ?? []);
     if (citations.length > 0) sourced.push({ claim, citations });
   }
   return sourced;
@@ -57,7 +87,7 @@ const OTHER_CLAIMS = 'Other supported claims';
  * under the required questions that they answer. It has no synthesis, and it is unverified until the citation checks run.
  */
 export function buildFallbackDraft(dossier: ResearchDossier, version: number): ReportResult<ReportDraft> {
-  const sourced = sourcedClaims(dossier, sourcesFromDossier(dossier));
+  const sourced = sourcedClaims(dossier);
   if (sourced.length === 0) {
     return {
       success: false,

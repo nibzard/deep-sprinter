@@ -139,6 +139,28 @@ export function chatBodyOf(
   };
 }
 
+/**
+ * The body of a request for text, which a report writer makes (spec.md §5.3). It has the members of `chatBodyOf` and
+ * no `response_format`: the model writes its answer as it wants. The request always asks for a stream, because the
+ * report publishes each piece of the draft as it arrives.
+ */
+export function textBodyOf(
+  configuration: CerebrasConfiguration,
+  effort: ReasoningEffort,
+  maxCompletionTokens: number,
+  messages: readonly GenerationMessage[],
+): Record<string, unknown> {
+  return {
+    model: configuration.model,
+    messages: messages.map(({ role, content }) => ({ role, content })),
+    reasoning_effort: effort,
+    max_completion_tokens: maxCompletionTokens,
+    temperature: configuration.temperature,
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+}
+
 // The provider counts the tokens of a prompt with its own tokenizer. One token for 3 ASCII characters stays above
 // that count for text in English, which has about 4 characters for a token. A character of another script counts as
 // 2 tokens. The provider also counts the chat template and the schema: T004 reported 34 to 93 tokens more than the
@@ -171,10 +193,10 @@ export function costOf(tokens: number, microUsdPerMillionTokens: number): number
   return Math.ceil((tokens * microUsdPerMillionTokens) / 1_000_000);
 }
 
-/** What one request reserves (spec.md §7.2): its prompt and the limit of the completion tokens of its role. */
+/** What one request reserves (spec.md §7.2): its prompt and the limit of the completion tokens of its role, or of its budgets when the caller is a report writer. */
 export function reservationOf(
   promptTokens: number,
-  limit: ResearchRoleLimit,
+  limit: Pick<ResearchRoleLimit, 'maxCompletionTokens'>,
   prices: CerebrasPrices,
 ): Readonly<ReservationAmounts> {
   return {

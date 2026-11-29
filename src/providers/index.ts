@@ -4,7 +4,8 @@ import type {
   SourceSnapshot,
 } from '../research/evidence/index';
 import type { ReportChunk } from '../research/reports/index';
-import type { Id, ResearchPlan } from '../research/runs/index';
+import type { Id, ResearchMode, ResearchPlan } from '../research/runs/index';
+import type { GenerationMessage } from './generation/index';
 
 /**
  * What an adapter needs for one call (spec.md §9). The caller of the adapter makes the context. The adapter does
@@ -132,8 +133,61 @@ export interface DecisionProvider {
   score(input: ScoreInput, context: CallContext): Promise<Decision>;
 }
 
+/** The tasks that ask a model for text without a schema. `report`: the model writes the draft of a report (spec.md §5.3). */
+export type TextTask = 'report';
+
+/** A request for text that a model writes freely. */
+export interface TextRequest {
+  /** The task of the call. */
+  readonly task: TextTask;
+  /** The research mode of the run. With the task, it sets the reasoning effort and the limit of the completion tokens. */
+  readonly mode: ResearchMode;
+  /** The messages of the request, in the form of the chat protocol that the providers of generation speak. */
+  readonly messages: readonly GenerationMessage[];
+}
+
+/**
+ * A model that writes text (spec.md §5.3). The adapter of Cerebras implements it for the `default` writer, and an
+ * adapter of a frontier provider implements it for the `sota` writer.
+ */
+export interface TextModel {
+  /** The name of the adapter for the attempt ledger and for errors, for example `cerebras`. */
+  readonly provider: string;
+  /** The model that answers, for example `qwen-3.8-27b`. */
+  readonly model: string;
+  /**
+   * The version of the model, when the provider reports one. It must be the version that the policy of the deployment
+   * names for the writer (spec.md §5.3: a retry and a restart use the model of the selection).
+   */
+  readonly version?: string;
+  /**
+   * Streams the text of one answer, one piece for each part that the model writes, as the provider sends it. Each call
+   * goes through the attempt ledger. The call makes no retry and no repair: an answer that ended before it was complete
+   * throws a `ProviderError` after its last piece. Nothing is sent before the consumer asks for the first piece.
+   */
+  streamText(request: TextRequest, context: CallContext): AsyncGenerator<string, void, void>;
+}
+
+/** What one draft of a report needs from its run. */
+export interface WriterDraft {
+  /** The research mode. It sets the budgets of the call of the writer and the length that the instructions ask for. */
+  readonly mode: ResearchMode;
+  /** The number of the draft. A retry of the writer starts the next number. */
+  readonly version: number;
+}
+
+/**
+ * Writes the report of a frozen dossier (spec.md §2.3, §5.3). The `default` writer and the `sota` writer have this
+ * port. `createModelReportWriter` builds one on a `TextModel`.
+ */
 export interface ReportWriter {
-  stream(dossier: ResearchDossier, context: CallContext): AsyncIterable<ReportChunk>;
+  /**
+   * Streams one draft: one coherent Markdown report that synthesizes the evidence, with citations in the form `[S1]`
+   * that resolve against the citation index of the dossier. Each piece that the model writes is one `ReportChunk`, and
+   * `offset` counts Unicode code points from the start of the draft. A call that ends with an error throws a
+   * `ProviderError` after the piece that the model wrote last.
+   */
+  stream(dossier: ResearchDossier, context: CallContext, draft: WriterDraft): AsyncIterable<ReportChunk>;
 }
 
 export * from './attempt-ledger';
@@ -149,3 +203,4 @@ export * from './requests';
 export * from './sources';
 export * from './text';
 export * from './usage';
+export * from './writing';

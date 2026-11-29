@@ -142,6 +142,8 @@ export type ReportErrorCode =
   | 'no_citations'
   // The text cites a source that the citation index does not resolve.
   | 'unknown_citation'
+  // The text has a URL that is not the URL of a captured source.
+  | 'unknown_url'
   // The artifact has more code points than the contract accepts.
   | 'too_long'
   // The evidence has no supported claim with a citation, so a fallback report would be unsourced.
@@ -159,6 +161,8 @@ export interface ReportError {
   readonly missing?: number;
   /** The citations that resolve to no source. Only `unknown_citation` has them. */
   readonly citations?: readonly string[];
+  /** The URLs that are not the URL of a captured source, without the punctuation at their end. Only `unknown_url` has them. */
+  readonly urls?: readonly string[];
   /** The length of the artifact and the limit of the contract. Only `too_long` has them. */
   readonly length?: number;
   readonly limit?: number;

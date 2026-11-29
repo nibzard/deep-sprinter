@@ -2,7 +2,7 @@ import type { Id } from '../research/runs/index';
 import type { ProviderErrorInfo } from './errors';
 import { isCount, type Charge, type ReservationAmounts, type TokenUsage } from './usage';
 
-/** The operation of an adapter that made an attempt. */
+/** The operation of an adapter that made an attempt. `synthesize` is the call of a report writer (spec.md §7.1: `research.synthesize`). */
 export type ProviderOperation =
   | 'search'
   | 'extract'
@@ -11,7 +11,8 @@ export type ProviderOperation =
   | 'analyze'
   | 'classify'
   | 'judge'
-  | 'score';
+  | 'score'
+  | 'synthesize';
 
 /**
  * One call of an adapter to a provider, as the `provider_attempts` table of spec.md §8.1 stores it.
