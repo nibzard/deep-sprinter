@@ -5,7 +5,7 @@ import { ruleIssue, SourceUrlSchema, text } from '../../service/validation/primi
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { SearchResult } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
-import { isSourceUrl, sourceUrlProblem } from '../sources';
+import { isSourceUrl } from '../sources';
 
 const MONEY = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const AT_LEAST_ONE = z.int().positive();
@@ -49,6 +49,10 @@ export const ParallelConfigurationSchema = z
       extractPageMicroUsd: MONEY,
     }),
     limits: z.strictObject({
+      /**
+       * The code points of a query that the adapter sends. The service uses only the first 200 code points of a query
+       * and ignores the rest, so the adapter sends no more than the configuration states.
+       */
       queryChars: AT_LEAST_ONE.max(PROVIDER_LIMITS.queryChars),
       maxResults: AT_LEAST_ONE.max(PROVIDER_LIMITS.maxResults),
       urlsPerExtract: AT_LEAST_ONE.max(PROVIDER_LIMITS.urlsPerExtract),
@@ -78,36 +82,32 @@ export type ParallelConfiguration = z.output<typeof ParallelConfigurationSchema>
 export type ParallelPrices = ParallelConfiguration['prices'];
 
 /**
- * The configuration that the public documentation of Parallel stated on 2026-11-28: the endpoints and the request
- * fields of the v1 API, the four modes, the prices and the limits. No call to the live API confirmed it.
+ * The configuration that the public documentation of Parallel stated on 2026-11-29, with the values that calls to the
+ * live API confirmed on that day (task T021): the endpoints and the request fields of the v1 API, the modes, the
+ * limits and the time limits. The prices are those of the page of pricing. The worker cannot read the price on the
+ * account, so no call confirmed that price.
  */
 export const DOCUMENTED_PARALLEL_CONFIGURATION: ParallelConfiguration = deepFreeze({
   searchEndpoint: 'https://api.parallel.ai/v1/search',
   extractEndpoint: 'https://api.parallel.ai/v1/extract',
   modes: { fast: 'fast', deep: 'advanced' },
   prices: {
-    effectiveDate: '2026-11-28',
+    effectiveDate: '2026-11-29',
     searchRequestMicroUsd: { turbo: 1_000, fast: 1_000, basic: 5_000, advanced: 5_000 },
     includedResults: 10,
     additionalResultMicroUsd: 1_000,
     extractPageMicroUsd: 1_000,
   },
-  // The documentation states no limit of the characters of a query, so the limit of the port applies.
-  limits: { queryChars: PROVIDER_LIMITS.queryChars, maxResults: 20, urlsPerExtract: 20 },
+  // The live API used the first 200 code points of a query and cut the rest with a warning. It returned at most 20
+  // results in a search. The documentation states at most 20 links in an extraction.
+  limits: { queryChars: 200, maxResults: 20, urlsPerExtract: 20 },
+  // The slowest answers of the live API took 3.8 seconds for a search and 6.6 seconds for an extraction. The
+  // documentation states a timeout of typically 15 to 60 seconds for a live fetch of a page. So the limit of an
+  // extraction leaves little room for a live fetch of a slow page.
   timeouts: { searchMs: 15_000, extractMs: 60_000 },
-  // The documentation states the quota of each minute, and no header that states it. The names are the usual ones.
-  headers: {
-    rateLimit: [
-      'retry-after',
-      'ratelimit-limit',
-      'ratelimit-remaining',
-      'ratelimit-reset',
-      'x-ratelimit-limit',
-      'x-ratelimit-remaining',
-      'x-ratelimit-reset',
-    ],
-    quota: [],
-  },
+  // The live API stated no rate limit and no quota in a header: none of its 872 answers of 2026-11-29 had one, the
+  // eight answers with 429 included. A configuration can name a header that the provider starts to send.
+  headers: { rateLimit: [], quota: [] },
 });
 
 function deepFreeze<T>(value: T): T {
@@ -171,10 +171,12 @@ function startOf(value: string, maxChars: number): string {
 // Whitespace, control and format characters do not show. It is the rule of the required text of the contract.
 const BLANK = /^[\p{C}\p{Z}]*$/u;
 const SOURCE_TITLE = text(CONTRACT_LIMITS.sourceTitleChars);
+// A title of the live API can have whitespace at its ends and a run of whitespace inside. One space replaces each run.
+const WHITESPACE_RUN = /\s+/gu;
 
 function cutTitle(value: string | null | undefined): string | undefined {
   if (value === null || value === undefined) return undefined;
-  const title = startOf(value, CONTRACT_LIMITS.sourceTitleChars);
+  const title = startOf(value.replace(WHITESPACE_RUN, ' ').trim(), CONTRACT_LIMITS.sourceTitleChars);
   return safeParseContract(SOURCE_TITLE, title).success ? title : undefined;
 }
 
@@ -225,38 +227,26 @@ export function publicationDateOf(value: string | null | undefined): string | un
 }
 
 /**
- * The link of a page of an answer. The adapter checks it before the ledger settles the call, so that a link that
- * the contract refuses fails that call with `invalid_response`, and not the snapshot of the caller after the call.
- */
-export function sourceLinkOf(url: string, detail: string, site: ProviderCallSite): string {
-  if (!isSourceUrl(url)) {
-    throw invalidResponse(
-      site,
-      detail,
-      `The contract does not permit the link "${url}" of the provider: ${sourceUrlProblem(url)}`,
-    );
-  }
-  return url;
-}
-
-/**
- * The results of a search answer as the port gives them, in the order of the provider. A result without excerpt text
- * gives no result, because the adapter is for excerpts (spec.md §4.4).
+ * The results of a search answer as the port gives them, in the order of the provider. Two pages give no result:
+ * one without excerpt text, because the adapter is for excerpts (spec.md §4.4), and one with a link that the contract
+ * refuses, because the caller must get no such link. The other results of the answer stay. The provider billed the
+ * request, and it gives the same links again for the same query, so a failure of the whole call would only lose the
+ * answer.
  */
 export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCallSite): SearchResult[] {
   const results: SearchResult[] = [];
-  answer.results.forEach((page, index) => {
-    const url = sourceLinkOf(page.url, `results[${index}].url`, site);
+  for (const [index, page] of answer.results.entries()) {
+    if (!isSourceUrl(page.url)) continue;
     const snippet = snippetOf(page.excerpts);
-    if (BLANK.test(snippet)) return;
+    if (BLANK.test(snippet)) continue;
     const publishedAt = publicationDateOf(page.publish_date);
     results.push({
-      url,
+      url: page.url,
       title: pageTitleOf(page, `results[${index}].title`, site),
       snippet,
       ...(publishedAt === undefined ? {} : { publishedAt }),
     });
-  });
+  }
   return results;
 }
 
@@ -279,11 +269,17 @@ export function pageContentOf(page: ParallelExtractPage): PageContent | undefine
 
 /**
  * The body of a search request. The provider requires `search_queries`. A request with only `objective` fails.
- * `max_results` is a member of `advanced_settings`.
+ * `max_results` is a member of `advanced_settings`. The request states at most `queryChars` code points of the query:
+ * the service ignores the rest.
  */
-export function searchBodyOf(query: string, modeName: string, maxResults: number | undefined): Record<string, unknown> {
+export function searchBodyOf(
+  query: string,
+  modeName: string,
+  maxResults: number | undefined,
+  queryChars: number,
+): Record<string, unknown> {
   return {
-    search_queries: [query],
+    search_queries: [startOf(query, queryChars)],
     mode: modeName,
     // Without a maximum, the provider gives its own default. That default is within the included results of the price.
     ...(maxResults === undefined ? {} : { advanced_settings: { max_results: maxResults } }),

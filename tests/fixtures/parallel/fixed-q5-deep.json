@@ -1,0 +1,122 @@
+{
+  "name": "fixed-q5-deep",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:07:47 UTC. The request is the body that the adapter sent for the query q5 of the fixed query set (question: a long question above 200 characters). The query of the set has 311 code points, and the adapter sent its first 200. The mode is advanced. The titles and the excerpts are texts of pages of other publishers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "How have major central banks changed their approach to retail central bank digital currencies since 2020, what technical architectures and policy concerns have shaped the pilots in the euro area, the "
+      ],
+      "mode": "advanced"
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ed64deb83bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:07:50 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=1899.9",
+      "via": "1.1 google",
+      "x-request-id": "b6e626ddec78519e7df304df77678a2e"
+    },
+    "body": {
+      "search_id": "search_b6e626ddec78519e7df304df77678a2e",
+      "results": [
+        {
+          "url": "https://www.bis.org/publications/central-bank-digital-currencies-system-design.pdf",
+          "title": "Central bank digital currencies: - System design",
+          "publish_date": "2024-11-22",
+          "excerpts": [
+            "In addition, for the purpose of developing a well-functioning retail CBDC system, there are other issues which should be addressed.\nThe main takeaways are:\n• In a two-tier CBDC system centralised versus decentralised options may not have to be two mutually exclusive and incompatible design choices. A jurisdiction’s optimal architecture may consist of many different modular components, each supporting a specific set of requirements.\n• Privacy may be a key consideration for central banks when designing a CBDC system and involves navigating numerous trade-offs. Privacy enhancing techniques (PETs) may provide both opportunities and challenges within a retail\n1 Participating central banks are: the Bank of Canada, the Bank of England, the Bank of Japan, the European Central Bank, the Board of Governors of the Federal Reserve System, Sveriges Riksbank and the Swiss National Bank."
+          ]
+        },
+        {
+          "url": "https://www.ecb.europa.eu/euro/digital_euro/faqs/html/ecb.faq_digital_euro.en.html",
+          "title": "FAQs on the digital euro",
+          "publish_date": "2026-08-18",
+          "excerpts": [
+            "The single set of rules, standards and procedures being developed for the digital euro would mean that instant payment solutions could be further developed to reach all euro area countries. This would reduce Europe’s dependence on the small number of private non-European companies that currently dominate the payments sector.\n\n**Q14. How would the digital euro’s technical architecture work, and would it be based on distributed ledger technology such as blockchain?**\n\nThe digital euro would operate on a centralised settlement platform and the Eurosystem would process and verify all settlements and holdings. As direct liabilities of the Eurosystem, it is important that the digital euro in people’s accounts are safe in order to maintain trust, both in the euro and in the Eurosystem.\n\nThe digital euro is not based on distributed ledger technology (DLT), but it makes use of key design principles from DLT to enhance resilience and efficiency and to improve the system’s overall performance and reliability.\n\nThe digital euro’s resilient technical architecture would be built on established standards. A multi-region setup in which each region is equipped with multiple servers, going well beyond standard redundancy models, will ensure service continuity under all circumstances.\n\n**Q15. Where does the digital euro project currently stand?**\n\nThe digital euro project is moving forward. The preparation phase, launched in November 2023 and concluded in October 2025, advanced technical development and learning through experimentation. This work built on the design choices and technical requirements defined during the investigation phase (2021-23).\n\nFollowing on from the investigation and preparation phases, the Eurosystem is now making further progress on technical work, deepening market engagement and continuing to support the legislative process. We aim to be ready for a potential first issuance of the digital euro during 2029, assuming the necessary regulation on the establishment of the digital euro is adopted by the end of 2026.\n\n**Q16. What is the digital euro pilot?**\n\nThe digital euro pilot is an exercise organised by the Eurosystem to assess how the digital euro could work in practice. Participants will use a beta version of the digital euro in real-life situations to validate its technical functionalities, operational processes and user experience. The pilot is planned to start in the second half of 2027 and will run for 12 months."
+          ]
+        },
+        {
+          "url": "https://www.elibrary.imf.org/view/journals/007/2024/052/article-A001-en.xml",
+          "title": "Central Bank Digital Currency: Progress And Further Considerations in: Policy Papers Volume 2024 Issue 052 (2024) ",
+          "publish_date": "2024-11-08",
+          "excerpts": [
+            "Current CBDC Landscape\n\n7. The global interest in CBDC remains strong, and exploration continues around the world . The Bank for International Settlements’ (BIS) most recent CBDC survey shows that the proportion of the 86 responding central banks that are exploring CBDC has risen to 94 percent. The survey indicates that up to fifteen CBDCs will likely have been issued by 2030 ( BIS 2024a ). The pace, motivations, and scale of CBDC exploration remain jurisdiction specific. Over the course of 2023, there was an uptick in experiments and pilots with wholesale CBDC (wCBDC).\n8. Some central banks in large economies are devoting considerable resources to retail CBDC (rCBDC) exploration . The European Central Bank (ECB) is moving forward with the digital euro project. It moved from the initial phase into the preparation phase in November 2023. This preparation phase aims to lay the foundation of a potential future digital euro, by finalizing its rulebook and selecting providers that could help develop a technical platform. A first draft of the rulebook and a first call for providers were presented in January 2024 ( ECB 2024 )—the ECB has earmarked significant funds to work with the private sector to develop a digital euro. The next phase involving an actual development and rollout of the digital euro could start in November 2025 at the earliest. In the UK, the Bank of England (BoE) together with His Majesty’s Treasury continue to explore a potential digital pound. The project is currently in the design phase, in which technological and policy requirements for a potential digital pound are being investigated."
+          ]
+        },
+        {
+          "url": "https://www.ecb.europa.eu/euro/digital_euro/progress/html/ecb.deprp202510.en.html",
+          "title": "Preparation phase of a digital euro - Closing report",
+          "publish_date": "2025-10-30",
+          "excerpts": [
+            "On 29 October 2025, the Governing Council of the ECB decided that the Eurosystem will continue its preparations and move to the next phase of the digital euro project. In this phase, the Eurosystem will build the necessary technical capacity ahead of a possible decision to issue, while maintaining flexibility and alignment with the legislative process.\nThe ECB aims to be ready for a potential first issuance of the digital euro during 2029. This is based on the working assumption that European co-legislators will adopt the Regulation on the establishment of the digital euro in the course of 2026. A pilot exercise and initial transactions could take place earlier, potentially starting as soon as mid-2027, to prepare for a potential issuance.\n\n...\n\n[ 35 ]\nThe development of the methodology for calibrating an appropriate holding limit for the digital euro has therefore been a central focus throughout the preparation phase. The approach to calibration seeks to ensure that the introduction of the digital euro aligns with a seamless payment experience for users, while ensuring that a resilient financial environment is maintained and allowing for continued effective monetary policy implementation and transmission, in accordance with Article 15(1) of the draft Regulation (Figure 5). [ 36 ]\n\nFigure 5"
+          ]
+        },
+        {
+          "url": "https://www.bis.org/publications/paper-159-advancing-tandem-results-2024-bis-survey-central-bank-digital-currencies-and-crypto.pdf",
+          "title": "Advancing in tandem - results of the 2024 BIS survey on central bank digital currencies and crypto",
+          "publish_date": "2025-08-20",
+          "excerpts": [
+            "Central banks contemplate divergent approaches to the design of their potential retail CBDCs\n\nA CBDC will require central banks to make a wide range of key decisions, including on design features. For retail CBDCs, many central banks are considering a two-tiered distribution, holding limits, non-renumeration and offline functionality. Yet, for numerous retail CBDC features, central banks are envisioning different approaches, such as for pricing and capital flow management measures, and whether to use DLT.\n\nDistribution model\n\nMore than two thirds of respondents said they are considering a (potential) retail CBDC that is distributed to end users via commercial banks (AEs: 67%; EMDEs: 65%) and about half will or are likely to (also) use non-bank payment service providers (AEs: 56%; EMDEs: 54%) (Graph 7.A)."
+          ]
+        },
+        {
+          "url": "https://www.ecb.europa.eu/euro/digital_euro/pilot/html/ecb.faq-digital-euro-pilot.en.html",
+          "title": "FAQs on the digital euro pilot",
+          "publish_date": "2026-10-22",
+          "excerpts": [
+            "## For payment service providers: technical aspects\n\n## Pilot overview\n\n### Q1 What is the digital euro pilot?\n\nThe digital euro pilot is a limited practical exercise to help the Eurosystem (i.e. the ECB and participating national central banks) learn how a digital euro could work in everyday situations. The pilot will help the Eurosystem assess its technical, operational and user readiness for a potential digital euro by validating the infrastructure in real-life conditions and gathering evidence to inform future decisions.\n\nIt will give the Eurosystem hands-on insights by enabling a limited group of individual end users (Eurosystem staff) and business end users (e.g. merchants) to make and receive payments using a beta version of the digital euro.\n\n...\n\nPilot PSPs may also use the Eurosystem-provided digital euro app to offer pilot payment services (see Q78).\n\n### Q84 What technical standards and interoperability requirements will apply to the digital euro pilot?\n\nThe digital euro pilot leverages existing open market standards wherever possible to ensure interoperability and a harmonised end user experience across pilot PSPs.\n\nKey standards and approaches include:\n\n* **CPACE for NFC-based proximity payments:**\n\nCPACE is used for secure NFC communication between an individual end user device and a merchant SoftPOS device in online mode.\n\n* **ISO 20022 data model:**\n\nThe pilot uses ISO 20022 as the basis for its data dictionary and message structure, ensuring alignment with existing payment infrastructures.\n\n* **API-based standards and data models:**\n\nExisting market standards are adapted for JSON RESTful API-based communication, including elements such as the Berlin Group’s data dictionary.\n\n* **PSP-specific solutions for merchant integration:**\n\nCommunication between the business end user (merchant) domain and the PSP back-end is based on PSP-specific standards and solutions.\n\nThe standards identified for the pilot are candidate standards. Their final adoption is subject to confirmation by the Eurosystem, and the set of applicable standards may evolve over time.\n\n### Q85 Are the standards used in the pilot applied as they are, or are they adapted specifically for the digital euro?\n\n[The pilot will leverage established market standards](ecb.europa.eu/press/pr/date/2026/html/ecb.pr260424~202f9d832b.en.html) wherever possible. These standards have been adapted to reflect digital euro-specific requirements in order to make them readily usable for participants. In principle, PSPs and terminal providers should be able to rely on the supplied specifications without needing to redesign the underlying standards themselves."
+          ]
+        },
+        {
+          "url": "https://www.ecb.europa.eu/press/pr/date/2025/html/ecb.pr251030~8c5b5beef0.en.html",
+          "title": "Eurosystem moving to next phase of digital euro project ",
+          "publish_date": "2025-10-30",
+          "excerpts": [
+            "You may also be interested in:\n\nProgress on the preparation phase of a digital euro - Closing progress report View page\n* PRESS RELEASE\n\nEurosystem moving to next phase of digital euro project\n\n30 October 2025\n* New phase will ensure technical readiness for first issuance\n* If legislation in place in the course of 2026, a pilot exercise could start in 2027 and the Eurosystem should be ready for a potential first issuance of the digital euro during 2029\n* Preparation phase begun in November 2023 has successfully concluded\nThe Governing Council of the European Central Bank (ECB) has decided to move to the next phase of the digital euro project. This decision follows the successful completion of the preparation phase, launched by the Eurosystem in November 2023, which laid the foundations for issuing a digital euro.\n\n...\n\nThe ECB Governing Council‘s final decision on whether to issue a digital euro, and on what date, will only be taken once the legislation has been adopted. Under the assumption that European co-legislators will adopt the Regulation on the establishment of the digital euro in the course of 2026, a pilot exercise and initial transactions could take place as of mid-2027. The whole Eurosystem should then be ready for a potential first issuance of the digital euro during 2029.\n“The euro, our shared money, is a trusted sign of European unity,” said ECB President Christine Lagarde. “We are working to make its most tangible form – euro cash – fit for the future, redesigning and modernising our banknotes and preparing for the issuance of digital cash.”"
+          ]
+        },
+        {
+          "url": "https://www.ecb.europa.eu/press/annual-reports-financial-statements/annual/html/ecb.ar2025~b7f898b33d.en.html",
+          "title": "Annual Report 2025",
+          "publish_date": "2026-05-04",
+          "excerpts": [
+            "The Governing Council also advanced to the next phase of the digital euro project, focusing on technical readiness, market engagement and the legislative process, with the aim of being ready for a possible pilot exercise in 2027 and a potential rollout in 2029.\n\nWork on the redesign of euro banknotes continued in parallel, reflecting the ECB’s commitment to maintaining cash alongside digital money. The Governing Council selected motifs illustrating two possible themes for the next series of banknotes – “European culture: shared cultural spaces” and “Rivers and birds: resilience in diversity” – and launched a design contest for the new banknotes in July.\n\n...\n\nThe ECB deepened its technical work on security, resilience and the [financial stability impact of the digital euro](ecb.europa.eu/euro/digital_euro/timeline/profuse/shared/pdf/ecb.deprep251010_technical_annex_financial_stability_impact_digital_euro.en.pdf) , providing technical input to the EU legislators on request.\n\n### From November 2025: ensuring technical readiness\n\nThe Governing Council decided at the end of October to move to the next phase of the digital euro project. Under the working assumption that the digital euro Regulation will be adopted in 2026, the ECB aims to be ready for possible first issuance in 2029. In March 2026 [payment service providers were invited to participate in a pilot exercise](ecb.europa.eu/press/intro/news/html/ecb.mipnews260305.en.html) that will take place in the second half of 2027. The focus of the current project phase is on three main workstreams: ensuring technical readiness, deepening market engagement and supporting the legislative process."
+          ]
+        },
+        {
+          "url": "http://www.bis.org/publications/central-bank-digital-currencies-system-design",
+          "title": "Central bank digital currencies: System design",
+          "publish_date": "2024-11-26",
+          "excerpts": [
+            "These may likely become relevant should a central bank consider developing a retail CBDC arrangement.\nThe report first provides some perspectives on overall system design and then focuses on four key issues essential for designing a well-functioning retail CBDC system: privacy, cyber security (including quantum computing), offline functionality and point of sale considerations. These issues are multi-dimensional and often interconnected.\nTechnical experimentation frequently highlights complementary policy choices that a jurisdiction may need to determine when it is designing or modernizing a payments system. Jurisdictions each have their own existing policy, legal, and regulatory frameworks, as well as their own policy objectives. For a given jurisdiction, addressing legal and public policy requirements as well as interactions and interconnectedness both within and beyond the system may be essential to ensure a coherent system design."
+          ]
+        },
+        {
+          "url": "https://www.imf.org/-/media/files/publications/pp/2025/english/ppea2025041.pdf",
+          "title": "Central Bank Digital Currency: Further Navigating Challenges and Risks; IMF Policy Paper No. 25/041; November 2025",
+          "publish_date": "2025-11-12",
+          "excerpts": [
+            "Similarly, the European Central Bank has continued its work on the digital euro scheme rulebook and intensified experimentation, user research, and stakeholder engagement (ECB, 2025), and EU finance ministers have agreed on a roadmap for launching a digital euro (Reuters, 2025).\n7. Expanding CBDC pilots in major economies underscores the importance of integration, interoperability, and user centricity. China’s e-CNY pilot has been extended to Hong Kong, allowing residents to open and top up e-CNY wallets via FPS—representing the world’s first FPS-CBDC linkage and an advancement toward cross-border payments interoperability (HKMA, 2024). Domestically, China is also trying to encourage adoption by integrating the e-CNY into two payment platforms−WeChat Pay and Alipay. Meanwhile, India expanded its e-Rupee pilot to include offline and programmability features, as well as allowed certain nonbanks to offer e-Rupee wallets to enhance adoption and improve distribution (The Hindu, 2025)."
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "metadata": null,
+      "session_id": "session_b6e626ddec78519e7df304df77678a2e"
+    }
+  }
+}

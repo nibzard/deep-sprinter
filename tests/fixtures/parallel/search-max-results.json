@@ -1,0 +1,209 @@
+{
+  "name": "search-max-results",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:07:55 UTC. The request is the body that the adapter sent for the first query of the fixed query set with a maximum of 20 results. The answer has 20 results, which is the cap of the service. Its `usage` counts the 10 results above the included results. The titles and the excerpts are texts of pages of other publishers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "PostgreSQL logical replication limitations"
+      ],
+      "mode": "fast",
+      "advanced_settings": {
+        "max_results": 20
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ed94fb233bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:07:56 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=366.7",
+      "via": "1.1 google",
+      "x-request-id": "489905447dfcba44658a2bf90340c1ae"
+    },
+    "body": {
+      "search_id": "search_489905447dfcba44658a2bf90340c1ae",
+      "results": [
+        {
+          "url": "https://www.postgresql.org/docs/current/logical-replication-restrictions.html",
+          "title": "PostgreSQL: Documentation: 19: 29.9. Restrictions",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "## 29\\.9. Restrictions \\#\n\nLogical replication currently has the following restrictions or missing functionality. These might be addressed in future releases.\n\n* The database schema and DDL commands are not replicated. The initial schema can be copied by hand using `pg_dump --schema-only` . Subsequent schema changes would need to be kept in sync manually. (Note, however, that there is no need for the schemas to be absolutely the same on both sides.) Logical replication is robust when schema definitions change in a live database: When the schema is changed on the publisher and replicated data starts arriving at the subscriber but does not fit into the table schema, replication will error until the schema is updated. In many cases, intermittent errors can be avoided by applying additive schema changes to the subscriber first.\n* Incremental sequence changes are not replicated. Although the data in serial or identity columns backed by sequences will be replicated as part of the table, the sequences themselves do not replicate ongoing changes. On the subscriber, a sequence will retain the last value it synchronized from the publisher. If the subscriber is used as a read-only database, then this should typically not be a problem. If, however, some kind of switchover or failover to the subscriber database is intended, then the sequences would need to be updated to the latest values, either by executing [`ALTER SUBSCRIPTION ...\n\n...\n\n* Replication of `TRUNCATE` commands is supported, but some care must be taken when truncating groups of tables connected by foreign keys. When replicating a truncate action, the subscriber will truncate the same group of tables that was truncated on the publisher, either explicitly specified or implicitly collected via `CASCADE` , minus tables that are not part of the subscription. This will work correctly if all affected tables are part of the same subscription. But if some tables to be truncated on the subscriber have foreign-key links to tables that are not part of the same (or any) subscription, then the application of the truncate action on the subscriber will fail.\n* Large objects (see [Chapter 33](postgresql.org/docs/current/largeobjects.html) ) are not replicated. There is no workaround for that, other than storing data in normal tables.\n* Replication is only supported by tables, including partitioned tables. Attempts to replicate other types of relations, such as views, materialized views, or foreign tables, will result in an error.\n* When replicating between partitioned tables, the actual replication originates, by default, from the leaf partitions on the publisher, so partitions on the publisher must also exist on the subscriber as valid target tables. (They could either be leaf partitions themselves, or they could be further subpartitioned, or they could even be independent tables.)"
+          ]
+        },
+        {
+          "url": "https://docs.aws.amazon.com/prescriptive-guidance/latest/migration-databases-postgresql-ec2/logical-replication-considerations.html",
+          "title": "Logical replication",
+          "publish_date": null,
+          "excerpts": [
+            "## Limitations\n<a name=\"limitations-logical-replication\"></a>\n\nWe recommend that you consider the following limitations of the logical replication method before starting your migration:\n+ Logical replication currently has the most restrictions and functionality gaps.\n+ Logical replication can't replicate data definition language (DDL), sequence, and large object operations. A truncate action (which applies to a table with a foreign key) must include related tables in the same subscription.\n\nFor more information on the limitations of logical replication, see [31.6. Restrictions](postgresql.org/docs/current/logical-replication-restrictions.html) in the PostgreSQL documentation."
+          ]
+        },
+        {
+          "url": "https://powersync.com/blog/postgres-logical-replication-challenges-solutions",
+          "title": "Postgres Logical Replication Challenges & Solutions",
+          "publish_date": "2024-05-08",
+          "excerpts": [
+            "## 1\\. Handling schema/DDL changes\n\nAn important aspect of Postgres logical replication is that [Data Definition Language](en.wikipedia.org/wiki/Data_definition_language) (DDL) statements are not published in the stream of logical replication messages, so if you are a subscriber to a logical replication publication, you do not receive messages indicating changes made to the source database’s schema.\n\nUnless you are manually applying schema changes on both the publisher and subscriber databases, you would need to inspect the published logical replication messages to try to deduce that the schema has changed. Logical replication messages do include type identifiers that can be used to identify columns and their types."
+          ]
+        },
+        {
+          "url": "https://adapters.io/blog/postgres-logical-replication",
+          "title": "Postgres Logical Replication Limits and Setup | Adapters",
+          "publish_date": "2026-08-16",
+          "excerpts": [
+            "It has shipped with PostgreSQL since version 10, it works across major versions, it lets you pick individual tables, and the target stays writable. What it does not do is replicate your schema, your sequences or your large objects, and those three omissions are where most teams get hurt.\nKey takeaways\n* Two statements get you running. CREATE PUBLICATION on the source, CREATE SUBSCRIPTION on the target, after setting wal_level to logical.\n* Sequences do not replicate. Identity column values arrive as ordinary data, but the sequence object stays at its start value on the subscriber. Fail over without fixing that and every insert collides.\n* DDL does not replicate either. Add a column on the publisher before the subscriber and replication stops with an error until you catch up.\n* An idle slot fills your disk. A subscription nobody is applying holds WAL on the publisher indefinitely. This is the single most common way logical replication takes a database down.\n\n...\n\n* Sequences | Not replicated | Column values arrive as table data, but the sequence stays at its start value. Advance them before any switchover\n* Large objects | Not replicated | No workaround exists. Store the data in normal tables instead\n* Views and materialized views | Not supported | Only tables replicate. Publishing anything else raises an error. Rebuild views on the subscriber\n* Foreign tables | Not supported | Same rule. Recreate the foreign data wrapper on the subscriber\n* TRUNCATE | Replicated | Fails on the subscriber if a truncated table has a foreign key to a table outside the subscription\n* Partitioned tables | Replicated | Changes come from leaf partitions by default, so those must exist on the subscriber. Use publish_via_partition_root to send them through the root instead\n* Updates with REPLICA IDENTITY FULL | Conditional | Blocked if the table has columns of a type with no default B-tree or hash operator class, such as point or box. A primary key solves it"
+          ]
+        },
+        {
+          "url": "https://www.jusdb.com/blog/postgresql-logical-replication-setup-use-cases",
+          "title": "PostgreSQL Logical Replication Runbook | JusDB Blog",
+          "publish_date": "2022-11-08",
+          "excerpts": [
+            "5. PostgreSQL\n7. PostgreSQL Logical Replication: Setup, Use Cases, and Limitations\nPostgreSQL\n\nPostgreSQL Logical Replication: Setup, Use Cases, and Limitations\n\nConfigure PostgreSQL logical replication for selective table sync, zero-downtime upgrades, and multi-tenant setups\nJusDB Team\nPublished November 8, 2022\nUpdated August 1, 2026\n9 min read\nPostgreSQL Architecture Replication\nPostgreSQL logical replication publishes row changes from selected tables and applies them through subscriptions. It is useful for selective copies, data distribution, and major-version migrations because publisher and subscriber do not need byte-identical storage. That flexibility has explicit boundaries: schema DDL, sequence state, and large objects are not copied by ordinary built-in logical replication, and writes on the subscriber can create conflicts. A reliable deployment assigns owners to those gaps before the first subscription is created.\n\n...\n\nPartitioned tables require an explicit choice about publish_via_partition_root , which controls whether root or leaf identity, filters, and column lists are used. Test the exact publisher and subscriber partition layouts. Adding a table to a publication does not automatically make an existing subscription aware of it; run ALTER SUBSCRIPTION ... REFRESH PUBLICATION through the change process and observe the new table's copy state.\n\nOwn unsupported and version-specific objects\n\n* DDL: table and schema changes are not replicated. Deploy compatible DDL to both sides in an order that old and new application versions can tolerate.\n* Sequences: values written into serial or identity columns replicate as row data, but the sequence object does not advance with them. Synchronize sequence state only after source writes are fenced for cutover."
+          ]
+        },
+        {
+          "url": "https://docs.cloud.google.com/sql/docs/postgres/replication/configure-logical-replication",
+          "title": "Set up logical replication and decoding  |  Cloud SQL for PostgreSQL  |  Google Cloud Documentation",
+          "publish_date": "2026-11-20",
+          "excerpts": [
+            "Notes and limitations\n\nThe notes and limitations in this section apply to the logical replication and decoding features of Cloud SQL for PostgreSQL.\n* Instances that use high availability (HA) can't be used as replication subscribers, because they don't have a consistent outgoing IP address.\n* The pglogical extension doesn't work in instances that have connector enforcement enabled. This limitation doesn't apply to the instances that have private service access configured.\n* When you restore an instance that has cloudsql.logical_decoding or cloudsql.enable_pglogical enabled, and is currently acting as a publisher for logical replication, you must disable replication to all target instances first. Otherwise, restoring to the instance fails with an error, but currently the details of the error are not visible."
+          ]
+        },
+        {
+          "url": "https://boringsql.com/posts/logication-replication-introduction",
+          "title": "\n        First steps with Logical Replication in PostgreSQL | boringSQL\n    ",
+          "publish_date": "2025-06-11",
+          "excerpts": [
+            "As logical replication reliably handles row-level changes, it's crucial to understand other specific limitations and behaviours. Specifically:\n* Sequences are not replicated. While they are used to generate the value on the publisher, and their value advances there, the corresponding sequence (if it exists) on the subscriber won't be updated.\n* Other database objects won't be replicated. While it might be understandable for views, stored procedures, triggers, and rules, you also can't rely on it for materialized views.\n* Special consideration (similar to schema changes) must be paid to user-defined data types. If a replicated table uses a user-defined type (e.g., a column using an ENUM ), the type must already be available on the subscriber(s) and have exactly the same name and structure. As ENUM s are represented as ordered sets, even the order of the values matters.\n\nLiving with Logical Replication"
+          ]
+        },
+        {
+          "url": "https://www.postgresql.fastware.com/blog/postgresql-replication-options-for-enterprise-high-availability",
+          "title": "PostgreSQL replication: Options for enterprise high availability",
+          "publish_date": "2026-10-08",
+          "excerpts": [
+            "Logical replication does not replicate everything automatically. Key limitations include:\n* Schema changes and DDL are not replicated , so changes such as ALTER TABLE must also be applied to subscribers.\n* Sequence data is not replicated.\n* Large objects are not replicated.\n* Views, materialized views, and foreign tables cannot be replicated as ordinary published tables.\nCheck the restrictions for your PostgreSQL version before relying on logical replication for a particular workload.\n\nSynchronous and asynchronous replication\n\nSynchronous and asynchronous replication differ in when PostgreSQL confirms a transaction is committed. The choice affects both data consistency and performance.\n* Asynchronous replication confirms the commit once the primary server has written it locally. This reduces latency, but creates a window where committed data could be lost if the primary fails before the replica receives it."
+          ]
+        },
+        {
+          "url": "https://tomodahinata.com/en/blog/postgresql-logical-replication-cdc-zero-downtime-upgrade-guide",
+          "title": "PostgreSQL logical replication in practice (publish/subscribe, CDC, cross-version zero-downtime major upgrade, v18) | Tomoda Hinata — SaaS/DX",
+          "publish_date": "2026-06-22",
+          "excerpts": [
+            "3. Most important: what isn't replicated\n\nLogical-replication incidents almost all come from not knowing \"what isn't replicated.\" Let me accurately grasp the official constraints.\n\n⚠ DDL (schema changes) isn't replicated\n\nThe database schema and DDL commands are not replicated. The initial schema can be copied by hand using pg_dump --schema-only . Subsequent schema changes would need to be kept in sync manually.\nThat is, even if you ALTER TABLE on the publisher, it's not reflected on the subscriber. Moreover, the official docs show an important order:\nIf the schema changes on the publisher and data arrives that doesn't fit the subscriber's table definition, replication will error out until the schema is updated. In many cases, intermittent errors can be avoided by applying additive schema changes to the subscriber first.\n→ Add columns in the order \"subscriber first → publisher after.\"\n\n⚠ Sequences aren't replicated (the switchover landmine)\n\nSequence data is not replicated. The data in serial / identity columns is replicated as part of the table, but the sequence itself would still have the start value on the subscriber. … If you intend a switchover or failover, you need to update the sequences to the latest values.\nThis is the pitfall that most stabs people at upgrade switchover (handled in §4).\n\n⚠ UPDATE/DELETE needs a primary key (replica identity)\n\nLogical replication is based on the \"replication identity (usually the primary key).\" A table without a primary key or an explicit REPLICA IDENTITY can't replicate UPDATE/DELETE (INSERT is OK). An appropriate primary key on all tables — this is a design premise.\n\nOther constraints\n\n* Large objects aren't replicated (no workaround; store them in regular tables).\n* Only tables are targets ( views, materialized views, and foreign tables error ).\n* Partitioned tables are by default replicated from the leaf partitions (changeable with publish_via_partition_root )."
+          ]
+        },
+        {
+          "url": "https://www.artie.com/glossary/logical-replication",
+          "title": "Logical Replication: How It Works, Compared with Physical Replication",
+          "publish_date": null,
+          "excerpts": [
+            "When to use which: physical replication for failover and read replicas, where an exact copy is the point. Logical replication when the target differs from the source in version, scope, or engine.\n\n## Logical replication use cases\n\n- Change data capture – CDC pipelines write the decoded stream to Snowflake, BigQuery, Redshift, or Kafka.\n- Major version upgrades – a PostgreSQL 13 publisher can feed a PostgreSQL 17 subscriber, and cutover is a connection switch instead of an in-place pg\\_upgrade outage.\n- Selective replication – one tenant's tables, or a column list that excludes PII.\n\n## Logical replication limitations\n\nLogical replication carries row changes for published tables and little else. It does not carry:\n\n- DDL – schema changes are applied to the subscriber separately. A column added on the publisher stops apply until the subscriber has it.\n- Sequences – not replicated through PostgreSQL 18. PostgreSQL 19 adds on-demand sync with REFRESH SEQUENCES.\n\nOther gaps:\n\n- Replica identity is required – `UPDATE` and `DELETE` locate rows by primary key by default. A published table with neither a key nor a `REPLICA IDENTITY` setting rejects updates and deletes.\n- Unchanged `TOAST` values are omitted – large out-of-line values an update did not touch are not sent unless the table uses `REPLICA IDENTITY FULL`.\n- Conflicts halt apply – a unique violation on the subscriber stops replication until resolved.\n- `WAL` retention – a stalled consumer pins `WAL` on the publisher. A slot can also lag when `WAL` grows from activity outside the publication.\n\n## Logical replication best practices\n\n- Cap retained WAL. `max_slot_wal_keep_size` (PostgreSQL 13+) limits WAL per slot. Past it, the slot is invalidated and needs a full resync, which trades a resync for a full disk."
+          ]
+        },
+        {
+          "url": "http://www.aicassindra.com/blogs/databases/logical_replication_use_cases.html",
+          "title": "Postgres Logical Replication Use Cases, in depth: upgrades, filtered feeds, consolidation, tenant moves, bidirectional sync and their limits — Belgavi.AI Lab",
+          "publish_date": "2026-10-02",
+          "excerpts": [
+            "Some are applied or skipped and the stream continues; insert_exists , update_exists and multiple_unique_conflicts raise an error and stop apply until you intervene. There is no built-in last-writer-wins or merge. Make bidirectional safe by partitioning ownership: each node writes only its own region's rows or its own key ranges, so conflicts cannot happen by construction.\n\nWhat it does not do\n\n* Not replicated or not suited | Consequence | What to do\n* DDL (CREATE, ALTER, DROP) | Schema drift stops apply on missing columns | Change subscriber first, then publisher; automate both\n* Sequence values | Duplicate keys after cutover | Copy with setval at cutover\n* Large objects | Silently missing on subscriber | Store as bytea or migrate separately\n* High availability by itself | Subscriber is not a synchronous standby | Use physical replication for HA"
+          ]
+        },
+        {
+          "url": "https://ex-em.com/en/academy/PostgreSQL-Replication-1",
+          "title": "PostgreSQL Replication - 종류 - EXEM",
+          "publish_date": "2026-01-28",
+          "excerpts": [
+            "* Tables must have a primary key or unique key\n* No bidirectional replication\n* Sequences, large objects, materialized views, partition root tables, and foreign tables are not supported\n* Supported only for DML operations; DDL must be run manually\n* If replicated data conflicts with a constraint, replication stops and can resume only after the cause of the conflict is resolved\n\n Other replication\n\nBesides the replication methods described above, there are various other methods, as follows.\n* Trigger-Based Primary-Standby Replication\n* SQL-Based Replication Middleware\n* Asynchronous Multimaster Replication\n* Synchronous Multimaster Replication\nIn addition to the replication features PostgreSQL provides by default, there are many commercial solutions that support replication. (See the table below)\nnotion image"
+          ]
+        },
+        {
+          "url": "https://docs.aws.amazon.com/prescriptive-guidance/latest/migration-databases-postgresql-ec2/logical-replication.html",
+          "title": "Logical replication - AWS Prescriptive Guidance",
+          "publish_date": null,
+          "excerpts": [
+            "Logical replication\n\nLogical replication is row-level replication. You can set up logical replication between primary and secondary databases. Logical replication supports INSERT, UPDATE, DELETE, and TRUNCATE operations, but it doesn't support DDL operations such as CREATE, ALTER, and DROP.\n\nArchitecture\n\nThe following diagram shows the architecture for setting up HADR for your on-premises PostgreSQL database on Amazon EC2 by using logical replication.\n<Logical replication architecture>\nIn both physical and logical replication, you don't have the automatic failover option that you have in Amazon RDS and Amazon Aurora. However, you can use Patroni and etcd for automatic failover management.\n\nLimitations\n\nWe recommend that you consider the following limitations of using logical replication before starting your migration:\n1. The schema/DDL isn't replicated.\n2. Tables must have a primary key or unique key.\n3. Sequences aren't replicated."
+          ]
+        },
+        {
+          "url": "https://www.postgresql.org/docs/current/logical-replication.html",
+          "title": "PostgreSQL: Documentation: 19: Chapter 29. Logical Replication",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "* Replicating between different major versions of PostgreSQL.\n* Replicating between PostgreSQL instances on different platforms (for example Linux to Windows).\n* Giving access to replicated data to different groups of users.\n* Firing triggers for individual changes as they arrive on the subscriber.\n\nThe subscriber database behaves in the same way as any other PostgreSQL instance and can be used as a publisher for other databases by defining its own publications. When the subscriber is treated as read-only by an application, there will be no conflicts from a single subscription. On the other hand, if there are other writes done either by an application or by other subscribers to the same set of tables, conflicts can arise."
+          ]
+        },
+        {
+          "url": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_MultiAZDBCluster_LogicalRepl.html",
+          "title": "Setting up PostgreSQL logical replication with Multi-AZ DB clusters for Amazon RDS",
+          "publish_date": null,
+          "excerpts": [
+            "Limitations and recommendations\n\nThe following limitations and recommendations apply to using logical replication with Multi-AZ DB clusters running PostgreSQL version 16:\n* You can use only writer DB instances to create or drop logical replication slots. For example, the CREATE SUBSCRIPTION command must use the cluster writer endpoint in the host connection string.\n* You must use the cluster writer endpoint during any table synchronization or resynchronization. For example, you can use the following commands to resynchronize a newly added table:\nPostgres=>ALTER SUBSCRIPTION {{subscription-name}} CONNECTION host={{writer-endpoint}}\nPostgres=>ALTER SUBSCRIPTION {{subscription-name}} REFRESH PUBLICATION"
+          ]
+        },
+        {
+          "url": "https://aws.amazon.com/blogs/database/logical-replication-improvements-in-amazon-rds-for-postgresql-18",
+          "title": "Logical replication improvements in Amazon RDS for PostgreSQL 18 | AWS Database Blog",
+          "publish_date": "2026-07-07",
+          "excerpts": [
+            "If you run PostgreSQL logical replication in production, you have likely run into the same operational gaps. Generated columns are not included in the replication stream, so subscribers never receive their values. Replication conflicts halt the apply worker and surface in the server log without enough detail to identify the cause. Replication slots left behind by decommissioned subscribers continue to retain write-ahead log (WAL) files until disk usage triggers an alert."
+          ]
+        },
+        {
+          "url": "https://cloud.net.sa/en/blog/postgresql-logical-replication-guide",
+          "title": "PostgreSQL Logical Replication: A Live Standby Without Downtime | CLOUD",
+          "publish_date": "2026-10-31",
+          "excerpts": [
+            "Physical replication sends the WAL as is, so the standby becomes a byte-for-byte copy of the primary. That means the same major version and architecture, and the standby stays read-only. The upside is that you never think about it: every new table, index and sequence arrives on its own.\nLogical replication decodes the WAL into logical operations (insert, update or delete on a specific row) and sends them to the subscriber, which applies them as ordinary transactions. The subscriber can therefore hold extra tables of its own, different indexes and a newer version. The price is that a few things do not travel, which we cover below.\n* Criterion | Physical | Logical\n* Unit of transfer | WAL blocks | Row changes\n* Different major version | Not possible | Possible\n* Subset of tables | No, whole cluster | Yes, table by table\n* Writes on the second server | Blocked | Allowed on other tables\n* Schema changes (DDL) | Replicated | Not replicated"
+          ]
+        },
+        {
+          "url": "https://www.postgresql.org/docs/current/different-replication-solutions.html",
+          "title": "PostgreSQL: Documentation: 19: 26.1. Comparison of Different Solutions",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "A standby server can be implemented using file-based log shipping ( Section 26.2 ) or streaming physical replication (see Section 26.2.5 ), or a combination of both. For information on hot standby, see Section 26.4 . Logical Replication Logical replication allows a database server to send a stream of data modifications to another server. PostgreSQL logical replication constructs a stream of logical data modifications from the WAL. Logical replication allows replication of data changes on a per-table basis. In addition, a server that is publishing its own changes can also subscribe to changes from another server, allowing data to flow in multiple directions. For more information on logical replication, see Chapter 29 ."
+          ]
+        },
+        {
+          "url": "https://monpg.app/blog/postgresql-logical-replication-guide",
+          "title": "PostgreSQL Logical Replication — Practical Guide | MonPG",
+          "publish_date": "2025-06-03",
+          "excerpts": [
+            "Logical replication is more flexible than physical and more fragile. Use it when you need partial replication, cross-version, or selective sync. Don't use it for HA.\nReplication and WAL\nLogical replication is one of those Postgres features that gets pitched as the answer to many things. Sometimes it is. Often it is the wrong tool, and the team finds out three months in when the replication slot has fallen behind by 200GB.\nHere is the framing I use.\n\nWhat it actually is\n\nLogical replication ships SQL-level changes ( INSERT , UPDATE , DELETE ) from a publisher to a subscriber. The subscriber applies them as if it had received the SQL itself. Compared to physical replication (streaming WAL), logical:\n* Replicates per-table, not per-cluster.\n* Works across Postgres major versions.\n* Allows DDL and writes on the subscriber (which is dangerous, but possible).\n* Does not preserve transaction boundaries from the publisher in all cases.\n* Does not replicate sequences, large objects, or some system tables.\nThe last point catches people. Sequences are not replicated; you have to handle them yourself during failover or reset.\n\nSetting it up\n\n-- On the publisher\nCREATE PUBLICATION my_pub FOR TABLE orders, customers, order_items;\n\n-- On the subscriber\nCREATE SUBSCRIPTION my_sub\n  CONNECTION 'host=publisher dbname=monpg user=replicator password=...'\n  PUBLICATION my_pub;\nThe subscriber takes a snapshot of the publisher's data, replicates it, then streams changes ongoing.\nThe publisher's wal_level must be logical . The subscriber needs the schema to exist (with appropriate columns and types). Replication will fail if a column is missing on either side.\n\n...\n\n1. High availability. Logical replication has higher latency, more failure modes, and worse operational ergonomics for failover than physical streaming. For HA replicas, use streaming replication.\n2. Large initial data sync. The initial copy on subscription start uses standard SQL COPY over the network. For TB-scale tables, this can take many hours, during which the publisher is generating WAL that the subscriber will need to catch up on. The catch-up sometimes never happens.\nFor large initial syncs, the right pattern is: take a base backup of the publisher, restore it on the subscriber to provide the initial state, then attach logical replication to catch up.\n3. Heavy write workloads. Logical replication serializes through a single replication worker by default. On a hot table with very high write throughput, the worker becomes a bottleneck. Postgres 14+ supports streaming + parallel apply, but it is not a free lunch.\n4. Anything that depends on transaction boundaries across multiple tables. Logical replication groups changes by transaction, but the apply order on the subscriber is not always the original order. For workloads where ordering matters, this breaks invariants.\n\nThe failure modes\n\nThings I have seen go wrong:\nSubscriber falls behind, slot grows huge. The publisher's pg_replication_slots shows the slot is active but the lag in bytes is enormous. WAL on the publisher cannot be recycled, disk fills.\nSELECT slot_name, active,\n  pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS lag\nFROM pg_replication_slots;\nFix: investigate why the subscriber cannot keep up. Usually it is a single hot table that the apply worker can not process in real time.\nSchema drift. A column added on the publisher but not the subscriber → replication errors out."
+          ]
+        },
+        {
+          "url": "https://cmdmemo.com/sql/logical-replication",
+          "title": "PostgreSQL Logical Replication | CmdMemo",
+          "publish_date": "2026-08-12",
+          "excerpts": [
+            "The built-in pgoutput path decodes changes on a publisher and applies them to subscriber tables by name. It can cross major versions and operating systems and can select data, unlike physical streaming replication. It does not reproduce the publisher cluster, database roles, DDL, sequences, large objects, or every relation type. On PostgreSQL 18, the publisher needs wal_level=logical and enough replication slots and WAL senders; the subscriber needs enough logical replication workers, active replication origins, and general worker processes. Most capacity settings require a restart, so size them for subscriptions plus initial table-sync and parallel-apply workers.\nReview both sides before provisioning Copy\n-- Publisher; wal_level changes take effect after restart.\nSHOW wal_level;\nSHOW max_replication_slots;\nSHOW max_wal_senders;"
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        },
+        {
+          "name": "sku_additional_search_results",
+          "count": 10
+        }
+      ],
+      "metadata": null,
+      "session_id": "session_489905447dfcba44658a2bf90340c1ae"
+    }
+  }
+}
