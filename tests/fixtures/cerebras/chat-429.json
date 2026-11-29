@@ -1,0 +1,21 @@
+{
+  "name": "chat-429",
+  "source": "Recorded by T004 on 2026-11-27: the answer of the provider to request 123 of the burst of the extraction workload, in eval/reports/pre-m1-provider-throughput.md, section \"Overload behavior with admission control off\". The header `x-ratelimit-remaining-tokens-minute` was not sent.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 429,
+    "headers": {
+      "retry-after": "59"
+    },
+    "body": {
+      "message": "Tokens per minute limit exceeded - too many tokens processed.",
+      "type": "too_many_tokens_error",
+      "param": "quota",
+      "code": "token_quota_exceeded"
+    }
+  }
+}

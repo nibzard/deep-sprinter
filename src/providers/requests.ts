@@ -5,7 +5,14 @@ import { CONTRACT_LIMITS } from '../service/validation/limits';
 import { text } from '../service/validation/primitives';
 import { SourceSnapshotSchema } from '../service/validation/schemas';
 import { ProviderError, type ProviderCallSite } from './errors';
-import type { BranchInput, ClassificationInput, ExtractionInput, JudgmentInput, ScoreInput } from './index';
+import type {
+  BranchInput,
+  ClassificationInput,
+  ExtractionInput,
+  ExtractionPassage,
+  JudgmentInput,
+  ScoreInput,
+} from './index';
 import { isSourceUrl } from './sources';
 
 /** Upper bounds of a request to an adapter. A request above a bound is an `invalid_input` error. */
@@ -43,6 +50,7 @@ const CONTEXT_SUMMARY = field(PROVIDER_LIMITS.contextSummaryChars);
 const CLASSIFICATION_TEXT = field(PROVIDER_LIMITS.classificationTextChars);
 const CLAIM = field(PROVIDER_LIMITS.claimChars);
 const PASSAGE = field(PROVIDER_LIMITS.passageChars);
+const IDENTIFIER = field(CONTRACT_LIMITS.idChars);
 
 function invalidInput(site: ProviderCallSite, detail: string, message: string): ProviderError {
   return new ProviderError('invalid_input', { ...site, detail, message });
@@ -133,8 +141,17 @@ export function parseExtractRequest(request: unknown, site: ProviderCallSite): r
   );
 }
 
-/** Checks an `ExtractionInput`. Each source must pass `SourceSnapshotSchema`. */
-export function parseExtractionInput(input: unknown, site: ProviderCallSite): ExtractionInput {
+/**
+ * An `ExtractionInput` after its check. The list of passages is there also when the input stated none: it is empty
+ * then, so that an adapter needs no check for the member.
+ */
+export type ParsedExtractionInput = ExtractionInput & { readonly passages: readonly ExtractionPassage[] };
+
+/**
+ * Checks an `ExtractionInput`. Each source must pass `SourceSnapshotSchema`. Each passage must name a source of
+ * `sources`, and its text must have at most `PROVIDER_LIMITS.passageChars` characters.
+ */
+export function parseExtractionInput(input: unknown, site: ProviderCallSite): ParsedExtractionInput {
   const record = requireObject(site, 'input', input);
   const question = requireText(site, 'input.question', record.question, TOPIC);
   const objective = requireText(site, 'input.objective', record.objective, OBJECTIVE);
@@ -153,7 +170,30 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Ex
   if (new Set(sources.map((source) => source.id)).size !== sources.length) {
     throw invalidInput(site, 'input.sources', 'input.sources must have one snapshot for each source identifier.');
   }
-  return Object.freeze({ question, objective, sources });
+  // The member is optional in the input.
+  const stated = record.passages;
+  if (stated !== undefined && !Array.isArray(stated)) {
+    throw invalidInput(site, 'input.passages', 'input.passages must be a list of passages.');
+  }
+  const passages: ExtractionPassage[] = ((stated ?? []) as unknown[]).map((value, index): ExtractionPassage => {
+    const detail = `input.passages[${index}]`;
+    const passage = requireObject(site, detail, value);
+    return {
+      sourceId: requireText(site, `${detail}.sourceId`, passage.sourceId, IDENTIFIER),
+      text: requireText(site, `${detail}.text`, passage.text, PASSAGE),
+    };
+  });
+  const known = new Set(sources.map((source) => source.id));
+  for (const [index, passage] of passages.entries()) {
+    if (!known.has(passage.sourceId)) {
+      throw invalidInput(
+        site,
+        `input.passages[${index}].sourceId`,
+        `input.passages[${index}].sourceId must be the identifier of a source of input.sources.`,
+      );
+    }
+  }
+  return Object.freeze({ question, objective, sources, passages });
 }
 
 export function parseBranchInput(input: unknown, site: ProviderCallSite): BranchInput {

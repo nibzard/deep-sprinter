@@ -433,3 +433,121 @@ Open questions:
 - `SearchRequest` has one query and no objective. The documentation of Parallel recommends 1 to 3 short keyword queries and a goal-style `objective`. The live validation (T021) can show whether one query gives results of the same quality. A change of the port is the work of the task that owns it.
 - The provider states `acquired_at` for a page of an extraction. The adapter does not read it, and the time of retrieval is the clock of the adapter. The live validation (T021) can compare the two values.
 - The scheduler reads the delay from the error in the process of the call. A scheduler that reads the record of the attempt after a restart finds no delay.
+
+### Qwen research model adapter
+
+Built on 2026-11-29 (task T018). `src/providers/generation` has the `ResearchModel` of spec.md §9 on a model of constrained JSON generation. `src/providers/cerebras` has the hosted adapter for `qwen-3.8-27b` of Cerebras (spec.md §3, §5.1). The same interface admits a self-hosted generation adapter. Such an adapter needs only a provider name and `complete(request, context)`. A fake Hypertext Transfer Protocol (HTTP) server on the loopback interface answers each test, and no test reaches a network. The live smoke of T018 made one call of each operation to the deployed model, and one more call of extraction. The [research notes on the Qwen adapter](/notes/2026-11-29-t018-qwen-research-model-adapter.md) have the sources, the commands and the open questions.
+
+Layout:
+
+- `src/providers/generation/roles.ts` has `RESEARCH_ROLE_LIMITS`, the table of limits of spec.md §5.1. Each role states its efforts, its limit of completion tokens and the operation of the attempt ledger.
+- `src/providers/generation/schemas.ts` has the contracts of the three answers and `jsonSchemaOf`.
+- `src/providers/generation/prompts.ts` has the system message and the user message of each operation.
+- `src/providers/generation/answers.ts` checks the JSON of each answer. It makes the plan, the claims and the result of an analysis.
+- `src/providers/generation/index.ts` has `GenerationModel`, `readAnswer`, `repairRequestOf` and `createResearchModel`. `createResearchModel(generation)` gives `plan`, `extract` and `analyze` on any `GenerationModel`.
+- `src/providers/cerebras/contract.ts` has the configuration, `MEASURED_CEREBRAS_CONFIGURATION` and the body of a request. It also has the estimate of the prompt tokens, the reservation and the rules of a strict schema.
+- `src/providers/cerebras/http.ts` reads an answer that is JSON and an answer that is a stream of server-sent events.
+- `src/providers/cerebras/index.ts` has `createCerebrasResearchModel(options)`. The options are `apiKey`, and the optional `configuration`, `ledger`, `now` and `fetch`.
+- `src/providers/requests.ts` accepts an optional member `passages` on `ExtractionInput`. A passage has the identifier of its source and its text.
+- `tests/fixtures/cerebras` has 9 answers: 2 that T004 recorded, 3 that are scripted and 4 that the live smoke recorded. `tests/providers.cerebras.test.ts` has 109 tests.
+
+Decisions:
+
+- The roles `planning`, `extraction` and `branch_analysis` serve `plan`, `extract` and `analyze`. The four other roles of the table are for a caller of `complete`, for example a caller of reasoning.
+- Each call sends `reasoning_effort` and `max_completion_tokens` with the values of its row of the table. An omitted field makes the model reason at the effort `high`, and an omitted limit reserves 16,384 tokens (T004).
+- Two roles have two efforts in the table. The configuration states the effort that a call sends: `none` for the extraction and `low` for the gap analysis, as T004 measured. The other roles have one effort, which is not configuration.
+- The adapter sends the request itself with the client of the runtime. It needs no package of the provider. The request states `model`, `messages`, `reasoning_effort`, `max_completion_tokens`, `temperature`, and `stream` with `stream_options.include_usage`. It states `response_format` with `type: json_schema`, `strict: true`, the `name` of the schema and the schema.
+- The request states none of `enable_thinking`, `thinking_budget`, `preserve_thinking`, `disable_reasoning` and `reasoning_format`. T004 measured that the first three give HTTP 400, and that `reasoning_format: "raw"` moves the reasoning into the content.
+- Before a call, the adapter checks the name of the schema and the schema against the rules that T004 measured. The root is an object with properties. Each object has `additionalProperties: false`. Each array has one schema for its items. The adapter refuses 14 keywords, each `$ref`, and a nesting depth above 10. A defect gives `adapter_error` with `sent: false` before the call, so the ledger has no attempt and no uncertain charge for it.
+- The depth rule counts a schema that has schemas below it: an object, an array or a union. The root is the level 1. T004 accepted 10 such levels and refused 12. The adapter refuses 11 and more.
+- The conversion of zod 4.6.7 can state only `$ref` and `const` of the 14 keywords. The other 12 entries are rules that T004 measured, and a test states each one as JSON.
+- The measured configuration asks for a stream. A chunk states its text in `delta.content`. The schema of a message and of `delta` names `content` only, so the adapter drops each other member before it reads a chunk. The finish reason is that of the last chunk that states one. The usage is that of the last chunk that states one.
+- The provider states the usage in the chunk that states the finish reason. The reasoning tokens are a part of the completion tokens, and `completion_tokens_details.reasoning_tokens` states their count.
+- An answer is complete only when the finish reason is `stop`. The finish reason `length` means that the answer stopped at the limit of the tokens. Each other finish reason, and a missing one, means that the answer ended before it was complete.
+- An incomplete answer gives `invalid_response` with the detail `answer.finish_reason`. Text that is not JSON gives `invalid_response` with the detail `answer.content`. Each error keeps the usage and the estimated charge of the answer, because the provider charged for its tokens.
+- The adapter makes at most one repair. The repair is a second HTTP request and a second attempt in the ledger. It has the role, the limit and the schema of the first request. It repeats the messages of the first request. It adds the JSON of the refused answer as an assistant message, and then one user message. That message states the defect and the change, and it asks for JSON only.
+- An answer that is incomplete or that is not JSON is of no use to the model, so a repair does not show it. The reasoning of the model is in no message, result, error or record of the adapter.
+- A plan needs at least one required question and at least one branch. A branch needs at least one query, and it must serve at least one required question by a number of the answer. Each query must be a valid search request by the rule of the port, so a query above 4,000 characters is a defect. The model states no identifier. The adapter gives `rq-1`, `branch-1` and so on.
+- One repair states at most four defects. The error has the member of the first defect, and it states each defect and each change.
+- The prompt asks for 1 to 6 required questions, for 1 to 5 branches and for 1 to 4 queries in a branch. The schema has no bound on these counts, and the adapter does not bound them. The limit of the completion tokens bounds the answer, and the scheduler caps the plan.
+- The input of `extract` states the text of each passage. The prompt puts each passage under the number of its source, and it asks for a copy of the passage as the quote. The adapter leaves out a claim in three cases. Its text or its quote is above a bound of the evidence ledger, which is 1,000 characters. Its number names no source. Its quote does not occur in a passage of its source.
+- A claim that the adapter leaves out causes no repair, and the other claims stay. A claim with a member of another type causes one repair. The prompt asks for at most 10 claims, and the schema has no bound on the count. An input without passages causes no check of the quotes. The evidence ledger makes that check when a claim enters it.
+- The prompt asks for at most 5 follow-up queries, and each one must be a valid search request. The notes have at most 1,000 characters. The adapter gives the notes and the queries to its caller, and it records the usage. It keeps no reasoning (spec.md §5.1).
+- Each call goes through `createProviderCaller`. The caller ends the call at the earlier one of two limits: the deadline of the stage, and the limit of the configuration. The limit of the configuration is 30 seconds. Each HTTP request is one attempt in the ledger. The adapter does not retry, and it does not wait.
+- Each HTTP status gives the code of the mapping that T019 made. A 429 gives `rate_limited`. A 401 and a 403 give `authentication_failed`. A 408 gives `timeout`. A 5xx and a failed connection give `provider_unavailable`. Each other 4xx gives `provider_rejected`. Each other status gives `invalid_response`. The adapter imports `httpFailureCode` and `retryAfterMsOf` from `src/providers/parallel/http.ts`, so the two adapters agree.
+- The adapter states the header `retry-after` of an answer that is not a success as the member `retryAfterMs` of the `ProviderError`. So a later task reads the delay of a 429 from the error. A number of seconds and an HTTP date are valid. The adapter reads its clock only for that date.
+- An answer of success whose body cannot be read gives `provider_unavailable`. An answer that is not a success and whose body cannot be read gives the code of its status. A call that was sent and failed keeps its reservation in the ledger as an `uncertain` charge.
+- A malformed key or configuration gives `adapter_error` with the operation `configure` and `sent: false`. The key must have 1 to 4,096 visible characters of American Standard Code for Information Interchange (ASCII). The adapter sends it in the header `authorization` and states it nowhere else. A message of an error replaces the key by `[redacted]`.
+- The provider states no charge in an answer. The adapter computes an estimate from the tokens and the price list. A reservation covers the estimate of the prompt and the limit of the completion tokens.
+- The estimate of the prompt counts 128 tokens for the template of the chat and 8 for each message. It also counts the JSON of the schema and the text of each message. Three ASCII characters give one token, and a character of another script gives two tokens.
+
+The live smoke of 2026-11-29, from 02:31 to 02:32 Coordinated Universal Time (UTC). The worker sent the requests of this adapter to the deployed model `qwen-3.8-27b`, with the `system_fingerprint` `fp_ff5ec369fa997e38c79b`. Each request had temperature 0.2 and a stream. Each answer had HTTP 200 and the finish reason `stop`, and no call needed a repair. The four requests cost 5,561 micro-USD in estimate, which is $0.0056. The passage is public documentation text that the workloads of T004 use (`eval/spikes/lib/workloads.ts`). The question, the objective and the context are about that passage.
+
+| Call | `reasoning_effort` | `max_completion_tokens` | Name of the schema | Prompt tokens, estimate / reported | Completion tokens (reasoning) | Time to the headers / to the end of the call |
+| --- | --- | --- | --- | --- | --- | --- |
+| `plan` | low | 2,048 | `research_plan` | 694 / 608 | 989 (497) | 364 / 911 ms |
+| `extract`, first form of the prompt | none | 1,536 | `evidence_extraction` | 829 / 711 | 382 (0) | 281 / 467 ms |
+| `analyze` | low | 2,048 | `branch_analysis` | 543 / 469 | 384 (248) | 341 / 535 ms |
+| `extract`, final form of the prompt | none | 1,536 | `evidence_extraction` | 928 / 786 | 264 (0) | 441 / 556 ms |
+
+- The deployed model accepted these settings. `response_format` had `type: json_schema` and `strict: true` in a stream. Each request had the effort and the limit of its row. The model accepted the three schemas. Each has a root object with `additionalProperties: false`. They state arrays of objects and of text, a number with `minimum` and `maximum`, and an integer with `minimum` and `maximum`.
+- A script compared the body that the adapter builds with the body of each recorded request. The bodies are equal for the plan, for the analysis and for the second extraction. The first extraction answered an earlier form of the prompt.
+- The effort `none` gave no reasoning event and 0 reasoning tokens. The effort `low` gave 54 reasoning events for the plan and 25 for the analysis. The transport of the smoke removed each one before the adapter read the stream.
+- The estimate of the prompt stayed above the tokens that the provider reported. It was 14 to 18 percent higher in the four calls.
+- The first extraction gave 5 claims. Two quotes had "..." in the place of words of the passage, so the adapter left out their claims and kept 3. The prompt then got a rule with an example of that defect. The second extraction gave 4 claims, and each quote was a continuous span of the passage. Each result is one sample.
+- The headers of each answer state the limits of the account: 450 requests per minute, 27,000 per hour and 648,000 per day. They state 150,000 tokens per minute, 9,000,000 per hour and 216,000,000 per day.
+- The call of the plan took 911 ms. T004 measured 587 ms at the median (p50) and 708 ms at the 95th percentile (p95) for the planning. That prompt had 322 tokens, and this prompt had 608 tokens. One call is not a measurement.
+
+The latency of the nine role groups of T004 is the reference for a call of this adapter. Each group had 12 requests on 4 streams, and each gave 12 valid answers of 12. The time to the end of the answer was 350 to 809 ms at p50 and 564 to 2,966 ms at p95. The three columns are p50, p95 and the maximum.
+
+| Task of spec.md §5.1 | Effort | Limit of completion tokens | Time to the end of the answer, ms |
+| --- | --- | --- | --- |
+| Query expansion | none | 512 | 350 / 564 / 570 |
+| Research planning | low | 2,048 | 587 / 708 / 712 |
+| Evidence extraction | none | 1,536 | 441 / 587 / 666 |
+| Evidence extraction | low | 1,536 | 637 / 713 / 724 |
+| Branch analysis | low | 2,048 | 619 / 717 / 748 |
+| Gap analysis | low | 2,048 | 676 / 906 / 983 |
+| Gap analysis | medium | 2,048 | 781 / 943 / 973 |
+| Contradiction resolution | medium | 4,096 | 622 / 883 / 992 |
+| Exceptional hard reasoning | high | 8,192 | 809 / 2,966 / 3,584 |
+
+Parts that remain unverified. Each item needs more calls to the live application programming interface (API).
+
+- The repair on the live API. No live call needed a repair, so the deployed model has not read the text of a repair.
+- A truncated answer, a 429, a 5xx, a 401 and a cut stream on the live API, in answer to a request of this adapter. T004 recorded the 429 and the 400 of the fixtures, in answer to other requests. The truncated answer, the 503 and the stream are scripted.
+- The latency with the prompts of this adapter: one sample for each operation.
+- The effort `low` for the extraction and the effort `medium` for the gap analysis. The smoke used `none` and `low`.
+- An answer that is not a stream. The measured configuration asks for a stream, and the reader of an answer that is JSON has scripted answers only.
+- The share of claims that a passage does not support, and the share of answers that need a repair. One extraction gave 2 quotes with "..." in 5.
+
+Evidence:
+
+- `tests/providers.cerebras.test.ts` has 109 tests and 1,115 calls of `expect()`. A fake HTTP server on the loopback interface answers each request. In a test, the client of the runtime accepts only a call to the loopback interface. A check after each test proves that no test tried another host.
+- Acceptance item 1: each request has `response_format` with `strict: true`. A truncated answer gets one repair. A second truncated answer ends the call, with no third request. Text that is not JSON gets one repair without an assistant message. An answer of another form gets one repair that shows the model its JSON.
+- Acceptance item 2: one test reads the table of limits of the adapter and compares it with spec.md §5.1, role by role.
+- Acceptance item 3: a request states `reasoning_effort` and none of the fields that T004 refused. One test gives a stream that carries reasoning to the adapter, and it proves that the reasoning is in no result, error, message or record.
+- Acceptance item 4: the fake server answers a success, a truncated answer, a 429, a 400 and a 5xx. A raw TCP server cuts the body of one answer.
+- `tests/providers.test.ts` needs no change and passes its 256 tests. `tests/providers.parallel.test.ts` needs no change and passes its 108 tests. The three files pass 473 tests together.
+- A mutation check changed one rule at a time in 358 places of 10 files of `src/providers`. It changed 18 values of 9 files under `tests/fixtures/cerebras`. 372 of the 376 changes made at least one test fail. Two changes removed an export of the barrel, so the test file did not load. Two changes made no test fail, and each has a reason from the inputs of its value:
+  - `h19`: two lines of data of one event of a stream are joined without the newline between them. The data is JSON, and a newline between two lines of data is whitespace for the parser of JSON.
+  - `i48`: the condition of the repair checks that the error is a `ProviderError`. The member `refused` is set on the line before the only `throw` of that block, and that `throw` makes a `ProviderError`.
+- `bun run typecheck` passes. `bun run verify` passed on the tree of this result merged with the tip `4dab4aa` of the run. It ran 1,326 tests in 68 seconds with Docker Compose, and in 55 seconds with a private cluster.
+
+Work for later tasks:
+
+- T022: make the research model of Cerebras in `startWorker` for the live mode. Call `createCerebrasResearchModel({ apiKey, ledger, now })`. Read the key from the environment: `.env.example` names `CEREBRAS_API_KEY` and `RESEARCH_PROVIDER=cerebras`. Give the adapter the ledger and the clock of the process. Without a key, the construction throws the `adapter_error` of `configure`.
+- T023: the adapter bounds the form and the rule of each item, and it bounds no count. A plan can have more branches, and an analysis can have more follow-up queries, than the prompt asks for. The coordinator must cap them against the limits of the run (spec.md §4.6).
+- T024: the writer needs a call for text that is not JSON. `complete` always asks for JSON that agrees with a schema, and `readAnswer` refuses text that is not JSON. The table of limits has no row for the writer (spec.md §5.3).
+- T050: read the delay of a 429 from `ProviderError.retryAfterMs`. The adapter does not retry, so the policy of the retry wraps the adapter. The adapter ends each HTTP request after 30 seconds at the most, and a call with a repair can last 60 seconds.
+- T049: the adapter keeps no header of a rate limit. The charge of each call is an estimate, and it is `uncertain` after a failure. Add access to the headers of the last answer, as the Parallel adapter has with `lastHeaders()`.
+- T066: `createResearchModel(generation)` gives `plan`, `extract` and `analyze` on any `GenerationModel`. An adapter for a self-hosted model needs only `provider` and `complete`. It can reuse the prompts, the schemas and the checks of this module.
+
+Open questions:
+
+- The API accepted a reference to a definition of `$defs` and refused a recursive and an external reference (T004). The adapter refuses each `$ref`, because it does not resolve references. A contract with `$defs` needs a change of the rule.
+- The adapter refuses a depth of 11 and counts a union as a level. T004 measured only 10 and 12, and its probe has no union at the limit.
+- The estimate of the prompt is a heuristic. It was 14 to 18 percent above the reported tokens in 4 calls, and in 4 calls only.
+- A 429 states `retry-after` with 59 or 60 seconds (T004). A call that waits for that long can exceed the deadline of its stage. The scheduler decides (spec.md §7.2).
+- The account reserves the estimate of the prompt plus the limit of the completion, and 16,384 tokens at the most for the limit (T004). A call of the hard reasoning reserves 8,192 tokens and its prompt. The limit of 150,000 tokens a minute admits at most 18 such calls at once, and fewer with a longer prompt.
+- The header `x-ratelimit-remaining-tokens-hour` stated about 45,000,000 in each of the four answers. The header `x-ratelimit-limit-tokens-hour` states 9,000,000. One of the two headers has another meaning, so do not compute the use of the hour from the two.

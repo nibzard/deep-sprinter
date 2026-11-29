@@ -1,4 +1,5 @@
 import type {
+  EvidencePassage,
   ResearchDossier,
   SourceSnapshot,
 } from '../research/evidence/index';
@@ -41,10 +42,20 @@ export interface ExtractRequest {
   urls: string[];
 }
 
+/** The text of one passage of a source, as `ExtractionInput.passages` states it. */
+export type ExtractionPassage = Pick<EvidencePassage, 'sourceId' | 'text'>;
+
 export interface ExtractionInput {
   question: string;
   objective: string;
   sources: SourceSnapshot[];
+  /**
+   * The text of the passages to read. Each passage names a source of `sources`. A source snapshot has no text, so an
+   * adapter that sends the text to a hosted model needs the passages (spec.md §8.1). The member is optional: an
+   * adapter that reads the text from its own store, as the fixture adapter does, needs none. For a source that has no
+   * passage here, an adapter makes no check of the quotes: the evidence ledger makes it (spec.md §4.5).
+   */
+  passages?: ExtractionPassage[];
 }
 
 export interface ExtractionResult {
@@ -128,8 +139,10 @@ export interface ReportWriter {
 export * from './attempt-ledger';
 export * from './call';
 export * from './call-context';
+export * from './cerebras';
 export * from './errors';
 export * from './fixture';
+export * from './generation';
 export * from './local-corpus';
 export * from './parallel';
 export * from './requests';

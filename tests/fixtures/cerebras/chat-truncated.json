@@ -1,0 +1,39 @@
+{
+  "name": "chat-truncated",
+  "source": "Scripted on 2026-11-29 from the row `omitted` of the table of the section \"Reasoning effort at the extraction budget\" in eval/reports/pre-m1-provider-throughput.md (T004, 2026-11-27): 9 of 12 answers stopped at 1,536 completion tokens, and their JSON was not complete. The text of the answer is invented.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "chatcmpl-scripted",
+      "model": "qwen-3.8-27b",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\"claims\": [{\"source\": 0, \"quote\": \"The agency reports on-time performance as the share of trips that arrive within five minutes of the schedule.\", \"text\": \"On-time performance is the share of trips that arrive within five minutes of the schedule.\"}, {\"source\": 0, \"quote\": \"Headway reliability meas"
+          },
+          "finish_reason": "length"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 421,
+        "completion_tokens": 1536,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    }
+  }
+}
