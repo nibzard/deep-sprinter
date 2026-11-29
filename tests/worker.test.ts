@@ -1,0 +1,2896 @@
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type TaskContext, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
+import pg from 'pg';
+import { PASSAGE_TEXT_CHARS, type SourceCapture } from '../src/research/evidence/index';
+import type { ResearchPlan } from '../src/research/runs/index';
+import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
+import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
+import {
+  DEFAULT_FIXTURE_SET,
+  FIXTURE_MODE_LABEL,
+  FixtureModeRefusedError,
+  MEASURED_CEREBRAS_CONFIGURATION,
+  ProviderError,
+  canonicalizeUrl,
+  excerptSnapshotOf,
+  type CallContext,
+  type CerebrasResearchModel,
+  type ExtractionInput,
+  type ParallelSearchProvider,
+  type ProviderAttemptLedger,
+  type SearchResult,
+} from '../src/providers/index';
+import {
+  ServiceError,
+  createResearchService,
+  type CreateRunInput,
+  type DeploymentConfiguration,
+  type ResearchOperations,
+  type ResearchService,
+  type RecordEvidenceInput,
+  type RoundDecision,
+  type RunEvent,
+  type RunLoop,
+  type StoredTask,
+  type TaskIntent,
+  type TaskOutcome,
+} from '../src/service/index';
+import {
+  COORDINATOR_QUEUE,
+  WORKER_ENVIRONMENT,
+  WORKER_SETTINGS,
+  WORKER_TASK_TYPES,
+  coordinatorTaskKey,
+  createCoordinatorHandler,
+  createJobHandler,
+  createSequentialRunLoop,
+  jobTaskKey,
+  makeProviders,
+  providerModeOf,
+  reconcile,
+  startWorker,
+  WorkerPools,
+  type CoordinatorDependencies,
+  type Reconciliation,
+  type WorkerHandle,
+  type WorkerLog,
+  type WorkerOptions,
+  type WorkerProviders,
+  type WorkerSettings,
+  type WorkerTaskType,
+} from '../src/worker/index';
+import type { JobHandlerDependencies } from '../src/worker/jobs';
+import { Lease } from '../src/worker/lease';
+import { TaskParameters } from '../src/worker/pools';
+import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { registerProcessCleanup, resourcePrefix } from '../spikes/absurd-coordinator/testing/resources';
+
+// Each test of this file that needs a queue runs on a private PostgreSQL database. The name of the database starts
+// with the resource prefix of the operation, and the file drops the database at the end.
+
+const ROOT = resolve(import.meta.dir, '..');
+const ENTRY = join(ROOT, 'src', 'worker', 'index.ts');
+const SETUP = 180_000;
+/** A test that waits for leases, polls and timers of Absurd. */
+const SLOW = 90_000;
+/** A test that reads and writes the database with no wait for a timer. */
+const DATABASE = 30_000;
+const OWNER = 'owner_worker';
+const TOPIC = 'How do fast inference providers change the economics of deep research?';
+/** A question whose plan gives no answer until the time limit of the call ends. */
+const STALL_QUESTION = 'How long does a stalled plan wait in the worker process?';
+const PREFIX = resourcePrefix();
+/** A key of a test. It is not the key of a provider. */
+const TEST_KEY = 'test-key-of-the-worker-test-0000';
+const JOB_QUEUES: readonly WorkerTaskType[] = ['research.plan', 'research.branch', 'research.synthesize', 'research.verify'];
+/** The settings that a child of a test never gets from the environment of the test. */
+const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
+
+const DEPLOYMENT: DeploymentConfiguration = {
+  writerModes: ['default'],
+  research: { provider: 'fixture', model: 'research-1' },
+  frontier: null,
+  calibration: { providerId: 'fixture', modelId: 'judge-1', version: '1', thresholds: {} },
+};
+
+const STALLED_FIXTURES = {
+  ...DEFAULT_FIXTURE_SET,
+  name: 'worker-test-with-a-stalled-plan',
+  cases: [
+    ...DEFAULT_FIXTURE_SET.cases,
+    {
+      id: 'stalled',
+      kind: 'answerable',
+      question: STALL_QUESTION,
+      stall: true,
+      plan: {
+        question: STALL_QUESTION,
+        requiredQuestions: [{ id: 'rq-stall', text: STALL_QUESTION, importance: 1 }],
+        branches: [{ id: 'b-stall', objective: 'Wait for the answer.', requiredQuestionIds: ['rq-stall'], queries: ['stalled plan worker'] }],
+      },
+      analyses: [],
+      claims: [],
+      classifications: [],
+      judgments: [],
+      scores: [],
+    },
+  ],
+};
+
+/**
+ * A captured content with one byte more than the store keeps. It has fewer characters than the limit in bytes: the
+ * store counts bytes (`€` has three and `é` has two).
+ */
+const OVERSIZED_CONTENT = `${'€'.repeat(349_525)}é`;
+/** A captured content with exactly the number of bytes that the store keeps. */
+const CONTENT_AT_LIMIT = `${'€'.repeat(349_525)}a`;
+const GOOD_RESULT: SearchResult = { url: 'https://goldengate.org/toll', title: 'District toll page', snippet: 'The Golden Gate Bridge district reports that the toll for a two-axle vehicle is $9.75.' };
+const OVERSIZED_RESULT: SearchResult = { url: 'https://goldengate.org/toll/complete-page', title: 'District toll page: the complete page', snippet: OVERSIZED_CONTENT };
+const AT_LIMIT_RESULT: SearchResult = { url: 'https://www.baynews.com/toll-2026', title: 'Bay News: the toll in 2026', snippet: CONTENT_AT_LIMIT };
+/** A search result with a text above the limit of a passage for a model (50,000 characters) and for the ledger (1,000 characters). */
+const LONG_RESULT: SearchResult = { url: 'https://goldengate.org/toll/long-excerpt', title: 'District toll page: the long excerpt', snippet: 'x'.repeat(60_000) };
+
+let database: PrivateDatabase;
+let admin: pg.Pool;
+let store: PostgresRunStore;
+/** The store with the signal of the coordinator. A completion on it emits the wake event of the run. */
+let signalStore: PostgresRunStore;
+let service: ResearchService & ResearchOperations;
+const workers: WorkerHandle[] = [];
+const children: Child[] = [];
+/** The functions that free the locks of the run rows that the tests hold. */
+const heldLocks = new Set<() => Promise<void>>();
+let count = 0;
+let keys = 0;
+
+interface Log {
+  readonly lines: string[];
+  readonly log: WorkerLog;
+  text(): string;
+}
+
+interface Child {
+  readonly name: string;
+  readonly proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+  output(): string;
+}
+
+beforeAll(async () => {
+  registerProcessCleanup(PREFIX);
+  database = await createPrivateDatabase({ suffix: 'worker' });
+  admin = new pg.Pool({ connectionString: database.url, max: 12 });
+  await migrate(admin);
+  // The tests of the kernel and of the signal call Absurd with no worker: the queue of the coordinator must exist.
+  await admin.query('select absurd.create_queue($1::text)', [COORDINATOR_QUEUE]);
+  store = PostgresRunStore.open(admin);
+  signalStore = PostgresRunStore.open(admin, { signalQueue: COORDINATOR_QUEUE });
+  service = createResearchService({ store, configuration: DEPLOYMENT });
+}, SETUP);
+
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    if (child.proc.exitCode === null) child.proc.kill(9);
+    await Promise.race([child.proc.exited, sleep(5_000)]);
+  }
+  // A lock that a failed test left blocks each writer of its run, and the handler that waits for the lock.
+  for (const release of heldLocks) await release().catch(() => undefined);
+  heldLocks.clear();
+  // A handler that runs ends before the pools of its process stop. A handler that waits for an event ends with the
+  // timeout of its wait, so a test ends each run or frees each lock before it ends.
+  const open = workers.splice(0);
+  const stopped = await Promise.race([Promise.allSettled(open.map((worker) => worker.close())), sleep(20_000).then(() => 'timeout' as const)]);
+  if (stopped === 'timeout') throw new Error('A worker process of the test did not stop in 20 seconds. A handler is still in flight.');
+}, SETUP);
+
+afterAll(async () => {
+  for (const child of children.splice(0)) if (child.proc.exitCode === null) child.proc.kill(9);
+  for (const release of heldLocks) await release().catch(() => undefined);
+  heldLocks.clear();
+  await Promise.allSettled(workers.splice(0).map((worker) => worker.close()));
+  // A connection that a failed test kept ends with its server: the next line stops the server.
+  await Promise.race([admin?.end(), sleep(20_000)]);
+  await database?.close();
+}, SETUP);
+
+/** A log that keeps each line, so that a test reads what the worker wrote. */
+function captureLog(): Log {
+  const lines: string[] = [];
+  const write = (level: string) => (message: string, fields?: Readonly<Record<string, unknown>>): void => {
+    lines.push(JSON.stringify({ level, message, ...fields }));
+  };
+  return {
+    lines,
+    log: { debug: write('debug'), info: write('info'), warn: write('warn'), error: write('error') },
+    text: () => lines.join('\n'),
+  };
+}
+
+const logs = new Map<WorkerHandle, Log>();
+
+/** Starts one worker process in the process of the test. It serves the fixture providers. */
+async function startInProcess(options: Omit<WorkerOptions, 'databaseUrl'> = {}): Promise<WorkerHandle> {
+  const captured = captureLog();
+  const worker = await startWorker({
+    mode: 'fixture',
+    environment: 'test',
+    settings: { reconcileIntervalMs: 250, poolSize: 10 },
+    workerName: `test-${++count}`,
+    ...options,
+    databaseUrl: database.url,
+    log: options.log ?? captured.log,
+  });
+  workers.push(worker);
+  logs.set(worker, captured);
+  return worker;
+}
+
+const textOf = (worker: WorkerHandle): string => logs.get(worker)?.text() ?? '';
+
+/**
+ * The environment of a process of a test: the environment of the test without the settings of a deployment. Bun
+ * loads the `.env` of the working directory by default, so each child process starts with `--no-env-file`. The copy
+ * of `bun run verify` has that file.
+ */
+function childEnv(env: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !PRIVATE_VARIABLES.includes(name)) clean[name] = value;
+  }
+  return { ...clean, ...env };
+}
+
+function track(name: string, proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>): Child {
+  const chunks: string[] = [];
+  const collect = async (stream: ReadableStream<Uint8Array>) => {
+    for await (const chunk of stream) chunks.push(new TextDecoder().decode(chunk));
+  };
+  void collect(proc.stdout);
+  void collect(proc.stderr);
+  const child: Child = { name, proc, output: () => chunks.join('') };
+  children.push(child);
+  return child;
+}
+
+/**
+ * A worker process of its own. The script is the entry of the worker with the options of the test: the queue that the
+ * process serves and its name in Absurd.
+ */
+function startChild(options: { name: string; queues: readonly WorkerTaskType[]; settings?: Partial<WorkerSettings> }): Child {
+  const script = `
+// --owner ${PREFIX}
+const { startWorker } = await import(${JSON.stringify(ENTRY)});
+const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? undefined : process.argv[index + 1]; };
+const write = (level) => (message, fields) => console.log(JSON.stringify({ level, message, ...fields }));
+const worker = await startWorker({
+  mode: 'fixture',
+  environment: 'test',
+  databaseUrl: argument('--database'),
+  queues: (argument('--queues') ?? '').split(',').filter(Boolean),
+  settings: { reconcileIntervalMs: 250, poolSize: 10, ...JSON.parse(argument('--settings') ?? '{}') },
+  workerName: argument('--name'),
+  log: { debug() {}, info: write('info'), warn: write('warn'), error: write('error') },
+});
+console.log(JSON.stringify({ event: 'ready', mode: worker.mode }));
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void worker.close().finally(() => process.exit(0)));
+`;
+  const proc = Bun.spawn(
+    [process.execPath, '--no-env-file', '-e', script, '--', '--database', database.url, '--name', options.name, '--queues', options.queues.join(','), ...(options.settings === undefined ? [] : ['--settings', JSON.stringify(options.settings)])],
+    { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', env: childEnv({}) },
+  );
+  return track(options.name, proc);
+}
+
+/** The main entry of the worker, as a deployment starts it. The process runs until the test ends it. */
+function startEntry(env: Record<string, string>): Child {
+  // The command line has the prefix, so the cleanup of Looper finds the process while it runs.
+  // The entry runs without the `.env` of the tree: the test gives it the whole environment of the deployment.
+  const proc = Bun.spawn([process.execPath, '--no-env-file', 'run', ENTRY, '--', '--owner', PREFIX], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', env: childEnv(env) });
+  return track('entry', proc);
+}
+
+/** Runs the main entry of the worker once, with the environment of the test, and gives its exit status and its output. */
+async function runEntry(env: Record<string, string>): Promise<{ status: number; output: string }> {
+  const child = startEntry(env);
+  const status = await Promise.race([child.proc.exited, sleep(30_000).then(() => 'timeout' as const)]);
+  if (status === 'timeout') {
+    child.proc.kill(9);
+    throw new Error(`The entry of the worker did not end in 30 seconds.\n${child.output()}`);
+  }
+  // The streams end after the process. A short wait gives the collector its last lines.
+  await sleep(100);
+  return { status, output: child.output() };
+}
+
+/** Waits until a process of the test made its providers and its queues. */
+const ready = (child: Child): Promise<true> =>
+  until(
+    () => {
+      if (child.proc.exitCode !== null) throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode}.\n${child.output()}`);
+      return child.output().includes('"event":"ready"') ? true : undefined;
+    },
+    20_000,
+    `the start of the process "${child.name}"`,
+  );
+
+/** Polls until `read` returns a value. */
+async function until<T>(read: () => Promise<T | undefined | null | false> | T | undefined | null | false, timeoutMs: number, label: string): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined && value !== null && value !== false) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms: ${label}`);
+    await Bun.sleep(15);
+  }
+}
+
+const runOf = async (runId: string): Promise<ResearchRun> => (await store.runs.find(runId))?.run as ResearchRun;
+
+const tasksOf = (runId: string): Promise<StoredTask[]> => store.tasks.list(runId, { limit: 1_000 });
+
+const eventsOf = async (runId: string): Promise<RunEvent[]> => [...(await store.events.listAfter(runId, 0, 1_000))];
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+/** What the run and its tasks are when a test times out. A failed test shows it in its message. */
+async function stateOf(runId: string): Promise<string> {
+  const run = await runOf(runId);
+  const tasks = await tasksOf(runId);
+  return [`run ${run.status} ${run.stopReason ?? ''}`, ...tasks.map((task) => `  ${task.taskType} ${task.taskKey} ${task.state} ${JSON.stringify(task.error ?? task.result ?? '')}`)].join('\n');
+}
+
+/**
+ * Waits until the run ended, no record of its coordinator is open, and Absurd ended each task of the run. The
+ * coordinator ends the run in one round and writes the outcome of its record after that round, so a run can be
+ * terminal while its coordinator record is open. A handler ends the record of its task before Absurd completes the
+ * task of its queue.
+ */
+async function waitTerminal(runId: string, timeoutMs = 60_000): Promise<ResearchRun> {
+  try {
+    return await until(async () => {
+      const run = await runOf(runId);
+      if (!isTerminalStatus(run.status)) return undefined;
+      const open = (await tasksOf(runId)).some((task) => task.taskType === COORDINATOR_QUEUE && ['intended', 'queued', 'running'].includes(task.state));
+      if (open) return undefined;
+      return (await openInAbsurd(runId)) === 0 ? run : undefined;
+    }, timeoutMs, `the end of run ${runId}`);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${await stateOf(runId)}`, { cause: error });
+  }
+}
+
+/** Makes a run of `OWNER` with the defaults of the request and the values of `patch`. */
+async function newRun(patch: Record<string, unknown> = {}): Promise<ResearchRun> {
+  const input = {
+    topic: TOPIC,
+    depth: 'quick',
+    harness: { type: 'massively_parallel', researchDeadlineMs: 30_000 },
+    idempotencyKey: `worker-test-key-${++keys}`,
+    ...patch,
+  };
+  const snapshot = await service.createRun(OWNER, input as CreateRunInput);
+  return runOf(snapshot.id);
+}
+
+/**
+ * The work of Absurd for the tasks of one run in one queue: the task, its runs and the worker that has the claim of
+ * each run. A task has one run for each attempt.
+ */
+interface QueueWork {
+  key: string;
+  state: string;
+  attempts: number;
+  run_state: string | null;
+  attempt: number | null;
+  claimed_by: string | null;
+}
+
+async function queueWorkOf(runId: string, queue: string): Promise<QueueWork[]> {
+  const result = await admin.query<QueueWork>(
+    `select t.idempotency_key as key, t.state, t.attempts, r.state as run_state, r.attempt, r.claimed_by
+       from absurd."t_${queue}" t left join absurd."r_${queue}" r on r.task_id = t.task_id
+      where position($1 in t.idempotency_key) > 0
+      order by t.idempotency_key, r.attempt`,
+    [runId],
+  );
+  return result.rows;
+}
+
+/** The tasks of the run that Absurd did not end, in the five queues. */
+async function openInAbsurd(runId: string): Promise<number> {
+  const result = await admin.query<{ count: number }>(
+    `select count(*)::int as count from (${WORKER_TASK_TYPES.map((queue) => `select state from absurd."t_${queue}" where position($1 in idempotency_key) > 0`).join(' union all ')}) tasks
+      where state not in ('completed', 'failed', 'cancelled')`,
+    [runId],
+  );
+  return result.rows[0].count;
+}
+
+/** The events that a completion emitted for one run, in the order of the wake generation. */
+async function wakeEventsOf(runId: string): Promise<{ name: string; generation: number; payload: unknown }[]> {
+  const result = await admin.query<{ event_name: string; payload: unknown }>(
+    `select event_name, payload from absurd."e_${COORDINATOR_QUEUE}" where payload is not null and event_name like $1`,
+    [`wake:${runId}:%`],
+  );
+  return result.rows
+    .map((row) => ({ name: row.event_name, generation: Number(row.event_name.slice(`wake:${runId}:`.length)), payload: row.payload }))
+    .sort((first, second) => first.generation - second.generation);
+}
+
+/** The attempts of the providers of one run, in the order in which they started. PostgreSQL gives the count of milliseconds as text. */
+async function attemptsOf(runId: string): Promise<{ provider: string; operation: string; status: string; started_at_ms: number }[]> {
+  const result = await admin.query<{ provider: string; operation: string; status: string; started_at_ms: string }>(
+    'select provider, operation, status, started_at_ms::text as started_at_ms from provider_attempts where run_id = $1 order by start_seq',
+    [runId],
+  );
+  return result.rows.map((row) => ({ ...row, started_at_ms: Number(row.started_at_ms) }));
+}
+
+const captureCount = async (runId: string): Promise<number> => Number((await admin.query<{ count: number }>('select count(*)::int as count from source_contents where run_id = $1', [runId])).rows[0]?.count);
+
+/** The error that `work` throws, or rejects with. A call that does not fail fails the test. */
+async function errorOf<T = Error>(work: () => Promise<unknown> | unknown): Promise<T> {
+  try {
+    await work();
+  } catch (error) {
+    return error as T;
+  }
+  throw new Error('The call did not fail.');
+}
+
+/** A context of a provider call that a test makes without a task. */
+function callContext(runId: string, now: () => number = Date.now): CallContext {
+  return { runId, taskId: 'call-of-the-worker-test', traceId: randomUUID(), deadlineMs: now() + 5_000, reservationId: randomUUID(), signal: new AbortController().signal };
+}
+
+/** A client that answers each request with one status. It keeps what each request sent, without the body of an answer. */
+function stubFetch(status: number): { fetch: typeof fetch; seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] } {
+  const seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] = [];
+  const stub = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+    let model: unknown = null;
+    if (typeof init?.body === 'string' && init.body !== '') model = (JSON.parse(init.body) as { model?: unknown }).model ?? null;
+    seen.push({
+      url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      authorization: headers.get('authorization'),
+      key: headers.get('x-api-key'),
+      model,
+    });
+    return new Response('The provider is not available.', { status });
+  };
+  // The option has the type of the client of the runtime. The stub has its call signature.
+  return { fetch: stub as unknown as typeof fetch, seen };
+}
+
+/** The ledger of attempts of the database, as one worker process gets it. */
+const ledgerOf = (): ProviderAttemptLedger => PostgresStore.open(admin).providerAttempts;
+
+/**
+ * A context of Absurd for a handler that a test calls without a queue. The test scripts the heartbeat, the wait for
+ * an event and the timer. The lists tell what the handler did.
+ */
+interface ContextScript {
+  heartbeat?: (beat: number) => Promise<void>;
+  awaitEvent?: (name: string, options: { timeout: number }) => Promise<unknown>;
+  sleepUntil?: (step: string, date: Date) => Promise<unknown>;
+}
+
+interface FakeContext {
+  readonly ctx: TaskContext;
+  heartbeats(): number;
+  /** Each wait of the handler: the name of the event with its timeout, or the timer with its date. */
+  waits(): string[];
+}
+
+function fakeContext(script: ContextScript = {}): FakeContext {
+  let beats = 0;
+  const waits: string[] = [];
+  const ctx = {
+    taskID: randomUUID(),
+    heartbeat: async (): Promise<void> => {
+      beats += 1;
+      await script.heartbeat?.(beats);
+    },
+    awaitEvent: async (name: string, options: { timeout: number }): Promise<unknown> => {
+      waits.push(`event ${name} ${options.timeout}`);
+      return script.awaitEvent?.(name, options);
+    },
+    sleepUntil: async (step: string, date: Date): Promise<unknown> => {
+      waits.push(`timer ${step} ${date.toISOString()}`);
+      return script.sleepUntil?.(step, date);
+    },
+  } as unknown as TaskContext;
+  return { ctx, heartbeats: () => beats, waits: () => [...waits] };
+}
+
+/** The handler of the coordinator on the store with the signal, with the loop of the test. */
+function kernel(loop: RunLoop, patch: Partial<CoordinatorDependencies> = {}): { handler: (params: TaskParameters, ctx: TaskContext) => Promise<unknown>; dispatched: StoredTask[] } {
+  const dispatched: StoredTask[] = [];
+  const handler = createCoordinatorHandler({
+    store: signalStore,
+    loop,
+    settings: WORKER_SETTINGS,
+    log: captureLog().log,
+    now: Date.now,
+    dispatch: async (task) => {
+      dispatched.push(task);
+    },
+    cancel: async () => undefined,
+    ...patch,
+  });
+  return { handler: handler as (params: TaskParameters, ctx: TaskContext) => Promise<unknown>, dispatched };
+}
+
+/** A run in research with branch tasks that workers started and did not end. */
+async function runWithOpenTasks(taskKeys: string[]): Promise<ResearchRun> {
+  const run = await newRun();
+  await service.advanceRun(run.id, { to: 'researching' });
+  for (const taskKey of taskKeys) {
+    await store.tasks.admit({ runId: run.id, taskType: 'research.branch', taskKey, attempt: 1 });
+    await service.startTask(run.id, taskKey, { queueName: 'research.branch', absurdTaskId: randomUUID() });
+  }
+  return run;
+}
+
+/** The operations of the service with a count of the operations that write. The handler of a job does its bookkeeping with three operations that read or record a task. */
+function spyOperations(): { operations: ResearchOperations; writes: () => string[] } {
+  const BOOKKEEPING = ['loadRun', 'startTask', 'endTask'];
+  const writes: string[] = [];
+  const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(service) as object).filter((name) => name !== 'constructor');
+  const target = service as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const operations = Object.fromEntries(
+    methods.map((name) => [
+      name,
+      (...args: unknown[]) => {
+        if (!BOOKKEEPING.includes(name)) writes.push(name);
+        return target[name](...args);
+      },
+    ]),
+  ) as unknown as ResearchOperations;
+  return { operations, writes: () => [...writes] };
+}
+
+/** The handler of one kind of job on the operations of the test. */
+function jobHandler(taskType: Exclude<WorkerTaskType, 'research.run'>, providers: WorkerProviders, patch: Partial<JobHandlerDependencies> = {}): { handler: (params: TaskParameters, ctx: TaskContext) => Promise<TaskOutcome>; log: Log } {
+  const log = captureLog();
+  const handler = createJobHandler(taskType, { operations: service, providers, settings: WORKER_SETTINGS, log: log.log, now: Date.now, ...patch });
+  return { handler, log };
+}
+
+/** Admits a task of a job and gives its parameters for the handler. */
+async function admitJob(run: ResearchRun, taskType: Exclude<WorkerTaskType, 'research.run'>, objective: unknown, input: Record<string, unknown>): Promise<TaskParameters> {
+  const taskKey = jobTaskKey(taskType, run.id, objective, 1);
+  await store.tasks.admit({ runId: run.id, taskType, taskKey, attempt: 1, input });
+  return { runId: run.id, taskKey, attempt: 1 };
+}
+
+/** A run in research with its plan in the ledger. */
+async function plannedRun(providers: WorkerProviders): Promise<{ run: ResearchRun; plan: ResearchPlan }> {
+  const run = await newRun();
+  await service.advanceRun(run.id, { to: 'researching' });
+  const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+  await service.setPlan(run.id, { plan });
+  return { run, plan };
+}
+
+/** Runs one branch of the plan through the handler of a branch task and gives the record of the task. */
+async function runBranch(run: ResearchRun, branch: ResearchPlan['branches'][number], queries: readonly string[], handler: (params: TaskParameters, ctx: TaskContext) => Promise<TaskOutcome>): Promise<StoredTask> {
+  const work = { branchId: branch.id, objective: branch.objective, queries, round: 1 };
+  const taskKey = jobTaskKey('research.branch', run.id, work, 1);
+  await store.tasks.admit({ runId: run.id, taskType: 'research.branch', taskKey, attempt: 1, input: work });
+  const outcome = await handler({ runId: run.id, taskKey, attempt: 1 }, fakeContext().ctx);
+  expect(outcome.ok).toBe(true);
+  return (await store.tasks.get(run.id, taskKey)) as StoredTask;
+}
+
+/** Takes one lock of the run row in a transaction of the test. A handler that starts the task of the run waits for it. */
+async function holdRunRow(runId: string): Promise<{ release(): Promise<void> }> {
+  const holder = await admin.connect();
+  await holder.query('begin');
+  await holder.query('select id from research_runs where id = $1 for update', [runId]);
+  let freed = false;
+  const release = async (): Promise<void> => {
+    if (freed) return;
+    freed = true;
+    heldLocks.delete(release);
+    await holder.query('rollback').catch(() => undefined);
+    holder.release();
+  };
+  heldLocks.add(release);
+  return { release };
+}
+
+/** A worker that serves no queue and that runs the reconciler only when the test calls it. */
+const manual = (): Promise<WorkerHandle> => startInProcess({ queues: [], settings: { reconcileIntervalMs: 3_600_000 } });
+
+/**
+ * Puts the first task of the coordinator of the run in its queue, and gives its identifier of Absurd. The pass of the
+ * reconciler of a worker that serves no queue does it, as a process does it for a run that a client made.
+ */
+async function dispatchCoordinator(run: ResearchRun): Promise<string> {
+  await (await manual()).reconcile();
+  const record = (await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))) as StoredTask;
+  expect(record).toMatchObject({ state: 'queued', queueName: COORDINATOR_QUEUE });
+  return record.absurdTaskId as string;
+}
+
+describe('the keys and the settings of the worker pools', () => {
+  test('the key of a job is stable: the run, the objective and the attempt give the same key on each computation', () => {
+    const objective = { branchId: 'b-cost-shares', objective: 'Find the shares.', queries: ['a', 'b'], round: 1 };
+    const key = jobTaskKey('research.branch', 'run_1', objective, 1);
+    expect(key).toBe(jobTaskKey('research.branch', 'run_1', objective, 1));
+    // The keys of the objective have no fixed order in the stored input: the digest reads them in the order of the code points.
+    const reordered = { round: 1, queries: ['a', 'b'], objective: 'Find the shares.', branchId: 'b-cost-shares' };
+    expect(jobTaskKey('research.branch', 'run_1', reordered, 1)).toBe(key);
+    expect(key).toBe(`branch:run_1:${jobTaskKey('research.branch', 'run_1', objective, 1).split(':')[2]}:1`);
+    expect(key.length).toBeLessThan(128);
+    for (const other of [
+      jobTaskKey('research.branch', 'run_2', objective, 1),
+      jobTaskKey('research.branch', 'run_1', { ...objective, round: 2 }, 1),
+      jobTaskKey('research.branch', 'run_1', objective, 2),
+      jobTaskKey('research.verify', 'run_1', objective, 1),
+      // A change of the objective of the work gives another key, so the new work is another task.
+      jobTaskKey('research.branch', 'run_1', { ...objective, objective: 'Find the other shares.' }, 1),
+    ]) {
+      expect(other).not.toBe(key);
+    }
+    expect(() => jobTaskKey('research.plan', 'run_1', 'a question', 0)).toThrow(RangeError);
+  });
+
+  test('the key of a coordinator task has the segment', () => {
+    expect(coordinatorTaskKey('run_1', 1)).toBe('coord:run_1:1');
+    expect(coordinatorTaskKey('run_1', 3)).toBe('coord:run_1:3');
+  });
+
+  test('the settings are the values that the spike of the coordinator proved, and each queue name is valid', () => {
+    expect(WORKER_SETTINGS.claimTimeoutSeconds).toBe(2);
+    expect(WORKER_SETTINGS.fatalOnLeaseTimeout).toBe(false);
+    expect(WORKER_SETTINGS.coordinatorMaxAttempts).toBe(25);
+    expect(WORKER_SETTINGS.jobMaxAttempts).toBe(10);
+    for (const taskType of WORKER_TASK_TYPES) {
+      // The limit of the name of a queue in Absurd 0.5.1 is 57 bytes.
+      expect(Buffer.byteLength(taskType, 'utf8')).toBeLessThanOrEqual(57);
+      expect(WORKER_SETTINGS.concurrency[taskType]).toBeGreaterThan(0);
+    }
+    expect(WORKER_TASK_TYPES).toEqual(['research.run', 'research.plan', 'research.branch', 'research.synthesize', 'research.verify']);
+  });
+
+  test('the deployment setting names the mode, and a value that is no mode refuses the start', async () => {
+    expect(providerModeOf(undefined)).toBe('live');
+    expect(providerModeOf('')).toBe('live');
+    expect(providerModeOf('fixture')).toBe('fixture');
+    expect(providerModeOf('live')).toBe('live');
+    // A value that is no mode refuses the start of the process.
+    const refused = await errorOf<ProviderError>(() => providerModeOf('record'));
+    expect(refused).toBeInstanceOf(ProviderError);
+    expect(refused).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'PROVIDER_MODE', sent: false });
+    expect(WORKER_ENVIRONMENT).toEqual({
+      providerMode: 'PROVIDER_MODE',
+      queues: 'WORKER_QUEUES',
+      branchConcurrency: 'WORKER_BRANCH_CONCURRENCY',
+      researchModel: 'RESEARCH_MODEL',
+      researchProvider: 'RESEARCH_PROVIDER',
+    });
+  });
+});
+
+describe('the composition root of the worker process', () => {
+  test('the fixture mode makes the fixture adapters with one clock and one ledger, and it makes no live adapter', async () => {
+    const OFFSET = 7 * 24 * 3_600_000;
+    const clock = (): number => Date.now() + OFFSET;
+    const network = stubFetch(503);
+    const run = await newRun();
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: clock, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch });
+
+    expect(providers.mode).toBe('fixture');
+    expect(providers.label).toBe(FIXTURE_MODE_LABEL);
+    expect(providers.searchProvider).toBe('fixture');
+    // The fixture mode made no adapter of a hosted provider.
+    expect((providers.research as { provider?: string }).provider).not.toBe('cerebras');
+    expect((providers.search as { provider?: string }).provider).not.toBe('parallel');
+    const plan = await providers.research.plan(TOPIC, callContext(run.id, clock));
+    expect(plan.branches.length).toBeGreaterThan(0);
+    const found = await providers.search.search({ query: TOPIC }, callContext(run.id, clock));
+    expect(found.length).toBeGreaterThan(0);
+
+    // The keys of the environment do nothing in the fixture mode: no request went out.
+    expect(network.seen).toEqual([]);
+    // One ledger: the adapters write their attempts to the ledger of the process.
+    expect((await attemptsOf(run.id)).map((row) => `${row.provider}:${row.operation}`)).toEqual(['fixture:plan', 'fixture:search']);
+    // One clock: each attempt started at the time of the clock of the process, and not at the clock of the system.
+    for (const row of await attemptsOf(run.id)) {
+      expect(row.started_at_ms).toBeGreaterThan(clock() - 5_000);
+      expect(row.started_at_ms).toBeLessThanOrEqual(clock());
+    }
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a local corpus replaces the search adapter of the fixture mode and gets the same ledger and the same clock', async () => {
+    const OFFSET = 3 * 24 * 3_600_000;
+    const clock = (): number => Date.now() + OFFSET;
+    const run = await newRun();
+    const providers = makeProviders({
+      mode: 'fixture',
+      environment: 'test',
+      ledger: ledgerOf(),
+      now: clock,
+      corpus: [{ url: 'https://corpus.example.test/inference', title: 'The price of inference', content: 'Fast inference makes each search of a deep research run cheaper.' }],
+    });
+    expect(providers.searchProvider).toBe('local_corpus');
+    expect((providers.search as { provider?: string }).provider).toBe('local_corpus');
+    expect((providers.research as { provider?: string }).provider).not.toBe('cerebras');
+    const found = await providers.search.search({ query: 'inference deep research' }, callContext(run.id, clock));
+    expect(found.map((result) => result.url)).toEqual(['https://corpus.example.test/inference']);
+    await providers.research.plan(TOPIC, callContext(run.id, clock));
+    const rows = await attemptsOf(run.id);
+    expect(rows.map((row) => `${row.provider}:${row.operation}`)).toEqual(['local_corpus:search', 'fixture:plan']);
+    for (const row of rows) expect(row.started_at_ms).toBeGreaterThan(clock() - 5_000);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the fixture mode is never for production: the environment of the option and the variable refuse it', async () => {
+    const ledger = ledgerOf();
+    const refused = await errorOf<FixtureModeRefusedError>(() => makeProviders({ mode: 'fixture', environment: 'production', ledger, now: Date.now }));
+    expect(refused).toBeInstanceOf(FixtureModeRefusedError);
+    expect(refused.environment).toBe('production');
+    expect(refused.message).toContain('production');
+
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const variable = await errorOf(() => makeProviders({ mode: 'fixture', environment: undefined, ledger, now: Date.now }));
+      expect(variable).toBeInstanceOf(FixtureModeRefusedError);
+      // A worker process that names the fixture mode does not start in production.
+      const start = await errorOf(() => startInProcess({ mode: 'fixture', environment: 'production', queues: [] }));
+      expect(start).toBeInstanceOf(FixtureModeRefusedError);
+      expect(workers).toHaveLength(0);
+    } finally {
+      if (before === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = before;
+    }
+  }, DATABASE);
+
+  test('the worker writes the label of the fixture mode when it starts', async () => {
+    const worker = await startInProcess({ queues: [] });
+    expect(worker.mode).toBe('fixture');
+    expect(worker.providers.label).toBe(FIXTURE_MODE_LABEL);
+    const started = textOf(worker).split('\n').find((line) => line.includes('The worker started in the fixture mode.'));
+    expect(started).toContain(`The worker started in the fixture mode. ${FIXTURE_MODE_LABEL}`);
+  }, DATABASE);
+
+  test('the live mode without a key does not start: the error names the variable of the key and shows no key', async () => {
+    const ledger = ledgerOf();
+    for (const missing of ['researchApiKey', 'searchApiKey'] as const) {
+      for (const value of ['', undefined]) {
+        const refused = await errorOf<ProviderError>(() =>
+          makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, [missing]: value }),
+        );
+        // A person who starts the worker reads which variable of the deployment to set.
+        const variable = missing === 'researchApiKey' ? 'CEREBRAS_API_KEY' : 'PARALLEL_API_KEY';
+        expect(refused).toBeInstanceOf(ProviderError);
+        expect(refused).toMatchObject({
+          code: 'adapter_error',
+          provider: missing === 'researchApiKey' ? 'cerebras' : 'parallel',
+          operation: 'configure',
+          detail: variable,
+          sent: false,
+        });
+        expect(refused.message).toContain(`${variable} is not set`);
+        expect(refused.message).not.toContain(TEST_KEY);
+      }
+    }
+    // A research provider that the worker does not make refuses the start before any adapter is made.
+    const other = await errorOf<ProviderError>(() => makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, researchProvider: 'other' }));
+    expect(other).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'RESEARCH_PROVIDER', sent: false });
+    expect(other.message).not.toContain(TEST_KEY);
+  }, DATABASE);
+
+  test('the live mode makes the research model of Cerebras and the search adapter of Parallel with the clock and the ledger of the process', async () => {
+    const network = stubFetch(503);
+    const OFFSET = 2 * 24 * 3_600_000;
+    const clock = (): number => Date.now() + OFFSET;
+    const run = await newRun();
+    const worker = await startInProcess({ mode: 'live', queues: [], now: clock, providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
+    expect(worker.mode).toBe('live');
+    expect(worker.providers.label).toBeNull();
+    expect(textOf(worker)).toContain('The worker started in the live mode.');
+
+    // Without `RESEARCH_MODEL`, the adapter uses the model of the measured configuration.
+    const research = worker.providers.research as CerebrasResearchModel;
+    expect(research.provider).toBe('cerebras');
+    expect(research.model).toBe(MEASURED_CEREBRAS_CONFIGURATION.model);
+    const search = worker.providers.search as ParallelSearchProvider;
+    expect(search.provider).toBe('parallel');
+    expect(worker.providers.searchProvider).toBe('parallel');
+
+    // Each adapter sends its key in the header of its provider. A provider that is not available gives a typed error.
+    const planFailure = await errorOf<ProviderError>(() => worker.providers.research.plan(TOPIC, callContext(run.id, clock)));
+    expect(planFailure).toMatchObject({ code: 'provider_unavailable', provider: 'cerebras', operation: 'plan', sent: true, retryable: true });
+    const searchFailure = await errorOf<ProviderError>(() => worker.providers.search.search({ query: TOPIC }, callContext(run.id, clock)));
+    expect(searchFailure).toMatchObject({ code: 'provider_unavailable', provider: 'parallel', operation: 'search', sent: true, retryable: true });
+    expect(network.seen[0]).toMatchObject({ url: MEASURED_CEREBRAS_CONFIGURATION.endpoint, authorization: `Bearer ${TEST_KEY}`, model: MEASURED_CEREBRAS_CONFIGURATION.model });
+    expect(network.seen[1]).toMatchObject({ key: TEST_KEY });
+
+    // One clock and one ledger: the attempts of the two adapters are in the table at the time of the clock.
+    const rows = await attemptsOf(run.id);
+    expect(rows.map((row) => `${row.provider}:${row.operation}:${row.status}`)).toEqual(['cerebras:plan:failed', 'parallel:search:failed']);
+    for (const row of rows) {
+      expect(row.started_at_ms).toBeGreaterThan(clock() - 5_000);
+      expect(row.started_at_ms).toBeLessThanOrEqual(clock());
+    }
+
+    // The key is in no message and in no line of the log of the process.
+    const stored = await admin.query('select error, reservation from provider_attempts where run_id = $1', [run.id]);
+    for (const text of [planFailure.message, searchFailure.message, String(planFailure.detail ?? ''), textOf(worker), JSON.stringify(stored.rows)]) {
+      expect(text).not.toContain(TEST_KEY);
+    }
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the model of the deployment replaces the model of the measured configuration and changes nothing else', async () => {
+    const network = stubFetch(503);
+    const run = await newRun();
+    const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, researchModel: 'model-of-the-deployment', fetch: network.fetch } });
+    const research = worker.providers.research as CerebrasResearchModel;
+    expect(research.model).toBe('model-of-the-deployment');
+    await errorOf(() => worker.providers.research.plan(TOPIC, callContext(run.id)));
+    // The endpoint and the options of the request come from the measured configuration.
+    expect(network.seen[0]).toMatchObject({ url: MEASURED_CEREBRAS_CONFIGURATION.endpoint, model: 'model-of-the-deployment' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a worker process with a live adapter puts the failure of a provider in the outcome of the task', async () => {
+    const network = stubFetch(500);
+    const run = await newRun();
+    const providers = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
+    const { handler, log } = jobHandler('research.plan', providers);
+    const outcome = await handler(params, fakeContext().ctx);
+    // The provider answered with an error of its server. The outcome of the task keeps the code and the location, and it
+    // says that a new attempt can succeed.
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'provider_unavailable', provider: 'cerebras', operation: 'plan', path: 'response.status', sent: true, retryable: true, attemptId: expect.any(String) } });
+    expect((await store.tasks.get(run.id, params.taskKey))?.state).toBe('failed');
+    expect(JSON.stringify(outcome)).not.toContain(TEST_KEY);
+    expect(log.text()).not.toContain(TEST_KEY);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the main entry reports an error of the start and ends with the status 1', async () => {
+    const base = { DATABASE_URL: database.url };
+    const noKey = await runEntry({ ...base, PROVIDER_MODE: 'live', CEREBRAS_API_KEY: '', PARALLEL_API_KEY: '' });
+    expect(noKey.status).toBe(1);
+    expect(noKey.output).toContain('The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider');
+    // The name of the search key comes when the research key is present.
+    const noSearchKey = await runEntry({ ...base, PROVIDER_MODE: 'live', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: '' });
+    expect(noSearchKey.status).toBe(1);
+    expect(noSearchKey.output).toContain('The worker did not start. ProviderError: PARALLEL_API_KEY is not set');
+    expect(`${noKey.output}${noSearchKey.output}`).not.toContain(TEST_KEY);
+    const noUrl = await runEntry({ PROVIDER_MODE: 'fixture' });
+    expect(noUrl.status).toBe(1);
+    expect(noUrl.output).toContain('The worker did not start. WorkerStartError: DATABASE_URL is not set');
+    const otherMode = await runEntry({ ...base, PROVIDER_MODE: 'record' });
+    expect(otherMode.status).toBe(1);
+    expect(otherMode.output).toContain('The worker did not start. ProviderError: PROVIDER_MODE is "record"');
+    const otherQueue = await runEntry({ ...base, PROVIDER_MODE: 'fixture', WORKER_QUEUES: 'research.other' });
+    expect(otherQueue.status).toBe(1);
+    expect(otherQueue.output).toContain('The worker did not start. WorkerStartError: WORKER_QUEUES names "research.other"');
+    const inProduction = await runEntry({ ...base, PROVIDER_MODE: 'fixture', NODE_ENV: 'production' });
+    expect(inProduction.status).toBe(1);
+    expect(inProduction.output).toContain('The worker did not start. FixtureModeRefusedError: The fixture mode is not permitted in the environment "production"');
+  }, SLOW);
+
+  test('the main entry starts the worker in the mode of the deployment and writes the label of the fixture mode', async () => {
+    const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'fixture', WORKER_QUEUES: '', WORKER_BRANCH_CONCURRENCY: '3' });
+    await until(() => (child.output().includes('The worker started in the fixture mode.') ? true : undefined), 20_000, 'the start of the entry');
+    const line = child.output().split('\n').find((text) => text.includes('The worker started in the fixture mode.')) as string;
+    expect(line).toContain(FIXTURE_MODE_LABEL);
+    expect(JSON.parse(line)).toMatchObject({ level: 'info', mode: 'fixture', concurrency: { 'research.branch': 3, 'research.plan': 2 } });
+    expect((await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
+  }, SLOW);
+
+  test('the file of the environment names the settings of the worker', () => {
+    const example = readFileSync(join(ROOT, '.env.example'), 'utf8');
+    expect(example).toMatch(/^PROVIDER_MODE=live$/m);
+    expect(example).toMatch(/^RESEARCH_PROVIDER=cerebras$/m);
+    expect(example).toMatch(/^RESEARCH_MODEL=qwen-3\.8-27b$/m);
+    expect(example).toMatch(/^CEREBRAS_API_KEY=$/m);
+    expect(example).toContain('FIXTURE MODE');
+    // The example has no key.
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY)=\S+/m);
+  });
+});
+
+describe('the completion signal in the store', () => {
+  interface SignalRow {
+    event_name: string;
+    payload: { taskKey?: string } | null;
+  }
+
+  const signalsOf = async (runId: string): Promise<{ name: string; generation: number; payload: { taskKey?: string } | null }[]> => {
+    const result = await admin.query<SignalRow>(`select event_name, payload from absurd."e_${COORDINATOR_QUEUE}" where event_name like $1`, [`wake:${runId}:%`]);
+    return result.rows.map((row) => ({ name: row.event_name, generation: Number(row.event_name.slice(`wake:${runId}:`.length)), payload: row.payload })).sort((first, second) => first.generation - second.generation);
+  };
+
+  /** A run with one started task of a plan, for a completion of the test. */
+  async function runWithTask(taskKey: string): Promise<ResearchRun> {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey, attempt: 1 });
+    await service.startTask(run.id, taskKey, { queueName: 'research.plan', absurdTaskId: randomUUID() });
+    return run;
+  }
+
+  test('the outcome of a task commits with the event of the wake generation, and the payload names the task', async () => {
+    const run = await newRun();
+    await store.coordinator.set(run.id, { wakeGeneration: 4 });
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: 'signal-plan-1', attempt: 1 });
+    await service.startTask(run.id, 'signal-plan-1', { queueName: 'research.plan', absurdTaskId: randomUUID() });
+
+    const completed = await signalStore.tasks.complete(run.id, 'signal-plan-1', { ok: true, result: { branchIds: ['b-1'] } });
+    expect(completed.state).toBe('succeeded');
+    expect(completed.resultSeq).toBe(1);
+    expect(await signalsOf(run.id)).toEqual([{ name: wakeEventName(run.id, 4), generation: 4, payload: { taskKey: 'signal-plan-1' } }]);
+
+    // A failure of a task is a completion too: the coordinator reads it above its cursor.
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: 'signal-plan-2', attempt: 1 });
+    await service.startTask(run.id, 'signal-plan-2', { queueName: 'research.plan', absurdTaskId: randomUUID() });
+    await signalStore.tasks.fail(run.id, 'signal-plan-2', { code: 'timeout', retryable: true });
+    // The first event of a name wins. The completions of one generation give one event, with the name of the generation.
+    expect(await signalsOf(run.id)).toEqual([{ name: wakeEventName(run.id, 4), generation: 4, payload: { taskKey: 'signal-plan-1' } }]);
+
+    // The next generation has a new name, so the coordinator can wait for it.
+    await store.coordinator.set(run.id, { wakeGeneration: 5 });
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: 'signal-plan-3', attempt: 1 });
+    await service.startTask(run.id, 'signal-plan-3', { queueName: 'research.plan', absurdTaskId: randomUUID() });
+    await signalStore.tasks.complete(run.id, 'signal-plan-3', { ok: true, result: {} });
+    expect((await signalsOf(run.id)).map((signal) => signal.name)).toEqual([wakeEventName(run.id, 4), wakeEventName(run.id, 5)]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a transaction that rolls back emits nothing, and a store with no signal queue emits nothing', async () => {
+    const rolledBack = await runWithTask('signal-rollback');
+    const refused = await errorOf(() =>
+      signalStore.transaction(async (tx) => {
+        await tx.tasks.complete(rolledBack.id, 'signal-rollback', { ok: true, result: {} });
+        throw new Error('The transaction of the test rolls back.');
+      }),
+    );
+    expect(refused.message).toBe('The transaction of the test rolls back.');
+    expect((await store.tasks.get(rolledBack.id, 'signal-rollback'))?.state).toBe('running');
+    expect(await signalsOf(rolledBack.id)).toEqual([]);
+
+    const plain = await runWithTask('signal-plain');
+    await store.tasks.complete(plain.id, 'signal-plain', { ok: true, result: {} });
+    expect(await signalsOf(plain.id)).toEqual([]);
+    for (const run of [rolledBack, plain]) await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a completion that starts while another writer holds the run row waits and emits the name of the generation that the writer stored', async () => {
+    const run = await runWithTask('signal-wait');
+    const holder = await admin.connect();
+    let done = false;
+    try {
+      await holder.query('begin');
+      // The writer of a round stores the next generation while it holds the run row.
+      await holder.query('update research_runs set coordinator_wake_generation = 7 where id = $1', [run.id]);
+      const completion = signalStore.tasks.complete(run.id, 'signal-wait', { ok: true, result: {} }).then((task) => {
+        done = true;
+        return task;
+      });
+      await sleep(300);
+      // The completion did not commit: it waits for the lock of the run row.
+      expect(done).toBe(false);
+      expect((await store.tasks.get(run.id, 'signal-wait'))?.state).toBe('running');
+      expect(await signalsOf(run.id)).toEqual([]);
+      await holder.query('commit');
+      expect((await completion).state).toBe('succeeded');
+      // The event has the generation that the coordinator waits for, and not the generation of before the round.
+      expect(await signalsOf(run.id)).toEqual([{ name: wakeEventName(run.id, 7), generation: 7, payload: { taskKey: 'signal-wait' } }]);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the kernel of the coordinator reads the cursor and the epoch on the run row, outside the port of the service', async () => {
+    const run = await newRun();
+    expect(await store.coordinator.get(run.id)).toEqual({ cursor: 0, wakeGeneration: 0, epoch: 0, status: 'active', deadlineAt: null });
+    const taken = await signalStore.coordinator.take(run.id);
+    expect(taken?.epoch).toBe(1);
+    expect(await signalStore.coordinator.set(run.id, { cursor: 3, wakeGeneration: 2, deadlineAt: '2026-11-29T12:00:00.000Z' })).toEqual({
+      cursor: 3,
+      wakeGeneration: 2,
+      epoch: 1,
+      status: 'active',
+      deadlineAt: '2026-11-29T12:00:00.000Z',
+    });
+    // A value that goes back is refused, so a round of an earlier invocation changes nothing.
+    const back = await errorOf(() => signalStore.coordinator.set(run.id, { cursor: 2 }));
+    expect(back).toMatchObject({ code: 'conflict' });
+    // The run has an open task of no coordinator: the list of the runs without a coordinator names it.
+    expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
+    // The port of the service has no member for the cursor of the coordinator.
+    for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
+    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'list', 'lock', 'update']);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+describe('the kernel of the coordinator', () => {
+  /** Admits the first task of the coordinator of the run, as a round of the coordinator does, and gives its parameters. */
+  async function paramsOf(run: ResearchRun): Promise<TaskParameters> {
+    const taskKey = coordinatorTaskKey(run.id, 1);
+    await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey, attempt: 1 });
+    return { runId: run.id, taskKey, attempt: 1 };
+  }
+
+  test('three completions during one wait give one event, and the next round reads the three outcomes above its cursor', async () => {
+    const run = await runWithOpenTasks(['k1', 'k2', 'k3']);
+    const rounds: { cursor: number; generation: number; outcomes: string[] }[] = [];
+    const decisions: RoundDecision[] = [{ action: 'wait' }, { action: 'finish' }];
+    let completed = false;
+    const names: string[] = [];
+    const fake = fakeContext({
+      awaitEvent: async (name) => {
+        names.push(name);
+        if (completed) return null;
+        completed = true;
+        // Three workers end their tasks while the coordinator waits. Each outcome commits with the event of the generation.
+        for (const taskKey of ['k1', 'k2', 'k3']) await signalStore.tasks.complete(run.id, taskKey, { ok: true, result: { taskKey } });
+        return { taskKey: 'k1' };
+      },
+    });
+    const { handler } = kernel({
+      round: async (context) => {
+        rounds.push({ cursor: context.coordinator.cursor, generation: context.coordinator.wakeGeneration, outcomes: context.outcomes.map((task) => task.taskKey) });
+        return decisions.shift() ?? { action: 'finish' };
+      },
+    });
+
+    const result = await kernelResult(handler(await paramsOf(run), fake.ctx));
+
+    expect(result).toEqual({ kind: 'finished' });
+    // The first round stored generation 1 and the coordinator waited for its event. The three completions woke it once.
+    expect(names).toEqual([wakeEventName(run.id, 1)]);
+    expect(fake.waits()).toEqual([`event ${wakeEventName(run.id, 1)} 5`]);
+    expect((await wakeEventsOf(run.id)).map((signal) => signal.name)).toEqual([wakeEventName(run.id, 1)]);
+    // The second round read the three outcomes above cursor 0. Its cursor is then 3, and the record of the task is the
+    // outcome. The generation is that of the last wait: a round that ends the coordinator starts no wait.
+    expect(rounds).toEqual([
+      { cursor: 0, generation: 0, outcomes: [] },
+      { cursor: 0, generation: 1, outcomes: ['k1', 'k2', 'k3'] },
+    ]);
+    expect(await signalStore.coordinator.get(run.id)).toEqual({ cursor: 3, wakeGeneration: 1, epoch: 1, status: 'completed', deadlineAt: null });
+    const record = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
+    expect(record).toMatchObject({ state: 'succeeded', result: { kind: 'finished' }, startedAt: expect.any(String), completedAt: expect.any(String) });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  /** A pass of the reconciler with no queue. It reads the open records of each run, also those of the runs of other tests. */
+  const passWithNoQueue = (): Promise<Reconciliation> => {
+    const noQueue = async (): Promise<never> => {
+      throw new Error('The pass of the reconciler used a queue for a record of this test.');
+    };
+    return reconcile({ store, operations: service, pools: { spawn: noQueue, state: noQueue, cancel: noQueue }, settings: WORKER_SETTINGS, log: captureLog().log });
+  };
+
+  // Each way that a round ends the run: by the loop, or by the kernel when the loop asks for a failure.
+  for (const [decision, author] of [
+    ['finish', 'its loop'],
+    ['fail', 'the kernel'],
+  ] as const) {
+    test(`the record of the coordinator ends in the transaction of the round where ${author} ends the run, and a pass of the reconciler after that commit does not close it`, async () => {
+      const run = await runWithOpenTasks([]);
+      const { handler } = kernel(
+        {
+          round: async (context) => {
+            // The round admits a task and ends the run. The kernel puts an admitted task in its queue after the commit.
+            await context.admit({ runId: run.id, taskType: 'research.branch', taskKey: 'late', attempt: 1 });
+            if (decision === 'finish') await context.operations.advanceRun(run.id, { to: 'failed', reason: 'The loop of the test ends the run.' });
+            return decision === 'finish' ? { action: 'finish' } : { action: 'fail', reason: 'The loop of the test fails the run.' };
+          },
+        },
+        {
+          // A pass of the reconciler reads the open records after the commit of that round and before the handler ends.
+          // A pass of a process that starts at that moment does the same.
+          dispatch: async () => {
+            await passWithNoQueue();
+          },
+        },
+      );
+
+      expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'finished' });
+
+      // The pass found the run ended: it cancelled the task that no worker started. The record of the coordinator was
+      // not open for that pass. It ended with the run, in the transaction of the round.
+      expect(await store.tasks.get(run.id, 'late')).toMatchObject({ state: 'cancelled' });
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'succeeded', result: { kind: 'finished' }, error: null, completedAt: expect.any(String) });
+      expect((await runOf(run.id)).status).toBe('failed');
+    }, DATABASE);
+  }
+
+  test('the timeout of a wait starts the next round also when no task ended', async () => {
+    const run = await runWithOpenTasks([]);
+    const decisions: RoundDecision[] = [{ action: 'wait' }, { action: 'wait' }, { action: 'finish' }];
+    let rounds = 0;
+    const fake = fakeContext({
+      awaitEvent: async () => {
+        throw new TimeoutError('The wait ended before an event came.');
+      },
+    });
+    // The loop asks for a wait two times, and then it ends the run.
+    const { handler } = kernel({
+      round: async () => {
+        rounds += 1;
+        return decisions.shift() ?? { action: 'finish' };
+      },
+    });
+    const result = await kernelResult(handler(await paramsOf(run), fake.ctx));
+    expect(result).toEqual({ kind: 'finished' });
+    expect(rounds).toBe(3);
+    // Two waits with the names of two generations: each wait has a name of its own.
+    expect(fake.waits()).toEqual([`event ${wakeEventName(run.id, 1)} 5`, `event ${wakeEventName(run.id, 2)} 5`]);
+    // Each wait has the generation of its round. The last round ends the coordinator and starts no wait.
+    expect(await signalStore.coordinator.get(run.id)).toEqual({ cursor: 0, wakeGeneration: 2, epoch: 1, status: 'completed', deadlineAt: null });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a last wait below one second uses the timer of the run until its deadline', async () => {
+    const run = await runWithOpenTasks([]);
+    const deadlineAt = new Date(Date.now() + 400).toISOString();
+    const decisions: RoundDecision[] = [{ action: 'wait', deadlineAt }, { action: 'finish' }];
+    // The timer of the run ends at its date, as it does for a task of Absurd.
+    const fake = fakeContext({ sleepUntil: async (_step, date) => sleep(Math.max(0, date.getTime() - Date.now())) });
+    const { handler } = kernel({ round: async () => decisions.shift() ?? { action: 'finish' } });
+    const startedAt = Date.now();
+    expect(await kernelResult(handler(await paramsOf(run), fake.ctx))).toEqual({ kind: 'finished' });
+    expect(fake.waits()).toHaveLength(1);
+    const [kind, step, date] = fake.waits()[0]!.split(' ') as [string, string, string];
+    expect(kind).toBe('timer');
+    expect(step).toBe(`deadline:${run.id}:1`);
+    // The timer ends at the deadline of the research or after it, and the round stored that deadline.
+    expect(Date.parse(date)).toBeGreaterThanOrEqual(Date.parse(deadlineAt));
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(350);
+    expect((await signalStore.coordinator.get(run.id))?.deadlineAt).toBe(deadlineAt);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the coordinator goes on in a new task after the set number of waits', async () => {
+    const run = await runWithOpenTasks([]);
+    const { handler, dispatched } = kernel({ round: async () => ({ action: 'wait' }) }, { settings: { ...WORKER_SETTINGS, handoverWaits: 2 } });
+    const fake = fakeContext();
+    const result = await kernelResult(handler(await paramsOf(run), fake.ctx));
+    expect(result).toEqual({ kind: 'handover', segment: 2 });
+    // The next task of the coordinator is a record with the next segment. It goes to its queue after the round commits.
+    expect(dispatched.map((task) => [task.taskKey, task.attempt])).toEqual([[coordinatorTaskKey(run.id, 2), 2]]);
+    expect(fake.waits()).toEqual([`event ${wakeEventName(run.id, 1)} 5`, `event ${wakeEventName(run.id, 2)} 5`]);
+    const first = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
+    expect(first).toMatchObject({ state: 'succeeded', result: { kind: 'handover', segment: 2 } });
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 2))).toMatchObject({ state: 'intended' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the count of the rounds of a handover does not start again when a wait ends the invocation and Absurd starts the handler again', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    // The reconciler stores the generation of the run when it admits the first task of the coordinator.
+    const taskKey = coordinatorTaskKey(run.id, 1);
+    await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey, attempt: 1, input: { generation: 0 } });
+    const params = { runId: run.id, taskKey, attempt: 1 };
+    let rounds = 0;
+    const { handler, dispatched } = kernel(
+      {
+        // Five rounds ask for a wait. A sixth round would end the run.
+        round: async () => {
+          rounds += 1;
+          return rounds >= 6 ? { action: 'finish' } : { action: 'wait' };
+        },
+      },
+      { settings: { ...WORKER_SETTINGS, handoverWaits: 2 } },
+    );
+    // A wait that finds no event ends the invocation with the error of the SDK. Absurd then starts the handler again.
+    const deliver = async (): Promise<unknown> => {
+      for (;;) {
+        try {
+          return await handler(params, fakeContext({ awaitEvent: async () => { throw new SuspendTask(); } }).ctx);
+        } catch (error) {
+          if (!(error instanceof SuspendTask)) throw error;
+        }
+      }
+    };
+
+    // Two waits ended two invocations. The wait of the third round admits the next task of the coordinator.
+    expect(await deliver()).toEqual({ kind: 'handover', segment: 2 });
+    expect(rounds).toBe(3);
+    expect(dispatched.map((task) => [task.taskKey, task.input])).toEqual([[coordinatorTaskKey(run.id, 2), { generation: 3 }]]);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { kind: 'handover', segment: 2 } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a record without a generation counts the rounds of a handover from the start of the run', async () => {
+    const run = await newRun();
+    // The admission of this record stored no generation.
+    const params = await paramsOf(run);
+    // The run made 40 rounds before this task started.
+    await store.coordinator.set(run.id, { wakeGeneration: 40 });
+    let rounds = 0;
+    const { handler, dispatched } = kernel({
+      round: async () => {
+        rounds += 1;
+        return rounds >= 60 ? { action: 'finish' } : { action: 'wait' };
+      },
+    });
+
+    // The tenth round stored generation 50, so the run has 50 rounds when the wait of the eleventh round comes. That
+    // round admits the next task with the generation that it stores.
+    expect(await handler(params, fakeContext().ctx)).toEqual({ kind: 'handover', segment: 2 });
+    expect(rounds).toBe(11);
+    expect(dispatched.map((task) => task.input)).toEqual([{ generation: 51 }]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a handler that starts again after a crash that followed the commit of its handover gives the run to the task that it admitted', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const first = coordinatorTaskKey(run.id, 1);
+    const second = coordinatorTaskKey(run.id, 2);
+    // The committed state after that crash: the first task is open, and its round admitted the second with generation 51.
+    await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: first, attempt: 1, input: { generation: 0 } });
+    await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: second, attempt: 2, input: { generation: 51 } });
+    await store.coordinator.set(run.id, { wakeGeneration: 51 });
+    const { handler, dispatched } = kernel({ round: async () => ({ action: 'wait' }) });
+    const params = { runId: run.id, taskKey: first, attempt: 1 };
+
+    // Absurd starts the first task again. Its loop asks for a wait again.
+    expect(await handler(params, fakeContext().ctx)).toEqual({ kind: 'handover', segment: 2 });
+
+    // The round admits no third task. The second task keeps the generation of its first admission, and it goes to its queue.
+    expect(dispatched.map((task) => [task.taskKey, task.input])).toEqual([[second, { generation: 51 }]]);
+    expect((await store.tasks.list(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE).map((task) => [task.taskKey, task.state, task.result])).toEqual([
+      [first, 'succeeded', { kind: 'handover', segment: 2 }],
+      [second, 'intended', null],
+    ]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('an invocation that lost the epoch writes nothing: it gives the record to the invocation that has the epoch', async () => {
+    const run = await newRun();
+    const decisions: RoundDecision[] = [{ action: 'wait' }, { action: 'wait' }, { action: 'finish' }];
+    const { handler } = kernel({ round: async () => decisions.shift() ?? { action: 'finish' } });
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const firstWait = new Promise<void>((done) => {
+      releaseFirst = done;
+    });
+    const secondWait = new Promise<void>((done) => {
+      releaseSecond = done;
+    });
+    const early = fakeContext({ awaitEvent: () => firstWait.then(() => null) });
+    const current = fakeContext({ awaitEvent: () => secondWait.then(() => null) });
+    const params = await paramsOf(run);
+
+    // The invocation that came first takes the epoch and waits.
+    const first = handler(params, early.ctx);
+    await until(() => (early.waits().length > 0 ? true : undefined), 5_000, 'the first wait');
+    // A second delivery of the task takes the epoch. The record stays open under the second invocation.
+    const second = handler(params, current.ctx);
+    await until(() => (current.waits().length > 0 ? true : undefined), 5_000, 'the second wait');
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 2, wakeGeneration: 2 });
+
+    // The first invocation wakes. It sees that it lost the epoch, and it writes no outcome over the open record.
+    releaseFirst();
+    expect(await kernelResult(first)).toEqual({ kind: 'stale' });
+    expect(early.waits()).toHaveLength(1);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'running', result: null });
+
+    // The invocation that has the epoch goes on and ends the task with its own outcome.
+    releaseSecond();
+    expect(await kernelResult(second)).toEqual({ kind: 'finished' });
+    // The invocation that has the epoch made its two rounds: one wait, and then the end of the run.
+    expect(current.waits()).toEqual([`event ${wakeEventName(run.id, 2)} 5`]);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 2, status: 'completed' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('an invocation whose claim ends during a round gives the error of Absurd to Absurd, and the round changes nothing', async () => {
+    const run = await runWithOpenTasks(['k1']);
+    let lose = false;
+    let rounds = 0;
+    const log = captureLog();
+    const fake = fakeContext({
+      heartbeat: async () => {
+        if (lose) throw new FailedTask();
+      },
+    });
+    const { handler } = kernel(
+      {
+        round: async () => {
+          rounds += 1;
+          // The claim ends after the loop decided. The heartbeat before the commit refuses.
+          lose = true;
+          return { action: 'finish' };
+        },
+      },
+      { log: log.log },
+    );
+    const refusal = await errorOf<FailedTask>(async () => handler(await paramsOf(run), fake.ctx));
+    expect(refusal).toBeInstanceOf(FailedTask);
+    expect(rounds).toBe(1);
+    expect(fake.heartbeats()).toBe(3);
+    // The transaction of the round rolled back: the cursor, the status and the record did not change.
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'active', cursor: 0 });
+    expect((await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1)))?.state).toBe('running');
+    expect(log.text()).toContain('The coordinator lost its claim, or Absurd cancelled its task.');
+    expect(log.text()).toContain('"cause":"claim_ended"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('an invocation whose task Absurd cancelled writes nothing', async () => {
+    const run = await newRun();
+    const fake = fakeContext({
+      heartbeat: async () => {
+        throw new CancelledTask();
+      },
+    });
+    const { handler } = kernel({ round: async () => ({ action: 'finish' }) });
+    const refusal = await errorOf<CancelledTask>(async () => handler(await paramsOf(run), fake.ctx));
+    expect(refusal).toBeInstanceOf(CancelledTask);
+    // The first heartbeat refused, so the invocation took no epoch and wrote nothing.
+    expect((await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1)))?.state).toBe('intended');
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 0, status: 'active' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a run that ended gives the outcome `terminal` to the record of the task, and the invocation does no round', async () => {
+    const run = await newRun();
+    await service.cancelRun(OWNER, run.id);
+    const params = await paramsOf(run);
+    // The queue has the task, so its record is `queued` when Absurd gives the task to a worker.
+    await store.tasks.markDispatched(run.id, params.taskKey, { queueName: COORDINATOR_QUEUE, absurdTaskId: randomUUID() });
+    let rounds = 0;
+    const { handler } = kernel({ round: async () => (rounds += 1) as unknown as RoundDecision });
+    const fake = fakeContext();
+    expect(await kernelResult(handler(params, fake.ctx))).toEqual({ kind: 'terminal' });
+    expect(rounds).toBe(0);
+    expect(fake.waits()).toEqual([]);
+    // The invocation took no epoch, and it closed the record of its task with the reason.
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'run_terminal' }, completedAt: expect.any(String) });
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 0, status: 'active' });
+  }, DATABASE);
+
+  test('a record that no queue has stays as it is when the run ended: the reconciler cancels it', async () => {
+    const run = await newRun();
+    await service.cancelRun(OWNER, run.id);
+    let rounds = 0;
+    const { handler } = kernel({ round: async () => (rounds += 1) as unknown as RoundDecision });
+    expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'terminal' });
+    expect(rounds).toBe(0);
+    // The task ends in Absurd with the outcome, so no worker gets it again. The record stays for the reconciler.
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'intended' });
+  }, DATABASE);
+
+  test('a task that ended gives no second round: a delivery that comes late does no work', async () => {
+    const run = await newRun();
+    const taskKey = coordinatorTaskKey(run.id, 1);
+    await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey, attempt: 1 });
+    await service.startTask(run.id, taskKey, { queueName: COORDINATOR_QUEUE, absurdTaskId: randomUUID() });
+    await service.endTask(run.id, taskKey, { ok: true, result: { kind: 'finished' } });
+    let rounds = 0;
+    const { handler } = kernel({ round: async () => (rounds += 1) as unknown as RoundDecision });
+    expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'stale' });
+    expect(rounds).toBe(0);
+    expect(await store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
+    // The run stays active. A worker process that a later test starts must not get it.
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a run that does not exist, or a task that does not exist, gives no round and no error to the queue', async () => {
+    let rounds = 0;
+    const { handler } = kernel({ round: async () => (rounds += 1) as unknown as RoundDecision });
+    const missing = await kernelResult(handler({ runId: 'run_missing_of_the_test', taskKey: 'coord:run_missing_of_the_test:1', attempt: 1 }, fakeContext().ctx));
+    expect(missing).toEqual({ kind: 'stale' });
+    expect(rounds).toBe(0);
+  }, DATABASE);
+
+  test('a decision that fails the run fails it with the reason, and the coordinator ends', async () => {
+    const run = await runWithOpenTasks([]);
+    const { handler } = kernel({ round: async () => ({ action: 'fail', reason: 'The plan of the run failed three times.' }) });
+    expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'finished' });
+    expect(await runOf(run.id)).toMatchObject({ status: 'failed' });
+    // The failure of the run and the end of the coordinator are in one transaction, each with its event or its record.
+    expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The plan of the run failed three times.' });
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed' });
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
+  }, DATABASE);
+
+  test('a wait whose deadline passed before the round committed is no wait: the kernel counts it with the rounds without a wait', async () => {
+    const run = await runWithOpenTasks([]);
+    const passed = new Date(Date.now() - 60_000).toISOString();
+    let rounds = 0;
+    const fake = fakeContext();
+    // A loop with a defect asks five times for a wait on a deadline that passed. The kernel waits for no event and for
+    // no timer, and then it ends the run.
+    const { handler } = kernel({
+      round: async () => {
+        rounds += 1;
+        return rounds <= 5 ? { action: 'wait', deadlineAt: passed } : { action: 'finish' };
+      },
+    });
+    expect(await kernelResult(handler(await paramsOf(run), fake.ctx))).toEqual({ kind: 'finished' });
+    expect(fake.waits()).toEqual([]);
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed', wakeGeneration: 5 });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+describe('the default loop of the coordinator', () => {
+  const loop = createSequentialRunLoop();
+  const planKeyOf = (run: ResearchRun, attempt: number): string => jobTaskKey('research.plan', run.id, run.request.topic, attempt);
+
+  /**
+   * One round of the default loop on the committed state of the run, in one transaction, as the kernel runs it. The
+   * round stores what the kernel stores after the decision: the next wake generation, the deadline, the end of the
+   * coordinator, and the failure of the run.
+   */
+  async function roundOf(run: ResearchRun, options: { now?: number } = {}): Promise<{ decision: RoundDecision; run: ResearchRun; tasks: StoredTask[] }> {
+    return signalStore.transaction(async (tx) => {
+      const view = await tx.runs.lock(run.id);
+      const position = await tx.coordinator.get(run.id);
+      const operations = createResearchService({ store: tx, configuration: DEPLOYMENT });
+      const decision = await loop.round({
+        run: view.run,
+        coordinator: { cursor: position?.cursor ?? 0, wakeGeneration: position?.wakeGeneration ?? 0, deadlineAt: position?.deadlineAt ?? null },
+        outcomes: [],
+        tasks: await tx.tasks.list(run.id, { limit: 1_000 }),
+        operations,
+        now: options.now ?? Date.now(),
+        admit: async (intent: TaskIntent) => (await tx.tasks.admit(intent)).task,
+        cancel: async (taskKey: string) => {
+          await tx.tasks.cancel(run.id, taskKey);
+        },
+      });
+      if (decision.action === 'wait' || decision.action === 'again') {
+        const deadlineAt = decision.action === 'wait' && decision.deadlineAt !== undefined ? decision.deadlineAt : position?.deadlineAt ?? null;
+        await tx.coordinator.set(run.id, { wakeGeneration: (position?.wakeGeneration ?? 0) + 1, deadlineAt });
+      } else {
+        if (decision.action === 'fail') await operations.advanceRun(run.id, { to: 'failed', reason: decision.reason });
+        await tx.coordinator.set(run.id, { status: 'completed' });
+      }
+      return { decision, run: (await tx.runs.find(run.id))?.run as ResearchRun, tasks: await tx.tasks.list(run.id, { limit: 1_000 }) };
+    });
+  }
+
+  /** Puts the record of an intended task in its queue, as the reconciler does. */
+  async function dispatch(run: ResearchRun, taskKey: string, taskType: string): Promise<void> {
+    await store.tasks.markDispatched(run.id, taskKey, { queueName: taskType, absurdTaskId: randomUUID() });
+  }
+
+  /** Ends the task as a worker does: the record starts, and then it gets the outcome. */
+  async function endAttempt(run: ResearchRun, taskKey: string, outcome: TaskOutcome): Promise<void> {
+    const task = (await store.tasks.get(run.id, taskKey)) as StoredTask;
+    if (task.state === 'intended') await dispatch(run, taskKey, task.taskType);
+    await service.startTask(run.id, taskKey);
+    await service.endTask(run.id, taskKey, outcome);
+  }
+
+  const ofType = (tasks: readonly StoredTask[], taskType: string): StoredTask[] => tasks.filter((task) => task.taskType === taskType);
+
+  test('a queued run starts its research, admits one task for its plan and sets the deadline of the research', async () => {
+    const run = await newRun();
+    const now = Date.now();
+    const first = await roundOf(run, { now });
+    expect(first.run.status).toBe('researching');
+    expect((await eventsOf(run.id)).map((event) => event.type)).toContain('run.started');
+    const deadlineAt = new Date(now + run.configuration.limits.researchDeadlineMs).toISOString();
+    expect(first.decision).toEqual({ action: 'wait', deadlineAt });
+    expect(first.tasks).toHaveLength(1);
+    expect(first.tasks[0]).toMatchObject({ taskType: 'research.plan', taskKey: planKeyOf(run, 1), attempt: 1, state: 'intended', input: { question: run.request.topic } });
+    // The plan did not end. The next round admits no second attempt, and it keeps the deadline.
+    const second = await roundOf(first.run, { now: now + 1_000 });
+    expect(second.decision).toEqual({ action: 'wait', deadlineAt });
+    expect(ofType(second.tasks, 'research.plan')).toHaveLength(1);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the deadline ends the research while the plan is open: the plan task is cancelled and no branch starts', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const planKey = planKeyOf(run, 1);
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: planKey, attempt: 1, input: { question: run.request.topic } });
+    await dispatch(run, planKey, 'research.plan');
+    const deadlineAt = new Date(Date.now() + 60_000).toISOString();
+    await signalStore.coordinator.set(run.id, { wakeGeneration: 3, deadlineAt });
+
+    // The deadline did not pass. The loop waits for the plan.
+    expect((await roundOf(run)).decision).toEqual({ action: 'wait', deadlineAt });
+    // The deadline passed, and no worker sent an event. The loop cancels the task that did not start and stops the research.
+    const ended = await roundOf(run, { now: Date.parse(deadlineAt) + 1 });
+    expect(ended.decision).toEqual({ action: 'again' });
+    expect(ended.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    expect(ended.tasks.map((task) => task.state)).toEqual(['cancelled']);
+    // The next round freezes the empty dossier with the reason of the stop. The round after it admits the draft.
+    const frozen = await roundOf(ended.run);
+    expect(frozen.decision).toEqual({ action: 'again' });
+    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ version: 1, sources: [], stopReason: 'deadline' });
+    const writing = await roundOf(frozen.run);
+    expect(writing.decision).toEqual({ action: 'wait', deadlineAt: null });
+    expect(ofType(writing.tasks, 'research.synthesize')).toHaveLength(1);
+    expect(ofType(writing.tasks, 'research.synthesize')[0]).toMatchObject({ attempt: 1, state: 'intended', input: { version: 1 } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a branch that a worker started at the deadline stays open, and a branch that no worker started is cancelled', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const first = await roundOf(run);
+    const branches = ofType(first.tasks, 'research.branch');
+    expect(branches.length).toBeGreaterThan(1);
+    await dispatch(run, branches[0]!.taskKey, 'research.branch');
+    await service.startTask(run.id, branches[0]!.taskKey);
+    const deadlineAt = new Date(Date.now() - 1).toISOString();
+    await signalStore.coordinator.set(run.id, { wakeGeneration: 2, deadlineAt });
+
+    const ended = await roundOf(run);
+
+    expect(ended.decision).toEqual({ action: 'again' });
+    expect(ended.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    // A worker started the first branch. Its late result stays for the diagnostics.
+    expect(ended.tasks.find((task) => task.taskKey === branches[0]!.taskKey)?.state).toBe('running');
+    expect(ended.tasks.filter((task) => task.taskKey !== branches[0]!.taskKey).map((task) => task.state)).toEqual(branches.slice(1).map(() => 'cancelled'));
+    expect(plan.branches.length).toBeGreaterThan(0);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a plan that failed three times ends the run with a reason, and a failure that no new attempt can repair ends it at once', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    await roundOf(run);
+    const timedOut: TaskOutcome = { ok: false, error: { code: 'timeout', provider: 'fixture', operation: 'plan', sent: true, retryable: true } };
+    // Two attempts failed for a reason that a new attempt can repair. Each round admits the next attempt.
+    for (const attempt of [1, 2]) {
+      await endAttempt(run, planKeyOf(run, attempt), timedOut);
+      const next = await roundOf(run);
+      expect(next.decision).toEqual({ action: 'wait', deadlineAt: null });
+      const states = ['1 failed', '2 failed', '3 intended'];
+      states[attempt] = `${attempt + 1} intended`;
+      expect(ofType(next.tasks, 'research.plan').map((task) => `${task.attempt} ${task.state}`)).toEqual(states.slice(0, attempt + 1));
+    }
+    // The third attempt failed. The loop has no attempt left.
+    await endAttempt(run, planKeyOf(run, 3), timedOut);
+    const failed = await roundOf(run);
+    expect(failed.decision).toEqual({ action: 'fail', reason: `The run has no plan. research.plan "${planKeyOf(run, 3)}" ended failed with the code "timeout".` });
+    expect(ofType(failed.tasks, 'research.plan')).toHaveLength(3);
+    // The kernel fails the run with the reason of the decision, and the coordinator ends.
+    expect(failed.run.status).toBe('failed');
+    expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed' });
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed' });
+
+    // Another run: no new attempt can repair the failure of the first attempt.
+    const other = await newRun();
+    await service.advanceRun(other.id, { to: 'researching' });
+    await roundOf(other);
+    await endAttempt(other, planKeyOf(other, 1), { ok: false, error: { code: 'provider_unavailable', provider: 'fixture', operation: 'plan', retryable: false } });
+    const atOnce = await roundOf(other);
+    expect(atOnce.decision).toEqual({ action: 'fail', reason: `The run has no plan. research.plan "${planKeyOf(other, 1)}" ended failed with the code "provider_unavailable".` });
+    expect(ofType(atOnce.tasks, 'research.plan')).toHaveLength(1);
+    expect(atOnce.run.status).toBe('failed');
+  }, DATABASE);
+
+  test('each branch of the plan gets one task, a branch with follow-up queries gets a second round, and the research stops when each branch ended', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const first = await roundOf(run);
+    expect(first.decision).toEqual({ action: 'wait', deadlineAt: null });
+    const firstRounds = ofType(first.tasks, 'research.branch');
+    expect(firstRounds.map((task) => task.input?.branchId)).toEqual(plan.branches.map((branch) => branch.id));
+    expect(firstRounds.every((task) => task.input?.round === 1 && task.attempt === 1)).toBe(true);
+    // No task ended, so the next round admits nothing.
+    expect((await roundOf(run)).tasks).toHaveLength(first.tasks.length);
+
+    // One branch asks for a second round with new queries. The other branches ended.
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const queries = ['a query of the second round'];
+    await endAttempt(run, firstRounds[0]!.taskKey, { ok: true, result: { followUpQueries: queries, notes: [] } });
+    for (const task of firstRounds.slice(1)) await endAttempt(run, task.taskKey, { ok: true, result: { followUpQueries: [] } });
+    const second = await roundOf(run);
+    expect(second.decision).toEqual({ action: 'wait', deadlineAt: null });
+    const secondRounds = second.tasks.filter((task) => task.input?.round === 2);
+    expect(secondRounds).toHaveLength(1);
+    expect(secondRounds[0]).toMatchObject({
+      taskType: 'research.branch',
+      taskKey: jobTaskKey('research.branch', run.id, { branchId: branch.id, objective: branch.objective, queries, round: 2 }, 1),
+      attempt: 1,
+      state: 'intended',
+      input: { branchId: branch.id, objective: branch.objective, queries, round: 2 },
+    });
+
+    // The second round ended. Each branch ended, so the research stops with the reason `sufficient`. The result of the
+    // second round starts no third round.
+    await endAttempt(run, secondRounds[0]!.taskKey, { ok: true, result: { followUpQueries: ['a third round has no task'] } });
+    const third = await roundOf(run);
+    expect(third.decision).toEqual({ action: 'again' });
+    expect(third.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
+    expect(third.tasks.filter((task) => task.input?.round === 3)).toHaveLength(0);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a plan with more branches than the limit of the run gives a task to the branches inside the limit only', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const limit = 2;
+    const run = await newRun({ harness: { type: 'massively_parallel', maxBranches: limit, researchDeadlineMs: 30_000 } });
+    expect(run.configuration.limits.maxBranches).toBe(limit);
+    const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+    expect(plan.branches.length).toBeGreaterThan(limit);
+    await service.advanceRun(run.id, { to: 'researching' });
+    await service.setPlan(run.id, { plan });
+
+    const round = await roundOf(run);
+
+    expect(round.decision).toEqual({ action: 'wait', deadlineAt: null });
+    expect(ofType(round.tasks, 'research.branch').map((task) => task.input?.branchId)).toEqual(plan.branches.slice(0, limit).map((branch) => branch.id));
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('each branch that gave up stops the research with the reason `degraded`', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run } = await plannedRun(providers);
+    const first = await roundOf(run);
+    // Each first attempt failed for a reason that no new attempt can repair.
+    for (const task of ofType(first.tasks, 'research.branch')) await endAttempt(run, task.taskKey, { ok: false, error: { code: 'wrong_queue', retryable: false } });
+    const second = await roundOf(run);
+    expect(second.decision).toEqual({ action: 'again' });
+    expect(second.run).toMatchObject({ status: 'synthesizing', stopReason: 'degraded' });
+    // The dossier has no evidence. The loop admits no draft after the freeze.
+    const frozen = await roundOf(second.run);
+    expect(frozen.decision).toEqual({ action: 'again' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('without a report writer, the loop admits the draft of the report and then its verification, and the run ends as partial', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    // The jobs of the branches put the evidence of the plan in the ledger.
+    const branches = jobHandler('research.branch', providers).handler;
+    for (const branch of plan.branches) await runBranch(run, branch, branch.queries, branches);
+    await service.stopResearch(run.id, { reason: 'sufficient' });
+    const before = (await tasksOf(run.id)).length;
+    // The run has no dossier. The round freezes it, admits no task and asks for the next round at once.
+    const frozen = await roundOf(run);
+    expect(frozen.decision).toEqual({ action: 'again' });
+    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ stopReason: 'sufficient' });
+    expect(frozen.tasks).toHaveLength(before);
+    // The run has no draft. The round admits the task of the draft and waits for it.
+    const writing = await roundOf(frozen.run);
+    expect(writing.decision).toEqual({ action: 'wait', deadlineAt: null });
+    const draftTask = ofType(writing.tasks, 'research.synthesize')[0] as StoredTask;
+    expect(draftTask).toMatchObject({ attempt: 1, state: 'intended', input: { version: 1 } });
+    await dispatch(run, draftTask.taskKey, 'research.synthesize');
+    await service.writeFallbackReport(run.id, { version: 1 });
+    await service.startTask(run.id, draftTask.taskKey);
+    await service.endTask(run.id, draftTask.taskKey, { ok: true, result: { version: 1, origin: 'fallback' } });
+    // The draft is in the store. The round admits the verification, and the run goes to verification.
+    const verifying = await roundOf(run);
+    expect(verifying.decision).toEqual({ action: 'wait', deadlineAt: null });
+    expect(verifying.run.status).toBe('verifying');
+    expect(ofType(verifying.tasks, 'research.verify')[0]).toMatchObject({ attempt: 1, state: 'intended', input: { version: 1 } });
+    // The verification stored the report. The draft came from no writer, so the run ends as partial.
+    const verifyTask = ofType(verifying.tasks, 'research.verify')[0] as StoredTask;
+    await dispatch(run, verifyTask.taskKey, 'research.verify');
+    await service.startTask(run.id, verifyTask.taskKey);
+    await service.endTask(run.id, verifyTask.taskKey, { ok: true, result: { version: 1 } });
+    await service.verifyReport(run.id);
+    const ended = await roundOf(verifying.run);
+    expect(ended.decision).toEqual({ action: 'finish' });
+    // A draft from no writer gives a partial run, also when the verification found each citation.
+    expect(ended.run.status).toBe('partial');
+    expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'partial' });
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed' });
+  }, DATABASE);
+
+  test('a run in verification without a draft of the report fails with a reason', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    await service.stopResearch(run.id, { reason: 'sufficient' });
+    await service.advanceRun(run.id, { to: 'verifying' });
+    const lost = await roundOf(run);
+    expect(lost.decision).toEqual({ action: 'fail', reason: 'The run is in verification and has no draft of the report.' });
+    expect(lost.run.status).toBe('failed');
+  }, DATABASE);
+
+  test('a run that a client asked to finalize while it was queued goes to synthesis and admits no research task', async () => {
+    const run = await newRun();
+    await service.finalizeRun(OWNER, run.id);
+    expect(await runOf(run.id)).toMatchObject({ status: 'queued', finalizeRequested: true });
+    const first = await roundOf(run);
+    expect(first.decision).toEqual({ action: 'again' });
+    expect(first.run).toMatchObject({ status: 'synthesizing', stopReason: 'user_finalize' });
+    expect(first.tasks).toHaveLength(0);
+    const frozen = await roundOf(first.run);
+    expect(frozen.decision).toEqual({ action: 'again' });
+    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ stopReason: 'user_finalize' });
+    expect(frozen.tasks).toHaveLength(0);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+/** The result of a handler of the coordinator, or the error that it gave to Absurd. */
+async function kernelResult(work: Promise<unknown>): Promise<unknown> {
+  return work;
+}
+
+describe('the lease of a handler', () => {
+  /** A context of Absurd whose heartbeat counts its calls and fails with the given error. */
+  function contextFailing(error: Error): { ctx: TaskContext; beats: () => number } {
+    let beats = 0;
+    const ctx = { heartbeat: async (): Promise<void> => { beats += 1; throw error; } } as unknown as TaskContext;
+    return { ctx, beats: () => beats };
+  }
+
+  test('a heartbeat that meets a run that sleeps ends the lease without a warning, and the handler keeps its claim', async () => {
+    // The refusal of `absurd.extend_claim` after a wait of the coordinator put the run to sleep.
+    const { ctx, beats } = contextFailing(new Error('Run "01jhzx8q2v7k3m5n6p8qrs2tvw" is not currently running in queue "research.run"'));
+    const warnings: string[] = [];
+    const lease = new Lease(ctx, 5, (message) => warnings.push(message));
+
+    await lease.start();
+    // The invocation is the one that waits. It lost no claim, so it ends without an error of a lost claim.
+    expect(() => lease.assertAlive()).not.toThrow();
+    await sleep(40);
+    // No other heartbeat followed the one that met the sleeping run.
+    expect(beats()).toBe(1);
+    expect(warnings).toEqual([]);
+    await lease.stop();
+  });
+
+  test('a heartbeat that does not reach the database gives a warning for each beat, and the beats go on', async () => {
+    const { ctx, beats } = contextFailing(new Error('Connection terminated unexpectedly'));
+    const warnings: string[] = [];
+    const lease = new Lease(ctx, 5, (message) => warnings.push(message));
+
+    await lease.start();
+    await until(() => (beats() >= 3 ? true : undefined), 5_000, 'three heartbeats');
+    await lease.stop();
+    expect(warnings).toHaveLength(beats());
+    expect(warnings[0]).toBe('The heartbeat of a handler did not reach the database: Connection terminated unexpectedly');
+    // A failure of the database is not a lost claim.
+    expect(() => lease.assertAlive()).not.toThrow();
+  });
+});
+
+describe('the job adapter', () => {
+  test('the job adapter calls the operations of the application and no other part of it', async () => {
+    const source = readFileSync(join(ROOT, 'src', 'worker', 'jobs.ts'), 'utf8');
+    const imports = [...source.matchAll(/^import[^;]*?from '([^']+)';$/gm)].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    for (const path of imports) {
+      expect(path === 'absurd-sdk' || path === 'node:crypto' || /^\.\.\/(research|providers|service)\/(.+\/)?index$/.test(path) || /^\.\/[a-z-]+$/.test(path)).toBe(true);
+    }
+    // The adapter calls no store, no queue and no client of a provider by itself.
+    expect(source).not.toMatch(/from '\.\.\/persistence|from 'pg'|new Absurd\(|fetch\(/);
+  });
+
+  test('the plan job stores the plan through the service and gives the identifiers of the branches', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const spy = spyOperations();
+    const log = captureLog();
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const handler = createJobHandler('research.plan', { operations: spy.operations, providers, settings: WORKER_SETTINGS, log: log.log, now: Date.now });
+    const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
+    const outcome = await handler(params, fakeContext().ctx);
+    const plan = (await service.loadRun(run.id)).ledger?.plan;
+    expect(plan?.branches.length).toBeGreaterThan(0);
+    expect(outcome).toEqual({ ok: true, result: { branchIds: plan?.branches.map((branch) => branch.id), requiredQuestions: plan?.requiredQuestions.length, changed: true } });
+    expect(spy.writes()).toEqual(['setPlan']);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null, resultSeq: 1, startedAt: expect.any(String), completedAt: expect.any(String) });
+
+    // A second delivery of the task gives the stored outcome and makes no call again.
+    expect(await handler(params, fakeContext().ctx)).toEqual(outcome);
+    expect(spy.writes()).toEqual(['setPlan']);
+    expect((await attemptsOf(run.id)).length).toBe(1);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job delivers its evidence with the key of its task, and one rejected value does not fail the task', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The model of the test adds one claim for a source that the batch does not have. The ledger rejects that claim and keeps the other values.
+    // The model of the test keeps the input of the call.
+    const extract = providers.research.extract;
+    let given: ExtractionInput | undefined;
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given = input;
+        const result = await extract(input, context);
+        return { ...result, claims: [...result.claims, { text: 'A claim that quotes a source outside of the batch.', quote: 'outside', sourceId: 'src_not_in_the_batch' }] };
+      },
+    };
+    const spy = spyOperations();
+    const log = captureLog();
+    const handler = createJobHandler('research.branch', { operations: spy.operations, providers: { ...providers, research }, settings: WORKER_SETTINGS, log: log.log, now: Date.now });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    expect(result.outcome).toBe('applied');
+    const found = result.sources as number;
+    expect(found).toBeGreaterThan(0);
+    expect(result.skipped).toBe(0);
+    expect(result.round).toBe(1);
+    // The research model gets the text of each passage with the sources of the batch: one passage for each source, and
+    // each passage names its source. The adapter gives the passage its key of the batch also.
+    const input = given as ExtractionInput;
+    expect(input.sources.length).toBe(found);
+    const passages = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    expect(passages).toHaveLength(input.sources.length);
+    passages.forEach((passage, index) => {
+      expect(passage.key).toBe(`p${index}`);
+      expect(input.sources.some((source) => source.id === passage.sourceId)).toBe(true);
+      expect(passage.text.length).toBeGreaterThan(0);
+    });
+    expect(passages.map((passage) => passage.sourceId)).toEqual(input.sources.map((source) => source.id));
+    // The rejections are in the outcome of the task, each with its location and its code.
+    const rejected = result.rejected as { path: string; code: string }[];
+    const evidence = rejected.find((item) => item.code === 'unknown_passage') as { path: string };
+    const candidate = Number(/candidates\[(\d+)\]/.exec(evidence.path)?.[1]);
+    expect(evidence.path).toBe(`candidates[${candidate}].evidence[0]`);
+    expect(rejected).toEqual(expect.arrayContaining([{ path: `candidates[${candidate}]`, code: 'evidence_required' }]));
+    expect(rejected.filter((item) => item.code === 'evidence_required')).toHaveLength(1);
+    // The adapter writes through one operation only, and the batch has the key of the task.
+    expect(spy.writes()).toEqual(['recordEvidence']);
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds).toContain(params.taskKey);
+    expect(ledger?.passages.length).toBeGreaterThan(0);
+    expect(ledger?.candidates.length).toBeGreaterThan(0);
+    for (const claim of ledger?.candidates ?? []) expect(claim.evidence.length).toBeGreaterThan(0);
+    // Each passage of the ledger is a passage with the text that the model got.
+    for (const stored of ledger?.passages ?? []) {
+      expect(passages.find((passage) => passage.sourceId === stored.sourceId && passage.text.trim() === stored.text)).toBeDefined();
+    }
+    expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a crash after the commit of the batch leaves the record open, and the next delivery finds the batch and does no work again', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The analysis of the branch takes longer than a lease of the test. The heartbeat that runs then refuses: the
+    // claim of the handler ended, as it does when the process of the handler stops for a time.
+    let stalled = false;
+    const analyze = providers.research.analyze;
+    const slow: WorkerProviders['research'] = {
+      ...providers.research,
+      analyze: async (input, context) => {
+        stalled = true;
+        await sleep(700);
+        return analyze(input, context);
+      },
+    };
+    const first = jobHandler('research.branch', { ...providers, research: slow }, { settings: { ...WORKER_SETTINGS, claimTimeoutSeconds: 0.5 } });
+    const crashed = fakeContext({
+      heartbeat: async () => {
+        if (stalled) throw new FailedTask();
+      },
+    });
+    const refusal = await errorOf<FailedTask>(() => first.handler(params, crashed.ctx));
+    expect(refusal).toBeInstanceOf(FailedTask);
+
+    // The batch committed before the crash. The record has no outcome.
+    const before = await service.loadRun(run.id);
+    expect(before.ledger?.batchIds).toContain(params.taskKey);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'running', completedAt: null });
+    const captures = await captureCount(run.id);
+    expect(captures).toBeGreaterThan(0);
+
+    // The queue gives the task again. The second delivery finds the batch by the key of the task. The ledger and the
+    // captures do not change.
+    const spy = spyOperations();
+    const second = jobHandler('research.branch', providers, { operations: spy.operations });
+    const outcome = await second.handler(params, fakeContext().ctx);
+    expect(outcome).toMatchObject({ ok: true, result: { outcome: 'duplicate' } });
+    const after = await service.loadRun(run.id);
+    expect(after.ledger).toEqual(before.ledger);
+    expect(await captureCount(run.id)).toBe(captures);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { outcome: 'duplicate' } });
+    // The second delivery made one call of the operation, and the operation found the batch.
+    expect(spy.writes()).toEqual(['recordEvidence']);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a run that ended closes the task with `run_terminal`, and the adapter makes no call and retries nothing', async () => {
+    const run = await newRun();
+    await service.cancelRun(OWNER, run.id);
+    const spy = spyOperations();
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { handler } = jobHandler('research.plan', providers, { operations: spy.operations });
+    const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
+    // The queue has the task, so its record is `queued` when Absurd gives the task to a worker.
+    await store.tasks.markDispatched(run.id, params.taskKey, { queueName: 'research.plan', absurdTaskId: randomUUID() });
+    const outcome = await handler(params, fakeContext().ctx);
+    expect(outcome).toEqual({ ok: false, error: { code: 'run_terminal' } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'run_terminal' }, completedAt: expect.any(String) });
+    // No provider got a call, and the adapter wrote the outcome of the task only.
+    expect(await attemptsOf(run.id)).toEqual([]);
+    expect(spy.writes()).toEqual([]);
+    // The operations of the report refuse a run that ended in the same way.
+    const late = await errorOf<ServiceError>(() => service.writeFallbackReport(run.id, { version: 1 }));
+    expect(late).toMatchObject({ code: 'run_terminal' });
+  }, DATABASE);
+
+  test('a task that comes to the queue of another kind of job ends with `wrong_queue` and does no work', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: planKey, attempt: 1, input: { question: run.request.topic } });
+    const spy = spyOperations();
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { handler } = jobHandler('research.branch', providers, { operations: spy.operations });
+    const outcome = await handler({ runId: run.id, taskKey: planKey, attempt: 1 }, fakeContext().ctx);
+    expect(outcome).toEqual({ ok: false, error: { code: 'wrong_queue', taskType: 'research.plan' } });
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ state: 'failed', error: { code: 'wrong_queue', taskType: 'research.plan' } });
+    expect(spy.writes()).toEqual([]);
+    expect(await attemptsOf(run.id)).toEqual([]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a call that ends without an answer is the outcome of the task, and the record keeps the code of the error', async () => {
+    const stalled = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, fixtures: STALLED_FIXTURES });
+    const run = await newRun({ topic: STALL_QUESTION });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const params = await admitJob(run, 'research.plan', STALL_QUESTION, { question: STALL_QUESTION });
+    const { handler, log } = jobHandler('research.plan', stalled, { settings: { ...WORKER_SETTINGS, callBudgetMs: 300 } });
+    const startedAt = Date.now();
+    const outcome = await handler(params, fakeContext().ctx);
+    // The call used the time limit of a call of the worker process. A call that passes its limit is a timeout: the
+    // request went out, and a new attempt can succeed.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(250);
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'timeout', provider: 'fixture', operation: 'plan', sent: true, retryable: true, attemptId: expect.any(String) } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'timeout', provider: 'fixture', operation: 'plan', retryable: true }, completedAt: expect.any(String) });
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the synthesize job stores the draft of the report, and the verify job stores the report with its event', async () => {
+    const spy = spyOperations();
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branches = jobHandler('research.branch', providers, { operations: spy.operations }).handler;
+    for (const branch of plan.branches) await runBranch(run, branch, branch.queries, branches);
+    await service.stopResearch(run.id, { reason: 'sufficient' });
+    await service.freezeDossier(run.id, { stopReason: 'sufficient' });
+    const writes = [...plan.branches.map(() => 'recordEvidence')];
+
+    // The draft is a boundary of its own: it is in the store before any report is.
+    const synthesize = jobHandler('research.synthesize', providers, { operations: spy.operations });
+    const draftParams = await admitJob(run, 'research.synthesize', { version: 1 }, { version: 1 });
+    const draftOutcome = await synthesize.handler(draftParams, fakeContext().ctx);
+    const afterDraft = await service.loadRun(run.id);
+    expect(afterDraft.draft).toMatchObject({ version: 1, origin: 'fallback' });
+    expect(afterDraft.draft?.text.length).toBeGreaterThan(0);
+    expect(afterDraft.report).toBeNull();
+    expect(draftOutcome).toEqual({ ok: true, result: { version: 1, origin: 'fallback', completion: afterDraft.draft?.completion, chars: [...(afterDraft.draft?.text ?? '')].length } });
+    expect(spy.writes()).toEqual([...writes, 'writeFallbackReport']);
+
+    const verify = jobHandler('research.verify', providers, { operations: spy.operations });
+    const verifyParams = await admitJob(run, 'research.verify', { version: afterDraft.draft?.version }, { version: afterDraft.draft?.version });
+    const reportOutcome = await verify.handler(verifyParams, fakeContext().ctx);
+    const afterReport = await service.loadRun(run.id);
+    expect(afterReport.report).toMatchObject({ version: 1 });
+    expect(reportOutcome).toEqual({ ok: true, result: { artifactId: afterReport.report?.id, version: 1, verificationStatus: afterReport.report?.verificationStatus, revised: afterReport.report?.revised } });
+    expect((await eventsOf(run.id)).map((event) => event.type)).toContain('report.completed');
+    expect(spy.writes()).toEqual([...writes, 'writeFallbackReport', 'verifyReport']);
+
+    // A second delivery of the verification gives the stored outcome. The report is stored once.
+    expect(await verify.handler(verifyParams, fakeContext().ctx)).toEqual(reportOutcome);
+    expect(spy.writes()).toEqual([...writes, 'writeFallbackReport', 'verifyReport']);
+    expect((await eventsOf(run.id)).filter((event) => event.type === 'report.completed')).toHaveLength(1);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+/** The capture of one search result of a test, as the job adapter makes it. */
+function captureOf(runId: string, result: SearchResult): SourceCapture {
+  const site = { provider: 'fixture', operation: 'search' } as const;
+  return { snapshot: excerptSnapshotOf(result, { runId, retrievedAt: '2026-11-29T12:00:00.000Z', provider: 'fixture' }, site), content: result.snippet };
+}
+
+describe('the evidence batch above the limit of the store', () => {
+  test('the service keeps the batch, refuses the capture above the limit as one rejection, and a second delivery is a duplicate', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const good = captureOf(run.id, GOOD_RESULT);
+    const oversized = captureOf(run.id, OVERSIZED_RESULT);
+    expect(Buffer.byteLength(oversized.content, 'utf8')).toBe(1_048_577);
+    const batch: RecordEvidenceInput = {
+      taskKey: jobTaskKey('research.branch', run.id, 'above-the-limit', 1),
+      branchId: 'branch_a',
+      sources: [good, oversized],
+      passages: [
+        { key: 'p0', sourceId: good.snapshot.id, text: GOOD_RESULT.snippet },
+        { key: 'p1', sourceId: oversized.snapshot.id, text: '€€€€€' },
+      ],
+      candidates: [
+        { key: 'c0', text: 'A claim that quotes the good source.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p0', relation: 'supports' }] },
+        { key: 'c1', text: 'A claim that quotes the source above the limit.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p1', relation: 'supports' }] },
+      ],
+    };
+
+    // 1. The batch does not fail. The other values are in the ledger, and the store has the capture of the good source.
+    const recorded = await service.recordEvidence(run.id, batch);
+    expect(recorded).toMatchObject({ outcome: 'applied', accepted: { sources: 1, passages: 1, candidates: 1 } });
+    // 2. The refused capture is a rejection with the path of the content of the source and the code `too_big`. The
+    //    passage that quotes it has no source, and the candidate that needs that passage has no evidence.
+    expect(recorded.rejected.map(({ path, code }) => [path, code])).toEqual([
+      ['sources[1].content', 'too_big'],
+      ['passages[1]', 'unknown_source'],
+      ['candidates[1].evidence[0]', 'unknown_source'],
+      ['candidates[1]', 'evidence_required'],
+    ]);
+    for (const rejection of recorded.rejected) expect(rejection.message.length).toBeGreaterThan(0);
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds).toEqual([batch.taskKey]);
+    expect(ledger?.sources.map((source) => source.id)).toEqual([good.snapshot.id]);
+    expect(ledger?.passages.map((passage) => passage.sourceId)).toEqual([good.snapshot.id]);
+    const passageId = ledger?.passages[0]?.id as string;
+    expect(ledger?.candidates.map((candidate) => [candidate.text, candidate.evidence[0]?.passageId])).toEqual([['A claim that quotes the good source.', passageId]]);
+    expect(await captureCount(run.id)).toBe(1);
+    expect(await store.evidence.findContent(run.id, good.snapshot.id)).toBe(GOOD_RESULT.snippet);
+
+    // 3. A second delivery of the batch gives `duplicate`. The ledger and the captures do not change.
+    const before = await store.evidence.loadLedger(run.id);
+    expect(await service.recordEvidence(run.id, batch)).toEqual({ outcome: 'duplicate', accepted: { sources: 0, passages: 0, candidates: 0 }, rejected: [] });
+    expect(await store.evidence.loadLedger(run.id)).toEqual(before);
+    expect(await captureCount(run.id)).toBe(1);
+
+    // A capture with exactly the number of bytes of the limit passes the check of the service and the check of the store.
+    const atLimit = captureOf(run.id, AT_LIMIT_RESULT);
+    expect(Buffer.byteLength(atLimit.content, 'utf8')).toBe(1_048_576);
+    const second: RecordEvidenceInput = {
+      taskKey: jobTaskKey('research.branch', run.id, 'at-the-limit', 1),
+      branchId: 'branch_a',
+      sources: [atLimit],
+      passages: [{ key: 'p0', sourceId: atLimit.snapshot.id, text: '€€€€€' }],
+      candidates: [{ key: 'c0', text: 'A claim at the limit.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p0', relation: 'supports' }] }],
+    };
+    expect(await service.recordEvidence(run.id, second)).toMatchObject({ outcome: 'applied', rejected: [] });
+    expect(await captureCount(run.id)).toBe(2);
+    const stored = await admin.query<{ bytes: number }>('select octet_length(content)::int as bytes from source_contents where run_id = $1 and source_id = $2', [run.id, atLimit.snapshot.id]);
+    expect(stored.rows[0]?.bytes).toBe(1_048_576);
+
+    // 6. The store keeps its own check, and the schema of the store keeps its constraint.
+    await expect(store.evidence.saveCaptures(run.id, [oversized])).rejects.toMatchObject({ code: 'too_large' });
+    const inserted = await errorOf(() =>
+      admin.query(
+        // The statement has the content above the limit for a source that the store has. Without the constraint of the
+        // size, it would conflict with the stored capture and do nothing.
+        `insert into source_contents (run_id, owner_id, source_id, content)
+         select s.run_id, $2, s.id, $3 from source_snapshots s where s.run_id = $1 and s.id = $4
+         on conflict do nothing`,
+        [run.id, OWNER, OVERSIZED_CONTENT, good.snapshot.id],
+      ),
+    );
+    expect(inserted).toMatchObject({ code: '23514', constraint: 'source_contents_size' });
+    expect(await captureCount(run.id)).toBe(2);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job keeps its batch when one search result is above the limit of the store and another is too long for a passage', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The search of the test adds two results to the first query: one with a captured content above the limit of the
+    // store, and one with a text above the limit of a passage. Each adapter of a research model refuses a passage
+    // above its limit: with that text in the call, the call fails and the task fails with it.
+    const search = providers.search;
+    let first = true;
+    const wide: WorkerProviders['search'] = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        if (!first) return results;
+        first = false;
+        return [...results, OVERSIZED_RESULT, LONG_RESULT];
+      },
+    };
+    const extract = providers.research.extract;
+    let given: ExtractionInput | undefined;
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given = input;
+        return extract(input, context);
+      },
+    };
+    const spy = spyOperations();
+    const { handler, log } = jobHandler('research.branch', { ...providers, search: wide, research }, { operations: spy.operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    // The task succeeds. The other values of the batch are in the ledger.
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    const accepted = result.accepted as { sources: number; passages: number; candidates: number };
+    expect(found).toBeGreaterThan(2);
+    expect(accepted.candidates).toBeGreaterThan(0);
+    // The model read no text above the limit of a passage, and it got the sources of the passages that it read.
+    const input = given as ExtractionInput;
+    const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    expect(read).toHaveLength(found - 2);
+    expect(input.sources).toHaveLength(found - 2);
+    expect(read.every((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS)).toBe(true);
+    expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
+    for (const refused of [OVERSIZED_RESULT, LONG_RESULT]) expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
+    // The outcome of the task names each refused value with its location and its code: the capture above the limit of
+    // the store, the passage that quotes it, and the passage above the limit of the ledger.
+    const rejected = result.rejected as { path: string; code: string }[];
+    const long = Number(/sources\[(\d+)\]\.content/.exec(rejected.find((item) => item.code === 'too_big')?.path ?? '')?.[1]);
+    expect(rejected.map(({ path, code }) => [path, code])).toEqual([
+      [`sources[${long}].content`, 'too_big'],
+      [`passages[${long}]`, 'unknown_source'],
+      [`passages[${long + 1}].text`, 'too_big'],
+    ]);
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: found - 2 } });
+    expect(spy.writes()).toEqual(['recordEvidence']);
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds).toEqual([params.taskKey]);
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 2, accepted.candidates]);
+    // The store has the capture of each source but the one above its limit.
+    expect(await captureCount(run.id)).toBe(found - 1);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+describe('the reconciler', () => {
+  test('an intended task goes to its queue with its key as the identifier of the Absurd task', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: planKey, attempt: 1, input: { question: run.request.topic } });
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ state: 'intended', queueName: null, absurdTaskId: null });
+
+    const result = await worker.reconcile();
+
+    // The pass sent the intended task, and it gave the run its coordinator task.
+    expect(result).toMatchObject({ dispatched: 1, coordinators: 1, failedRuns: 0 });
+    const plan = await store.tasks.get(run.id, planKey);
+    expect(plan).toMatchObject({ state: 'queued', queueName: 'research.plan' });
+    const absurdTaskId = plan?.absurdTaskId as string;
+    expect(absurdTaskId).toEqual(expect.any(String));
+    expect(await worker.pools.state('research.plan', absurdTaskId)).not.toBeNull();
+    // A task that no worker claimed has one attempt and no worker.
+    expect(await queueWorkOf(run.id, 'research.plan')).toEqual([expect.objectContaining({ key: planKey, state: 'pending', run_state: 'pending', attempt: 1, attempts: 1, claimed_by: null })]);
+    const coordinator = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
+    expect(coordinator).toMatchObject({ state: 'queued', attempt: 1, input: { generation: 0 } });
+
+    // A second pass changes nothing: the spawn gives the first Absurd task for the key.
+    expect(await worker.reconcile()).toMatchObject({ dispatched: 0, coordinators: 0 });
+    expect(await queueWorkOf(run.id, 'research.plan')).toHaveLength(1);
+    expect(await queueWorkOf(run.id, COORDINATOR_QUEUE)).toHaveLength(1);
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ absurdTaskId });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the tasks of a run that ended stop in the records and in the queues', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    const otherKey = jobTaskKey('research.plan', run.id, 'another question of the test', 1);
+    for (const taskKey of [planKey, otherKey]) {
+      await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey, attempt: 1, input: { question: run.request.topic } });
+    }
+    await worker.reconcile();
+    // A worker starts one of the two tasks. Then a client cancels the run.
+    const started = await service.startTask(run.id, planKey, { queueName: 'research.plan', absurdTaskId: (await store.tasks.get(run.id, planKey))?.absurdTaskId ?? '' });
+    expect(started.state).toBe('running');
+    await service.cancelRun(OWNER, run.id);
+
+    const result = await worker.reconcile();
+
+    // The record that a worker started closes with `run_terminal`. The other plan task and the coordinator of the run
+    // are cancelled.
+    expect(result).toMatchObject({ failed: 1, cancelled: 2 });
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ state: 'failed', error: { code: 'run_terminal' } });
+    expect(await store.tasks.get(run.id, otherKey)).toMatchObject({ state: 'cancelled' });
+    const work = await queueWorkOf(run.id, 'research.plan');
+    expect(work.map((item) => `${item.key} ${item.state}`).sort()).toEqual([`${planKey} cancelled`, `${otherKey} cancelled`].sort());
+    // The coordinator of the run ends in the same way.
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'cancelled' });
+    expect((await queueWorkOf(run.id, COORDINATOR_QUEUE)).map((item) => item.state)).toEqual(['cancelled']);
+    // A third pass changes nothing.
+    expect(await worker.reconcile()).toMatchObject({ failed: 0, cancelled: 0 });
+  }, DATABASE);
+
+  test('an open record whose Absurd task was cancelled closes with the reason, and no worker runs it again', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    await store.tasks.admit({ runId: run.id, taskType: 'research.plan', taskKey: planKey, attempt: 1, input: { question: run.request.topic } });
+    await worker.reconcile();
+    const record = (await store.tasks.get(run.id, planKey)) as StoredTask;
+    await service.startTask(run.id, planKey, { queueName: 'research.plan', absurdTaskId: record.absurdTaskId ?? '' });
+    // An operator cancels the Absurd task of the record that a worker started.
+    await worker.pools.cancel('research.plan', record.absurdTaskId as string);
+
+    const result = await worker.reconcile();
+
+    expect(result).toMatchObject({ failed: 1 });
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ state: 'failed', error: { code: 'cancelled', retryable: false } });
+    expect(await worker.reconcile()).toMatchObject({ failed: 0 });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('an active run without a coordinator gets one, and a run whose coordinator ended too many times fails with a reason', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    const limit = WORKER_SETTINGS.maxCoordinatorRestarts;
+    expect(limit).toBeGreaterThan(1);
+    const endCoordinator = async (segment: number, outcome: TaskOutcome): Promise<void> => {
+      const taskKey = coordinatorTaskKey(run.id, segment);
+      await store.tasks.admit({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey, attempt: segment });
+      await service.startTask(run.id, taskKey, { queueName: COORDINATOR_QUEUE, absurdTaskId: randomUUID() });
+      await service.endTask(run.id, taskKey, outcome);
+    };
+    // Each coordinator of the run ended before the run ended, but one of them handed the run over.
+    for (let segment = 1; segment < limit; segment += 1) await endCoordinator(segment, { ok: false, error: { code: 'claim_ended' } });
+    await endCoordinator(limit, { ok: true, result: { kind: 'handover', segment: limit + 1 } });
+
+    // The handover is the normal end of a task of the coordinator. The reconciler starts the next segment.
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 1, failedRuns: 0 });
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, limit + 1))).toMatchObject({ state: 'queued', attempt: limit + 1 });
+    expect((await runOf(run.id)).status).toBe('queued');
+
+    // One more coordinator that ended reaches the limit. The reconciler fails the run and starts no coordinator.
+    await endCoordinator(limit + 1, { ok: false, error: { code: 'claim_ended' } });
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 0, dispatched: 0, failedRuns: 1 });
+    const failed = await runOf(run.id);
+    expect(failed.status).toBe('failed');
+    const events = await eventsOf(run.id);
+    // A queued run cannot fail. Its research started and ended in the same pass, so the events show both.
+    expect(events.map((event) => event.type)).toEqual(['run.started', 'run.terminal']);
+    expect(events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: `The coordinator of the run ended ${limit} times before the run ended.` });
+    expect(await store.tasks.list(run.id, { limit: 100 })).toHaveLength(limit + 1);
+    // The next pass finds no active run: it changes nothing.
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 0, dispatched: 0, failed: 0, cancelled: 0, failedRuns: 0 });
+  }, DATABASE);
+
+  test('two passes that read the same run without a coordinator admit one coordinator task', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    // The first pass reads the list of the runs without a coordinator. It stops there, before it reads the records of
+    // the run, as a process stops when its process pauses.
+    let resume = (): void => undefined;
+    let listRead = (): void => undefined;
+    const paused = new Promise<void>((done) => {
+      listRead = done;
+    });
+    const pausedStore: PostgresRunStore = new Proxy(worker.store, {
+      get: (target, property) => {
+        if (property !== 'coordinator') return Reflect.get(target, property) as unknown;
+        return {
+          ...target.coordinator,
+          withoutCoordinator: async (options?: { limit?: number }) => {
+            const runs = await target.coordinator.withoutCoordinator(options);
+            listRead();
+            await new Promise<void>((done) => {
+              resume = done;
+            });
+            return runs;
+          },
+        };
+      },
+    });
+    const first = reconcile({ store: pausedStore, operations: worker.operations, pools: worker.pools, settings: worker.settings, log: captureLog().log });
+    await paused;
+
+    // The second process runs its pass to its end while the first pass has its list of before the coordinator existed.
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 1, dispatched: 0, failedRuns: 0 });
+    resume();
+
+    // The first pass reads the records under the lock of the run row. It finds the coordinator task and admits none.
+    expect(await first).toMatchObject({ coordinators: 0, dispatched: 0, failedRuns: 0, failed: 0, cancelled: 0 });
+    const coordinators = (await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE);
+    expect(coordinators.map((task) => [task.taskKey, task.state])).toEqual([[coordinatorTaskKey(run.id, 1), 'queued']]);
+    expect(await queueWorkOf(run.id, COORDINATOR_QUEUE)).toHaveLength(1);
+
+    await service.cancelRun(OWNER, run.id);
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 0, failedRuns: 0 });
+  }, DATABASE);
+
+  test('a pass that cannot take the lock of the run row in its wait admits nothing, and the next pass gives the run its coordinator', async () => {
+    const worker = await manual();
+    const run = await newRun();
+    // Another writer holds the lock of the run row: a reconciler must not wait for it without an end.
+    const held = await holdRunRow(run.id);
+    const startedAt = Date.now();
+    try {
+      const result = await worker.reconcile();
+      const waitedMs = Date.now() - startedAt;
+      expect(result).toMatchObject({ coordinators: 0, dispatched: 0, failedRuns: 0, failed: 0, cancelled: 0 });
+      // The pass waited for the lock during the time limit of the wait, and it wrote nothing.
+      expect(waitedMs).toBeGreaterThanOrEqual(200);
+      expect(waitedMs).toBeLessThan(2_000);
+      expect(await tasksOf(run.id)).toEqual([]);
+    } finally {
+      await held.release();
+    }
+
+    expect(await worker.reconcile()).toMatchObject({ coordinators: 1, dispatched: 0, failedRuns: 0 });
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', queueName: COORDINATOR_QUEUE });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+/**
+ * A pool for `WorkerPools.open` that keeps the name of each queue that the process makes. With `pauseAfterRead`, the
+ * process waits for the promise after it reads the names of the queues, before it makes a queue.
+ */
+function observedPool(pool: pg.Pool, options: { created: string[]; pauseAfterRead?: Promise<void> }): pg.Pool {
+  const textOfQuery = (query: string | pg.QueryConfig): string => (typeof query === 'string' ? query : String(query.text));
+  return new Proxy(pool, {
+    get(target, property) {
+      if (property === 'query') {
+        return (query: string | pg.QueryConfig, values?: unknown[]) => {
+          if (textOfQuery(query).includes('absurd.create_queue')) options.created.push(String(values?.[0]));
+          return target.query(query, values);
+        };
+      }
+      if (property === 'connect') {
+        return async () => {
+          const client = await target.connect();
+          return new Proxy(client, {
+            get(inner, name) {
+              if (name === 'query') {
+                return async (query: string | pg.QueryConfig, values?: unknown[]) => {
+                  const result = await inner.query(query, values);
+                  if (options.pauseAfterRead !== undefined && textOfQuery(query).includes('absurd.list_queues')) await options.pauseAfterRead;
+                  return result;
+                };
+              }
+              const value = Reflect.get(inner, name);
+              return typeof value === 'function' ? value.bind(inner) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as pg.Pool;
+}
+
+describe('the shared pools of the worker', () => {
+  test('a process that starts takes no lock on the tables of a queue that exists, so it does not wait for a transaction that uses the queue', async () => {
+    // The creation of a queue that exists takes a shared lock on each table of the queue. A transaction of a worker
+    // holds these tables, for example when it delivers the completion signal. A process that made the queue again
+    // would wait for that transaction here, and the two can be a deadlock of the database.
+    const holder = await admin.connect();
+    heldLocks.add(async () => {
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    });
+    await holder.query('begin');
+    for (const table of ['r', 't', 'w', 'e']) await holder.query(`lock table absurd."${table}_${COORDINATOR_QUEUE}" in row exclusive mode`);
+
+    // The process serves each queue. Its start ends while the transaction of the holder is open.
+    const child = startChild({ name: 'late', queues: WORKER_TASK_TYPES });
+    await ready(child);
+    expect((await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
+  }, SLOW);
+
+  test('processes that start together on a database without queues make each queue once', async () => {
+    const fresh = await createPrivateDatabase({ suffix: 'worker-queues' });
+    const pools: pg.Pool[] = [];
+    const opened: WorkerPools[] = [];
+    let release: () => void = () => undefined;
+    try {
+      const firstPool = new pg.Pool({ connectionString: fresh.url, max: 4 });
+      const secondPool = new pg.Pool({ connectionString: fresh.url, max: 4 });
+      pools.push(firstPool, secondPool);
+      await migrate(firstPool);
+      const open = (pool: pg.Pool, workerName: string, options: { created: string[]; pauseAfterRead?: Promise<void> }) =>
+        WorkerPools.open({ pool: observedPool(pool, options), queues: [], settings: WORKER_SETTINGS, log: captureLog().log, workerName, handler: () => async () => undefined });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const first: string[] = [];
+      const second: string[] = [];
+      // The first process reads no queue, and it waits with the advisory lock.
+      const firstOpening = open(firstPool, 'first', { created: first, pauseAfterRead: gate });
+      await until(
+        async () => (await secondPool.query<{ count: number }>("select count(*)::int as count from pg_locks where locktype = 'advisory' and granted")).rows[0].count,
+        10_000,
+        'the advisory lock of the first process',
+      );
+      const secondOpening = open(secondPool, 'second', { created: second });
+      // The second process takes the same lock. It ends only after the first process made the queues.
+      expect(await Promise.race([secondOpening.then(() => 'ended', () => 'failed'), sleep(300).then(() => 'waiting')])).toBe('waiting');
+      release();
+      opened.push(await firstOpening, await secondOpening);
+
+      expect(first).toEqual([...WORKER_TASK_TYPES]);
+      expect(second).toEqual([]);
+      expect((await firstPool.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
+    } finally {
+      release();
+      for (const item of opened) await item.close().catch(() => undefined);
+      for (const item of pools) await item.end().catch(() => undefined);
+      await fresh.close();
+    }
+  }, SLOW);
+
+  test('each worker starts with the settings of the process: the lease of a claim, the interval of the polls, the concurrency of its queue, and no fatal end of the process when a lease ends', async () => {
+    // These settings go to the SDK of Absurd. The handlers send their heartbeats, so a run cannot show a wrong value.
+    const starts = spyOn(Absurd.prototype, 'startWorker');
+    try {
+      await startInProcess({
+        queues: ['research.branch', 'research.plan'],
+        workerName: 'wiring',
+        settings: { claimTimeoutSeconds: 3, pollIntervalSeconds: 0.4, concurrency: { ...WORKER_SETTINGS.concurrency, 'research.plan': 4, 'research.branch': 3 } },
+      });
+      // A worker has the name of the process and of its queue. The queues come in the order of the task types.
+      expect(starts.mock.calls.map(([options]) => options)).toEqual([
+        { workerId: 'wiring:research.plan', claimTimeout: 3, pollInterval: 0.4, concurrency: 4, fatalOnLeaseTimeout: false, onError: expect.any(Function) },
+        { workerId: 'wiring:research.branch', claimTimeout: 3, pollInterval: 0.4, concurrency: 3, fatalOnLeaseTimeout: false, onError: expect.any(Function) },
+      ]);
+    } finally {
+      starts.mockRestore();
+    }
+  }, DATABASE);
+
+  test('a worker that does not stop gives its error to the caller, and the process still ends its connections', async () => {
+    const start = Absurd.prototype.startWorker;
+    const starts = spyOn(Absurd.prototype, 'startWorker').mockImplementation(function (this: Absurd, options?: SdkWorkerOptions) {
+      if (options?.workerId === 'bad-stop:research.verify') return Promise.resolve({ close: () => Promise.reject(new Error('The worker did not stop.')) });
+      return start.call(this, options);
+    });
+    try {
+      const worker = await startInProcess({ queues: ['research.plan', 'research.verify'], workerName: 'bad-stop' });
+      await expect(worker.close()).rejects.toThrow('The worker did not stop.');
+      // The pool of the process ended, so no connection stays open after the error.
+      await expect(worker.pools.pool.query('select 1')).rejects.toThrow('Cannot use a pool after calling end on the pool');
+    } finally {
+      starts.mockRestore();
+    }
+  }, DATABASE);
+
+  test('two processes serve the same five queues and take three runs from the plan to a verified report', async () => {
+    const first = await startInProcess({ workerName: 'first' });
+    const second = await startInProcess({ workerName: 'second' });
+    const runs = await Promise.all([newRun(), newRun(), newRun()]);
+    const ended = await Promise.all(runs.map((run) => waitTerminal(run.id)));
+
+    const queues = (await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name);
+    expect(queues.sort()).toEqual([...WORKER_TASK_TYPES].sort());
+
+    for (const run of ended) {
+      const tasks = await tasksOf(run.id);
+      expect(new Set(tasks.map((task) => task.taskType))).toEqual(new Set(WORKER_TASK_TYPES));
+      expect(tasks.filter((task) => task.state !== 'succeeded').map((task) => `${task.taskKey} ${task.state} ${JSON.stringify(task.error)}`)).toEqual([]);
+      // The boundaries of the run are in the store: the plan, the batches of evidence, the dossier, the draft and the report.
+      const { ledger, draft, report } = await service.loadRun(run.id);
+      expect(ledger?.plan?.branches.length).toBeGreaterThan(0);
+      const branchKeys = tasks.filter((task) => task.taskType === 'research.branch').map((task) => task.taskKey).sort();
+      expect(ledger?.batchIds.slice().sort()).toEqual(branchKeys);
+      expect(ledger?.dossier).toBeDefined();
+      expect(draft?.version).toBe(1);
+      expect(report?.version).toBe(draft?.version);
+      expect(run.status).toBe('partial');
+      // A follow-up round is a second task of a branch.
+      expect(tasks.filter((task) => task.taskType === 'research.branch' && task.input?.round === 2).length).toBeGreaterThan(0);
+      const events = await eventsOf(run.id);
+      const types = events.map((event) => event.type);
+      expect(types[0]).toBe('run.started');
+      expect(types.indexOf('report.completed')).toBeGreaterThan(-1);
+      expect(types.indexOf('report.completed')).toBeLessThan(types.indexOf('run.terminal'));
+      expect(types.at(-1)).toBe('run.terminal');
+      const coordinators = tasks.filter((task) => task.taskType === 'research.run');
+      expect(coordinators.length).toBe(1);
+      expect(coordinators[0]?.result).toEqual({ kind: 'finished' });
+      // The cursor of the coordinator is at the last result of the jobs: the coordinator applied each outcome. Its
+      // own record takes the last sequence of the run when the invocation ends.
+      const succeeded = tasks.filter((task) => task.state === 'succeeded' && task.taskType !== COORDINATOR_QUEUE);
+      const lastResult = Math.max(...succeeded.map((task) => task.resultSeq ?? 0));
+      expect(coordinators[0]?.resultSeq).toBeGreaterThan(lastResult);
+      expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'completed', cursor: lastResult });
+      // The completion of the plan woke the coordinator at once. Without the wake event it waits 5 seconds.
+      const plan = tasks.find((task) => task.taskType === 'research.plan') as StoredTask;
+      const firstBranch = tasks.filter((task) => task.taskType === 'research.branch').map((task) => Date.parse(task.createdAt)).sort((a, b) => a - b)[0] as number;
+      expect(firstBranch - Date.parse(plan.completedAt as string)).toBeGreaterThan(0);
+      expect(firstBranch - Date.parse(plan.completedAt as string)).toBeLessThan(2_500);
+    }
+
+    // Each task went to one of the two processes. Which process claims a task depends on the moment of its poll, and
+    // a fixture job ends in milliseconds: one process can claim each task of a run. The test after this one proves
+    // that the two processes claim tasks of one queue.
+    for (const queue of WORKER_TASK_TYPES) {
+      const claimers = (await Promise.all(ended.map((run) => queueWorkOf(run.id, queue)))).flat().map((row) => row.claimed_by);
+      expect(claimers.length).toBeGreaterThan(0);
+      for (const claimer of claimers) expect(claimer === `first:${queue}` || claimer === `second:${queue}`).toBe(true);
+    }
+    for (const worker of [first, second]) expect(textOf(worker)).toContain('The worker started in the fixture mode.');
+  }, SLOW);
+
+  test('three processes with fixed roles take one run from the plan to a verified report', async () => {
+    const coordinator = startChild({ name: 'coordinator', queues: [COORDINATOR_QUEUE] });
+    const planner = startChild({ name: 'planner', queues: ['research.plan', 'research.synthesize'] });
+    const searcher = startChild({ name: 'searcher', queues: ['research.branch', 'research.verify'] });
+    for (const child of [coordinator, planner, searcher]) await ready(child);
+    const run = await newRun();
+
+    const ended = await waitTerminal(run.id);
+
+    expect(ended.status).toBe('partial');
+    const servedBy: Record<string, string> = { 'research.run': 'coordinator', 'research.plan': 'planner', 'research.synthesize': 'planner', 'research.branch': 'searcher', 'research.verify': 'searcher' };
+    for (const [queue, name] of Object.entries(servedBy)) {
+      const work = await queueWorkOf(run.id, queue);
+      expect(work.length).toBeGreaterThan(0);
+      // Each task of the queue went to the process that serves the queue, and to no other process.
+      for (const item of work) expect(item.claimed_by, `${queue}: ${JSON.stringify(work)}`).toBe(`${name}:${queue}`);
+    }
+    const tasks = await tasksOf(run.id);
+    expect(tasks.filter((task) => task.state !== 'succeeded')).toEqual([]);
+    expect((await service.loadRun(run.id)).report?.version).toBe(1);
+  }, SLOW);
+
+  test('two processes share one queue: each process claims a task, and the task of one process does not hold the other process', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // Two runs, each with one task of a branch in the queue. The test puts them there before it holds the locks,
+    // because a record needs the lock of the row of its run.
+    const dispatcher = await manual();
+    const work: { run: ResearchRun; taskKey: string }[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const { run, plan } = await plannedRun(providers);
+      const branch = plan.branches[0] as ResearchPlan['branches'][number];
+      const input = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+      const taskKey = jobTaskKey('research.branch', run.id, input, 1);
+      await store.tasks.admit({ runId: run.id, taskType: 'research.branch', taskKey, attempt: 1, input });
+      const absurdTaskId = (await dispatcher.pools.spawn('research.branch', { runId: run.id, taskKey, attempt: 1 }, { idempotencyKey: taskKey, maxAttempts: WORKER_SETTINGS.jobMaxAttempts })).taskID;
+      await store.tasks.markDispatched(run.id, taskKey, { queueName: 'research.branch', absurdTaskId });
+      work.push({ run, taskKey });
+    }
+    // A handler that starts a task waits for the lock of the row of its run. The test holds the two locks, so each
+    // claimed task keeps the slot of its process until the test frees the locks.
+    const held = [await holdRunRow(work[0].run.id), await holdRunRow(work[1].run.id)];
+    // Each process runs one task of a branch at a time, and it runs its reconciler at its start only.
+    const settings: Partial<WorkerSettings> = { reconcileIntervalMs: 3_600_000, concurrency: { ...WORKER_SETTINGS.concurrency, 'research.branch': 1 } };
+    try {
+      await startInProcess({ workerName: 'first', queues: ['research.branch'], settings });
+      await startInProcess({ workerName: 'second', queues: ['research.branch'], settings });
+      // The two tasks are in the queue. One process has one slot, so the two claims go to the two processes.
+      const claimed = await until(async () => {
+        const tasks = (await Promise.all(work.map(({ run }) => queueWorkOf(run.id, 'research.branch')))).flat();
+        const running = tasks.filter((item) => item.run_state === 'running');
+        return running.length === 2 ? running : undefined;
+      }, 15_000, 'the claims of the two tasks');
+      expect(claimed.map((item) => item.claimed_by).sort()).toEqual(['first:research.branch', 'second:research.branch']);
+      expect(claimed.map((item) => item.attempt)).toEqual([1, 1]);
+      // The handlers wait for the locks: no record started.
+      for (const { run, taskKey } of work) expect(await store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'queued', startedAt: null });
+    } finally {
+      for (const lock of held) await lock.release();
+    }
+
+    // The locks are free. Each handler goes on in its process, and the two tasks end: in the records, then in Absurd.
+    await until(async () => {
+      const records = await Promise.all(work.map(({ run, taskKey }) => store.tasks.get(run.id, taskKey)));
+      if (!records.every((task) => task?.state === 'succeeded')) return undefined;
+      const open = await Promise.all(work.map(({ run }) => openInAbsurd(run.id)));
+      return open.every((count) => count === 0) ? true : undefined;
+    }, 15_000, 'the end of the two tasks');
+    for (const { run, taskKey } of work) {
+      expect((await queueWorkOf(run.id, 'research.branch')).map((item) => [item.key, item.state])).toEqual([[taskKey, 'completed']]);
+      expect((await service.loadRun(run.id)).ledger?.batchIds).toEqual([taskKey]);
+      await service.cancelRun(OWNER, run.id);
+    }
+  }, SLOW);
+
+  test('four processes that start together give each of twelve runs one coordinator task', async () => {
+    // The runs exist before each process starts. The first pass of each process finds runs without a coordinator task,
+    // and a pass reads its list before another pass wrote the record of that coordinator.
+    const runs = await Promise.all(Array.from({ length: 12 }, () => newRun()));
+    await Promise.all(['north', 'east', 'south', 'west'].map((workerName) => startInProcess({ workerName })));
+
+    const ended = await Promise.all(runs.map((run) => waitTerminal(run.id)));
+
+    for (const run of ended) {
+      expect(run.status).toBe('partial');
+      const tasks = await tasksOf(run.id);
+      expect(tasks.filter((task) => task.state !== 'succeeded').map((task) => `${task.taskKey} ${task.state} ${JSON.stringify(task.error)}`)).toEqual([]);
+      // One coordinator task for the run: one record and one Absurd task. A second coordinator would compete with the
+      // first one for the epoch of the run, and one of the two would end without an outcome.
+      expect(tasks.filter((task) => task.taskType === COORDINATOR_QUEUE).map((task) => [task.taskKey, task.result])).toEqual([[coordinatorTaskKey(run.id, 1), { kind: 'finished' }]]);
+      expect(await queueWorkOf(run.id, COORDINATOR_QUEUE)).toHaveLength(1);
+    }
+  }, SLOW);
+
+  test('the coordinator wakes on the deadline of the research when no worker event comes', async () => {
+    await startInProcess({ queues: [COORDINATOR_QUEUE] });
+    const startedAt = Date.now();
+    // No process serves the queues of the jobs: no task completes, and no event comes.
+    const run = await newRun({ harness: { type: 'massively_parallel', researchDeadlineMs: 3_000 } });
+
+    // Phase 1: the research stops at its deadline by the timer of the coordinator.
+    const stopped = await until(async () => {
+      const current = await runOf(run.id);
+      return current.status === 'synthesizing' ? current : undefined;
+    }, 8_000, 'the stop of the research at its deadline');
+    const lateMs = Date.now() - startedAt;
+    expect(stopped.stopReason).toBe('deadline');
+    // The stop came no sooner than the deadline and well before the idle time of 5 seconds would end a wait of 30 seconds.
+    expect(lateMs).toBeGreaterThanOrEqual(2_900);
+    expect(lateMs).toBeLessThan(4_600);
+    const tasks = await tasksOf(run.id);
+    // The plan task never started: the coordinator cancelled it when the deadline passed.
+    const plan = tasks.find((task) => task.taskType === 'research.plan') as StoredTask;
+    expect(plan.state).toBe('cancelled');
+    expect(plan.startedAt).toBeNull();
+    // The coordinator cancelled the record in its round. It cancelled the task in the queue after that round.
+    await until(async () => ((await queueWorkOf(run.id, 'research.plan'))[0]?.state === 'cancelled' ? true : undefined), 15_000, 'the cancellation of the plan task in its queue');
+    expect((await queueWorkOf(run.id, 'research.plan')).map((work) => work.state)).toEqual(['cancelled']);
+    expect((await runOf(run.id)).status).toBe('synthesizing');
+    expect(await wakeEventsOf(run.id)).toEqual([]);
+
+    // Phase 2: a worker of the jobs ends the run. The dossier has no evidence, so the report is refused and the run fails with a reason.
+    await startInProcess({ workerName: 'jobs-of-the-deadline', queues: JOB_QUEUES });
+    const ended = await waitTerminal(run.id);
+    expect(ended.status).toBe('failed');
+    const terminal = (await eventsOf(run.id)).at(-1) as { type: string; reason?: string };
+    expect(terminal.type).toBe('run.terminal');
+    expect(terminal.reason).toContain('research.synthesize');
+    expect((await tasksOf(run.id)).find((task) => task.taskType === 'research.synthesize')?.error).toMatchObject({ code: 'report_refused', path: 'no_evidence' });
+  }, SLOW);
+
+  test('a coordinator goes on in a new task of its queue after the set number of rounds, also when each wait puts its task to sleep', async () => {
+    let rounds = 0;
+    let ownRun: string | null = null;
+    // Each of the four first rounds asks for a wait without a deadline. No task ends, so no event comes: each wait puts
+    // the task to sleep, and Absurd starts the handler again after the idle time. The fifth round ends the run with a
+    // failure, so that the reconciler starts no other coordinator. The loop is the loop of each run that the worker
+    // gets, so it counts the rounds of the run of this test only.
+    await startInProcess({
+      loop: {
+        round: async (context) => {
+          if (context.run.id !== ownRun) return { action: 'finish' };
+          rounds += 1;
+          return rounds >= 5 ? { action: 'fail', reason: 'The test ends the run.' } : { action: 'wait' };
+        },
+      },
+      settings: { handoverWaits: 2, idleWakeMs: 200 },
+    });
+    const run = await newRun();
+    ownRun = run.id;
+    // A run in research can end with a failure. A run that waits for its start cannot.
+    await service.advanceRun(run.id, { to: 'researching' });
+
+    // The first task ends, and the task that it admits at a handover ends too.
+    const ended = async (): Promise<true | undefined> => {
+      const first = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
+      if (first?.state !== 'succeeded') return undefined;
+      const second = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 2));
+      return (second?.state === undefined || second.state === 'succeeded') && (await openInAbsurd(run.id)) === 0 ? true : undefined;
+    };
+    await until(ended, 20_000, 'the end of the tasks of the coordinator');
+
+    // The first task ends after its third wait. The next task starts its count at the generation of its admission.
+    expect(rounds).toBe(5);
+    expect((await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE).map((task) => [task.taskKey, task.state, task.result])).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'succeeded', { kind: 'handover', segment: 2 }],
+      [coordinatorTaskKey(run.id, 2), 'succeeded', { kind: 'finished' }],
+    ]);
+    // Each task of Absurd has one attempt, and both ended.
+    expect((await queueWorkOf(run.id, COORDINATOR_QUEUE)).map((work) => [work.key, work.state, work.attempts])).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'completed', 1],
+      [coordinatorTaskKey(run.id, 2), 'completed', 1],
+    ]);
+    // Each admission of a task of the coordinator stored the generation of the run at that time.
+    expect((await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE).map((task) => [task.taskKey, task.input])).toEqual([
+      [coordinatorTaskKey(run.id, 1), { generation: 0 }],
+      [coordinatorTaskKey(run.id, 2), { generation: 3 }],
+    ]);
+    // The four waits added four generations to the run. The round that ends a coordinator adds none. The second task
+    // read the outcome of the first, so the cursor is 1. Each start of the handler took one epoch.
+    expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'completed', wakeGeneration: 4, cursor: 1, epoch: 5 });
+    expect((await runOf(run.id)).status).toBe('failed');
+  }, SLOW);
+
+  test('a job that runs longer than two leases keeps its claim with its heartbeats, and Absurd counts one attempt', async () => {
+    await startInProcess({ providers: { fixtures: STALLED_FIXTURES }, settings: { callBudgetMs: 5_000 }, loop: createSequentialRunLoop({ maxAttempts: 1 }) });
+    const run = await newRun({ topic: STALL_QUESTION });
+
+    const ended = await waitTerminal(run.id, 30_000);
+
+    const plan = (await tasksOf(run.id)).find((task) => task.taskType === 'research.plan') as StoredTask;
+    // The call used its time limit of 5 seconds. That is more than two leases of 2 seconds.
+    expect(Date.parse(plan.completedAt as string) - Date.parse(plan.startedAt as string)).toBeGreaterThanOrEqual(4_500);
+    expect(plan.state).toBe('failed');
+    // The task ended with its outcome. Absurd did not take the claim from the handler, so the task has one attempt.
+    const work = (await queueWorkOf(run.id, 'research.plan')).find((item) => item.key === plan.taskKey) as QueueWork;
+    expect(work.attempts).toBe(1);
+    expect(work.state).toBe('completed');
+    expect(ended.status).toBe('failed');
+  }, SLOW);
+
+  test('a coordinator that starts again after a crash goes on in the same task from the committed state', async () => {
+    const first = startChild({ name: 'first-coordinator', queues: [COORDINATOR_QUEUE] });
+    await ready(first);
+    const run = await newRun();
+    // The first coordinator starts the research and waits for the plan. No process serves the queues of the jobs.
+    await until(async () => ((await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]?.run_state === 'sleeping' ? true : undefined), 15_000, 'the first coordinator that waits for the plan');
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    expect((await store.tasks.get(run.id, planKey))?.state).toBe('queued');
+    expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'active', cursor: 0, wakeGeneration: 1 });
+    const deadlineAt = (await store.coordinator.get(run.id))?.deadlineAt;
+    expect(deadlineAt).not.toBeNull();
+
+    // The process dies with its coordinator asleep.
+    first.proc.kill(9);
+    await first.proc.exited;
+
+    // A new process takes the queue of the coordinator, and a process for the jobs starts.
+    startChild({ name: 'second-coordinator', queues: [COORDINATOR_QUEUE] });
+    await startInProcess({ workerName: 'jobs-after-the-crash', queues: JOB_QUEUES });
+    const ended = await waitTerminal(run.id);
+
+    expect(ended.status).toBe('partial');
+    // The run has one record of a coordinator. The new process went on in the same Absurd task: the claim did not end.
+    const coordinators = (await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE);
+    expect(coordinators.map((task) => [task.taskKey, task.state, task.result])).toEqual([[coordinatorTaskKey(run.id, 1), 'succeeded', { kind: 'finished' }]]);
+    const work = await queueWorkOf(run.id, COORDINATOR_QUEUE);
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatchObject({ key: coordinatorTaskKey(run.id, 1), attempts: 1, state: 'completed', claimed_by: 'second-coordinator:research.run' });
+    // The state that the first coordinator committed is the state that the second one used. The rounds of the
+    // research kept the deadline; the rounds after the research removed it.
+    expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'completed', deadlineAt: null });
+    expect((await tasksOf(run.id)).filter((task) => task.state !== 'succeeded')).toEqual([]);
+  }, SLOW);
+
+  test('a coordinator whose process dies while it holds the claim gives its task to the next process when the lease ends', async () => {
+    const run = await newRun();
+    // The queue has the task of the coordinator before the lock: each record that the reconciler writes needs the
+    // lock of the run row.
+    await dispatchCoordinator(run);
+    const held = await holdRunRow(run.id);
+    let first: Child | undefined;
+    try {
+      // The handler of the first process waits for the lock of the run row. Its heartbeats keep its claim.
+      first = startChild({ name: 'held-coordinator', queues: [COORDINATOR_QUEUE] });
+      await until(async () => {
+        const work = (await queueWorkOf(run.id, COORDINATOR_QUEUE))[0];
+        return work?.run_state === 'running' && work.claimed_by === 'held-coordinator:research.run' ? work : undefined;
+      }, 15_000, 'the coordinator that waits for the lock');
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', startedAt: null });
+      // More than one lease passes. The claim stays with the handler that sends its heartbeats.
+      await sleep(2_600);
+      expect((await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]).toMatchObject({ run_state: 'running', attempt: 1, claimed_by: 'held-coordinator:research.run' });
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ startedAt: null });
+
+      // The process dies. No heartbeat extends the claim. Absurd fails the attempt when its lease ends, and the next
+      // process that polls gets the second attempt. That attempt waits for the lock too.
+      first.proc.kill(9);
+      await first.proc.exited;
+      startChild({ name: 'next-coordinator', queues: [COORDINATOR_QUEUE] });
+      const secondAttempt = await until(async () => {
+        const work = (await queueWorkOf(run.id, COORDINATOR_QUEUE)).find((item) => (item.attempt ?? 0) >= 2);
+        return work?.run_state === 'running' && work.claimed_by === 'next-coordinator:research.run' ? work : undefined;
+      }, 15_000, 'the second attempt of the task of the coordinator');
+      expect(secondAttempt.attempt).toBe(2);
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', startedAt: null });
+    } finally {
+      await held.release();
+    }
+
+    // The lock is free. The second attempt starts the record and goes on; the run ends when a process for the jobs exists.
+    await startInProcess({ workerName: 'jobs-after-the-lost-lease', queues: JOB_QUEUES });
+    const ended = await waitTerminal(run.id);
+
+    expect(ended.status).toBe('partial');
+    // Absurd kept the first attempt as failed and gave the task a second attempt. One record of the coordinator covers both.
+    const work = await queueWorkOf(run.id, COORDINATOR_QUEUE);
+    expect(work.map((item) => [item.attempt, item.run_state, item.claimed_by])).toEqual([
+      [1, 'failed', 'held-coordinator:research.run'],
+      [2, 'completed', 'next-coordinator:research.run'],
+    ]);
+    expect(work.every((item) => item.key === coordinatorTaskKey(run.id, 1) && item.attempts === 2)).toBe(true);
+    const coordinators = (await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE);
+    expect(coordinators.map((task) => [task.taskKey, task.state, task.result])).toEqual([[coordinatorTaskKey(run.id, 1), 'succeeded', { kind: 'finished' }]]);
+    expect(coordinators[0]?.startedAt).not.toBeNull();
+  }, SLOW);
+
+  test('the cancellation of the task of a coordinator closes its record, and the reconciler starts the next task of the coordinator', async () => {
+    const run = await newRun();
+    // The queue has the task of the coordinator before the lock: the reconciler closes the record under the lock.
+    const absurdTaskId = await dispatchCoordinator(run);
+    const held = await holdRunRow(run.id);
+    // The process serves each queue. Its reconciler runs when the test calls it. Its coordinator waits for the lock of
+    // the run row before its first round, and its heartbeats keep its claim.
+    const worker = await startInProcess({ workerName: 'all-queues', settings: { reconcileIntervalMs: 3_600_000 } });
+    try {
+      await until(async () => {
+        const work = (await queueWorkOf(run.id, COORDINATOR_QUEUE))[0];
+        return work?.run_state === 'running' ? work : undefined;
+      }, 15_000, 'the coordinator that waits for the lock');
+      const first = (await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))) as StoredTask;
+      expect(first).toMatchObject({ state: 'queued', startedAt: null });
+      // The test cancels the Absurd task of the coordinator, as an operator does. The next heartbeat of the handler
+      // refuses. The handler waits for the lock, so it ends when the lock is free.
+      await worker.pools.cancel(COORDINATOR_QUEUE, absurdTaskId);
+      await until(async () => ((await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]?.state === 'cancelled' ? true : undefined), 5_000, 'the cancellation in Absurd');
+      expect(await store.tasks.get(run.id, first.taskKey)).toMatchObject({ state: 'queued', startedAt: null });
+      expect(textOf(worker)).not.toContain('"cause":"cancelled"');
+    } finally {
+      await held.release();
+    }
+
+    // The lock is free. The handler gives the error of Absurd back to Absurd. It made no round: the run has no task
+    // of the plan and the coordinator took no epoch.
+    await until(() => (textOf(worker).includes('"cause":"cancelled"') ? true : undefined), 5_000, 'the end of the handler of the cancelled task');
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 0, status: 'active', cursor: 0 });
+    expect((await tasksOf(run.id)).map((task) => task.taskType)).toEqual([COORDINATOR_QUEUE]);
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'running', result: null });
+
+    // The pass of the reconciler closes the record with the reason and puts the next task of the coordinator in the
+    // queue. That task goes on with the run.
+    expect(await worker.reconcile()).toMatchObject({ failed: 1, coordinators: 1, failedRuns: 0 });
+    const second = (await store.tasks.get(run.id, coordinatorTaskKey(run.id, 2))) as StoredTask;
+    expect(second).toMatchObject({ state: 'queued', attempt: 2 });
+    expect(second.absurdTaskId).not.toBe(absurdTaskId);
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'failed', error: { code: 'cancelled', retryable: false } });
+
+    const ended = await waitTerminal(run.id);
+
+    expect(ended.status).toBe('partial');
+    const coordinators = (await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE).sort((a, b) => a.attempt - b.attempt);
+    expect(coordinators.map((task) => [task.taskKey, task.state, task.result ?? task.error])).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'failed', { code: 'cancelled', retryable: false }],
+      [coordinatorTaskKey(run.id, 2), 'succeeded', { kind: 'finished' }],
+    ]);
+    const work = await queueWorkOf(run.id, COORDINATOR_QUEUE);
+    expect(work.map((item) => [item.key, item.state]).sort()).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'cancelled'],
+      [coordinatorTaskKey(run.id, 2), 'completed'],
+    ]);
+    // Each task of the jobs succeeded under the second coordinator.
+    expect((await tasksOf(run.id)).filter((task) => task.state !== 'succeeded').map((task) => task.taskKey)).toEqual([coordinatorTaskKey(run.id, 1)]);
+  }, SLOW);
+
+  test('a run that a client cancels stops its tasks in the records and in the queues, and its coordinator ends', async () => {
+    await startInProcess({ queues: [COORDINATOR_QUEUE] });
+    const run = await newRun();
+    const planKey = jobTaskKey('research.plan', run.id, run.request.topic, 1);
+    await until(async () => (await store.tasks.get(run.id, planKey))?.state, 15_000, 'the plan task of the run');
+    await service.cancelRun(OWNER, run.id);
+
+    // No queue serves the jobs, so the plan task waits in its queue. The reconciler cancels it in the record and in Absurd.
+    await until(async () => ((await queueWorkOf(run.id, 'research.plan'))[0]?.state === 'cancelled' ? true : undefined), 5_000, 'the cancellation of the Absurd task');
+    expect(await store.tasks.get(run.id, planKey)).toMatchObject({ state: 'cancelled', startedAt: null });
+    // The coordinator sleeps in its wait for the plan. The reconciler does not wait for its next idle time: it closes
+    // the record that a worker started with `run_terminal`, and it cancels the task in Absurd.
+    const coordinator = await until(async () => {
+      const record = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
+      return record !== null && !['intended', 'queued', 'running'].includes(record.state) ? record : undefined;
+    }, 10_000, 'the end of the coordinator');
+    expect(coordinator).toMatchObject({ state: 'failed', error: { code: 'run_terminal' } });
+    expect((await queueWorkOf(run.id, COORDINATOR_QUEUE)).map((item) => item.run_state)).toEqual(['cancelled']);
+    expect((await eventsOf(run.id)).filter((event) => event.type === 'run.terminal')).toHaveLength(1);
+    expect((await runOf(run.id)).status).toBe('cancelled');
+    expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'cancelled' });
+  }, SLOW);
+});

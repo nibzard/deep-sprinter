@@ -1,52 +1,10 @@
 import type { QueryResultRow } from 'pg';
 import type { Id } from '../../research/runs/index';
+import type { StoredTask, TaskIntent, TaskState } from '../../service/index';
 import { PersistenceError } from '../errors';
 import { refuseSecrets } from '../guards';
 import { notFound, OWNED, OWNED_RUN } from './internal';
 import type { PostgresStore } from './store';
-
-/**
- * The state of a task record:
- * - `intended`: the store has the intent. No queue has the task.
- * - `queued`: a queue has the task.
- * - `running`: a worker started the task.
- * - `succeeded`, `failed`: the task ended. A succeeded task has a result and a completion sequence.
- * - `cancelled`: the coordinator cancelled the task before a worker started it.
- */
-export type TaskState = 'intended' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-
-export interface StoredTask {
-  readonly id: number;
-  readonly runId: Id;
-  /** The type of the work, for example `research.branch`. */
-  readonly taskType: string;
-  /** The stable key of the work. A retry of the same work has the same key. */
-  readonly taskKey: string;
-  readonly attempt: number;
-  readonly state: TaskState;
-  /** The queue that has the task and the identifier of the task in Absurd. */
-  readonly queueName: string | null;
-  readonly absurdTaskId: string | null;
-  readonly input: Readonly<Record<string, unknown>> | null;
-  readonly result: Readonly<Record<string, unknown>> | null;
-  readonly error: Readonly<Record<string, unknown>> | null;
-  /** The order of the completion between the completions of the run. The cursor of the coordinator counts in it. */
-  readonly resultSeq: number | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly startedAt: string | null;
-  readonly completedAt: string | null;
-}
-
-export interface TaskIntent {
-  readonly runId: Id;
-  readonly taskType: string;
-  readonly taskKey: string;
-  /** The number of the attempt. The first attempt is 1. */
-  readonly attempt?: number;
-  /** The data that the work needs. It has no prompt and no secret. */
-  readonly input?: Readonly<Record<string, unknown>>;
-}
 
 interface TaskRow extends QueryResultRow {
   id: string;
@@ -157,7 +115,23 @@ export class TasksRepository {
     return result.rows.map((row) => taskOf(row, runId));
   }
 
-  /** Records that the queue has the task. The coordinator calls it in the transaction that spawns the Absurd task. */
+  /**
+   * The tasks of all the runs that did not end, the oldest first. The reconciler of the workers reads them. The
+   * statement joins the run row, so a run that the store cannot read gives no task.
+   */
+  async listOpen(options: { limit?: number } = {}): Promise<StoredTask[]> {
+    const result = await this.store.query<TaskRow>(
+      `select t.id, t.task_type, t.task_key, t.attempt, t.state, t.queue_name, t.absurd_task_id, t.input, t.result, t.error,
+         t.result_seq, t.created_at, t.updated_at, t.started_at, t.completed_at, t.run_id
+       from research_run_tasks t join research_runs r on r.id = t.run_id
+       where t.state in ('intended', 'queued', 'running') and ${OWNED_RUN}
+       order by t.created_at, t.id limit $2`,
+      [this.store.owner, Math.min(Math.max(1, options.limit ?? DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)],
+    );
+    return result.rows.map((row) => taskOf(row, row.run_id));
+  }
+
+  /** Records that the queue has the task. The dispatcher calls it after it spawns the Absurd task. */
   async markDispatched(runId: Id, taskKey: string, dispatch: { queueName: string; absurdTaskId: string }): Promise<StoredTask> {
     return this.change(runId, taskKey, NOT_STARTED, async (tx) => {
       const result = await tx.query<TaskRow>(

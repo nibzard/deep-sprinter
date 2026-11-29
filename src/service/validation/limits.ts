@@ -38,3 +38,13 @@ export const CONTRACT_LIMITS = {
   reportChars: 200_000,
   terminalReasonChars: 500,
 } as const;
+
+/**
+ * Limits in bytes of what a store keeps. The service applies a limit before the store receives a batch: one value
+ * above a limit is then a rejection of that value, and the other values of the batch are stored. A store keeps its own
+ * check, and the schema of the store on PostgreSQL keeps the constraint.
+ */
+export const STORE_LIMITS = {
+  // The captured content of one source.
+  sourceContentBytes: 1_048_576,
+} as const;

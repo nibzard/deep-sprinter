@@ -46,7 +46,7 @@ import {
   type StoreErrorCode,
 } from '../src/service/index';
 import { parseContract, type ContractIssueReason } from '../src/service/validation/errors';
-import { CONTRACT_LIMITS } from '../src/service/validation/limits';
+import { CONTRACT_LIMITS, STORE_LIMITS } from '../src/service/validation/limits';
 import {
   CreateRunPayloadSchema,
   REPORT_WRITER_MODES,
@@ -122,6 +122,13 @@ const NEWS_TOLL: ClaimSpec = { text: TOLL_CLAIM, quotes: [['src_news', NEWS_EXCE
 const REVENUE: ClaimSpec = { text: REVENUE_CLAIM, questions: ['q_revenue'], quotes: [['src_district', REVENUE_EXCERPT]] };
 /** The evidence of one branch task: one source and one claim that quotes it. */
 const TOLL_BATCH: BatchSpec = { taskKey: 'branch_a:1', branchId: 'branch_a', sources: [DISTRICT], claims: [TOLL] };
+/**
+ * A captured content with one byte more than the store keeps. It has fewer characters than the limit in bytes: the
+ * store counts bytes (`€` has three and `é` has two).
+ */
+const OVERSIZED_CONTENT = `${'€'.repeat(349_525)}é`;
+/** A captured content with exactly the number of bytes that the store keeps. */
+const CONTENT_AT_LIMIT = `${'€'.repeat(349_525)}a`;
 
 const planOf = (...questions: [id: string, text: string, importance: number][]): ResearchPlan => ({
   question: TOPIC,
@@ -184,7 +191,7 @@ function observed(base: RunStore) {
   const calls: string[] = [];
   const faults = new Map<string, { error?: Error; transform?: (result: never) => unknown }>();
   const wrap = (target: RunStore): RunStore => {
-    const records = <Group extends 'runs' | 'events' | 'evidence' | 'reports'>(group: Group): RunStore[Group] =>
+    const records = <Group extends 'runs' | 'events' | 'evidence' | 'reports' | 'tasks'>(group: Group): RunStore[Group] =>
       new Proxy(target[group], {
         get: (inner, method) => {
           if (typeof method !== 'string') return (inner as unknown as Record<PropertyKey, unknown>)[method];
@@ -204,6 +211,7 @@ function observed(base: RunStore) {
       events: records('events'),
       evidence: records('evidence'),
       reports: records('reports'),
+      tasks: records('tasks'),
       transaction: (work) => {
         calls.push('transaction.begin');
         return target
@@ -1748,6 +1756,64 @@ describe('the research service', () => {
       expect([ledger.sources.length, ledger.passages.length, ledger.candidates.length]).toEqual([1, 1, 1]);
       expect(await r.store.evidence.findContent(run.id, 'src_foreign')).toBeNull();
       expect(await r.service.listSources(OWNER, other.id)).toEqual([]);
+    });
+
+    test('a capture above the limit of the store is one rejection: the batch applies without that source, and a second delivery is a duplicate', async () => {
+      const r = rig();
+      const run = await create(r);
+      // The captured content has one byte more than the store keeps, and fewer characters than that limit in bytes.
+      expect(Buffer.byteLength(OVERSIZED_CONTENT, 'utf8')).toBe(STORE_LIMITS.sourceContentBytes + 1);
+      expect([...OVERSIZED_CONTENT].length).toBeLessThan(STORE_LIMITS.sourceContentBytes);
+      const big: SourceSpec = { id: 'src_big', url: 'https://www.baynews.com/toll-2019', title: 'Bay News: the page of 2019', content: OVERSIZED_CONTENT };
+      const spec: BatchSpec = {
+        taskKey: 'branch_a:1',
+        branchId: 'branch_a',
+        sources: [DISTRICT, big],
+        claims: [TOLL, { text: 'The toll rose from $7 in 2019.', questions: ['q_toll'], quotes: [['src_big', '€€€€€']] }],
+      };
+
+      // 1. The batch does not fail. The other values of the batch are in the ledger.
+      // 2. The refused capture is a rejection with the path of the content of the source and the code `too_big`. The
+      //    passage that quotes it has no source, and the candidate that needs that passage has no evidence.
+      expect(await record(r, run.id, spec)).toEqual({
+        outcome: 'applied',
+        accepted: { sources: 1, passages: 1, candidates: 1 },
+        rejected: [
+          { path: 'sources[1].content', code: 'too_big', message: expect.any(String) },
+          { path: 'passages[1]', code: 'unknown_source', message: expect.any(String) },
+          { path: 'candidates[1].evidence[0]', code: 'unknown_source', message: expect.any(String) },
+          { path: 'candidates[1]', code: 'evidence_required', message: expect.any(String) },
+        ],
+      });
+      const ledger = await storedLedger(r, run.id);
+      expect([ledger.sources.map((source) => source.id), ledger.passages.map((passage) => passage.sourceId), ledger.candidates.map((candidate) => candidate.text)]).toEqual([
+        ['src_district'],
+        ['src_district'],
+        [TOLL_CLAIM],
+      ]);
+      expect(await r.store.evidence.findContent(run.id, 'src_district')).toBe(DISTRICT_CONTENT);
+      expect(await r.store.evidence.findContent(run.id, 'src_big')).toBeNull();
+
+      // 3. A second delivery of the batch gives `duplicate`. The ledger and the captures do not change.
+      const mark = r.calls.length;
+      r.tick();
+      expect(await record(r, run.id, spec)).toEqual({ outcome: 'duplicate', accepted: { sources: 0, passages: 0, candidates: 0 }, rejected: [] });
+      expect(await storedLedger(r, run.id)).toEqual(ledger);
+      expect(await r.store.evidence.findContent(run.id, 'src_big')).toBeNull();
+      expect(insideLastTransaction(r.calls.slice(mark))).toEqual(['runs.lock', 'evidence.loadLedger']);
+
+      // 4. The store of the memory gives the same result as the store on PostgreSQL. It keeps its own check: it
+      //    refuses a capture above the limit before its first write, also next to a good capture.
+      const refused = await errorOf(() => r.store.evidence.saveCaptures(run.id, [capture(run.id, DISTRICT), capture(run.id, big)]), 'The store did not refuse the capture above its limit.');
+      expect(refused).toMatchObject({ code: 'too_large' });
+      // A capture with exactly the number of bytes of the limit passes the check of the service and the check of the store.
+      expect(Buffer.byteLength(CONTENT_AT_LIMIT, 'utf8')).toBe(STORE_LIMITS.sourceContentBytes);
+      const atLimit: SourceSpec = { ...NEWS, content: CONTENT_AT_LIMIT };
+      expect(await record(r, run.id, { taskKey: 'branch_a:2', branchId: 'branch_a', sources: [atLimit], claims: [{ text: 'The toll rose from $7 in 2019.', quotes: [[atLimit.id, '€€€€€']] }] })).toMatchObject({
+        outcome: 'applied',
+        rejected: [],
+      });
+      expect(await r.store.evidence.findContent(run.id, atLimit.id)).toBe(CONTENT_AT_LIMIT);
     });
 
     test('a batch that is not valid gives invalid_batch with its path, and the store keeps no ledger', async () => {

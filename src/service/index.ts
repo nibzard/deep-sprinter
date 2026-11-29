@@ -2,6 +2,7 @@ import type {
   AcceptedCounts,
   CandidateClaimInput,
   ConsolidationResult,
+  EvidenceLedger,
   EvidenceRejection,
   FindingCard,
   FreezeResult,
@@ -9,8 +10,7 @@ import type {
   SourceCapture,
   SourceSnapshot,
 } from '../research/evidence/index';
-import type { RunCursor } from './ports';
-import type { ReportArtifact, VerificationStatus } from '../research/reports/index';
+import type { ReportArtifact, ReportDraft, VerificationStatus } from '../research/reports/index';
 import type {
   ApiDepth,
   Id,
@@ -25,6 +25,7 @@ import type {
   RunStopReason,
   StopReason,
 } from '../research/runs/index';
+import type { RunCursor, StoredTask, TaskOutcome } from './ports';
 
 export type RunEventPayload =
   | { type: 'run.started'; startedAt: ISODateTime }
@@ -186,11 +187,36 @@ export interface FreezeDossierInput {
 /** The result of a freeze: the dossier, `false` when the ledger was frozen before, and the card events that the freeze published. */
 export type DossierFreeze = Extract<FreezeResult, { success: true }>;
 
+/** The committed state of a run, as a worker reads it before it works. The ledger, the draft and the report are `null` until the first write. */
+export interface LoadedRun {
+  run: ResearchRun;
+  ledger: EvidenceLedger | null;
+  /** The draft of the report that has the highest version. */
+  draft: ReportDraft | null;
+  /** The report that has the highest version. */
+  report: ReportArtifact | null;
+}
+
+/** What a worker sends when it starts a task: the queue that has the task and the identifier of the task in Absurd. */
+export interface TaskDispatch {
+  queueName: string;
+  absurdTaskId: string;
+}
+
+/** The number of the draft of the report. The first draft has the number 1. */
+export interface ReportVersionInput {
+  version: number;
+}
+
 /**
  * The operations of the coordinator and of the workers (spec.md §9: "Workers use application operations for task
  * completion, evidence freeze and report verification"). They have no owner, because the worker acts for the system.
  *
  * The coordinator calls each operation of one run one at a time. The store serializes the writers of one run.
+ *
+ * The operations that write refuse with `run_terminal` when the run has a terminal status. `advanceRun` is the
+ * exception: it gives the run as it is. `endTask` records the outcome of a task also after the run ended, so that a
+ * worker that meets `run_terminal` can close its task.
  */
 export interface ResearchOperations {
   /**
@@ -214,6 +240,33 @@ export interface ResearchOperations {
    * The run must be active: a late event cannot overwrite a terminal state, so no event follows `run.terminal`.
    */
   publishEvents(runId: Id, payloads: readonly RunEventPayload[]): Promise<readonly RunEvent[]>;
+  /** The run and its ledger. The ledger is `null` before the first write. */
+  loadRun(runId: Id): Promise<LoadedRun>;
+  /**
+   * Records that a worker started the task. A task that ended changes nothing, and the worker gets the stored outcome:
+   * a second delivery of a task does no work again. It refuses with `not_found` when the run or the task does not exist.
+   *
+   * `dispatch` records the queue and the Absurd task when no queue had the task before, for example when the reconciler
+   * sent an intended task.
+   */
+  startTask(runId: Id, taskKey: string, dispatch?: TaskDispatch): Promise<StoredTask>;
+  /**
+   * Records the outcome of a task. A result gets the next completion sequence of the run. It refuses with `conflict`
+   * when the task ended before or when a worker did not start it.
+   */
+  endTask(runId: Id, taskKey: string, outcome: TaskOutcome): Promise<StoredTask>;
+  /**
+   * Builds one version of the draft without a report writer, from the frozen dossier (spec.md §7.3), and stores it.
+   * It refuses with `conflict` when the dossier is not frozen, and with `report_refused` when the dossier has no
+   * supported claim with a captured source (`path` is then `no_evidence`).
+   */
+  writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft>;
+  /**
+   * Checks the citations of the latest draft against the frozen dossier, builds the report artifact and stores it with
+   * its event `report.completed`, in one transaction. A draft that already has the report of its version gives that
+   * report, so a second delivery changes nothing.
+   */
+  verifyReport(runId: Id): Promise<ReportArtifact>;
 }
 
 export {
@@ -247,7 +300,13 @@ export type {
   RunStore,
   RunView,
   StoreErrorCode,
+  StoredTask,
+  TaskIntent,
+  TaskOutcome,
+  TaskRecords,
+  TaskState,
 } from './ports';
+export type { RoundContext, RoundDecision, RoundPosition, RunLoop } from './run-loop';
 export type { RunLimits } from '../research/runs/index';
 /** The types of the domain that the inputs and the results of the operations of the service use. */
 export type { ConsolidationResult } from '../research/evidence/index';

@@ -1,5 +1,5 @@
 import type { EvidenceLedger, FindingCard, SourceCapture, SourceSnapshot } from '../research/evidence/index';
-import type { ReportArtifact } from '../research/reports/index';
+import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
 import type { RunEvent, RunEventPayload } from './index';
 
@@ -22,6 +22,8 @@ export interface RunStore {
   readonly events: EventRecords;
   readonly evidence: EvidenceRecords;
   readonly reports: ReportRecords;
+  /** The durable intent and the state of each unit of work of a run. */
+  readonly tasks: TaskRecords;
   /**
    * Runs the work in one transaction. The work receives a store that is bound to that transaction, and it must use that
    * store: a method of another store does not join the transaction. When the work fails, the transaction changes nothing.
@@ -95,7 +97,7 @@ export interface RunRecords {
    * The result has the run before the change and the run after the change, each with its cards.
    */
   update(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<{ before: RunView; after: RunView }>;
-  /** Deletes the run with each record that belongs to it: events, sources, evidence and artifacts. */
+  /** Deletes the run with each record that belongs to it: events, sources, evidence, artifacts and tasks. */
   delete(runId: Id): Promise<void>;
 }
 
@@ -128,6 +130,97 @@ export interface ReportRecords {
   saveReport(artifact: ReportArtifact): Promise<ReportArtifact>;
   /** The report of the run that has the highest version, or `null` when the run has no report. */
   findLatestReport(runId: Id): Promise<ReportArtifact | null>;
+  /**
+   * Stores one version of a draft of the report. A draft with the same text and the same version changes nothing.
+   * A new text of the same version replaces the stored text, so that a writer that starts again stores its whole draft.
+   */
+  saveReportDraft(draft: ReportDraft): Promise<ReportDraft>;
+  /** The draft of the run that has the highest version, or `null` when the run has no draft. */
+  findLatestDraft(runId: Id): Promise<ReportDraft | null>;
+}
+
+/**
+ * The state of a task record (spec.md §7.1):
+ * - `intended`: the store has the intent. No queue has the task.
+ * - `queued`: a queue has the task.
+ * - `running`: a worker started the task.
+ * - `succeeded`, `failed`: the task ended. A succeeded task has a result and a completion sequence.
+ * - `cancelled`: the coordinator cancelled the task before a worker started it.
+ */
+export type TaskState = 'intended' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface StoredTask {
+  readonly id: number;
+  readonly runId: Id;
+  /** The type of the work, for example `research.branch`. */
+  readonly taskType: string;
+  /** The stable key of the work. A retry of the same work has a new key, because the key has the number of the attempt. */
+  readonly taskKey: string;
+  readonly attempt: number;
+  readonly state: TaskState;
+  /** The queue that has the task and the identifier of the task in Absurd. */
+  readonly queueName: string | null;
+  readonly absurdTaskId: string | null;
+  readonly input: Readonly<Record<string, unknown>> | null;
+  readonly result: Readonly<Record<string, unknown>> | null;
+  readonly error: Readonly<Record<string, unknown>> | null;
+  /** The order of the completion between the completions of the run. The cursor of the coordinator counts in it. */
+  readonly resultSeq: number | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+}
+
+export interface TaskIntent {
+  readonly runId: Id;
+  readonly taskType: string;
+  readonly taskKey: string;
+  /** The number of the attempt. The first attempt is 1. */
+  readonly attempt?: number;
+  /** The data that the work needs. It has no prompt and no secret. */
+  readonly input?: Readonly<Record<string, unknown>>;
+}
+
+/** How a task ended, as a worker reports it to `endTask`. */
+export type TaskOutcome =
+  | { readonly ok: true; readonly result: Readonly<Record<string, unknown>> }
+  | { readonly ok: false; readonly error: Readonly<Record<string, unknown>> };
+
+/**
+ * The durable intent of each unit of work of a run. The coordinator writes the intent before a queue gets the task.
+ * After a restart, a worker reads the records: a task that ended is not repeated, and a task that no queue has starts.
+ */
+export interface TaskRecords {
+  /**
+   * Writes the intent of a task. The key of the task makes it unique in its run: a second call with the same key
+   * returns the stored record and `created: false`, and it changes nothing.
+   */
+  admit(intent: TaskIntent): Promise<{ task: StoredTask; created: boolean }>;
+  /** The record of the task, or `null` when the run has no task with that key. */
+  get(runId: Id, taskKey: string): Promise<StoredTask | null>;
+  /** The tasks of the run in the order of their creation, or only the tasks that have one state. */
+  list(runId: Id, options?: { state?: TaskState; limit?: number }): Promise<StoredTask[]>;
+  /**
+   * The tasks of all the runs that did not end (`intended`, `queued` or `running`), the oldest first. The reconciler
+   * of the workers reads them after a restart.
+   */
+  listOpen(options?: { limit?: number }): Promise<StoredTask[]>;
+  /** The tasks of the run that succeeded, in the order of their completion, above `afterSeq`. */
+  listSucceededAfter(runId: Id, afterSeq: number, limit?: number): Promise<StoredTask[]>;
+  /** Records that the queue has the task. It refuses with `conflict` when a worker started the task or the task ended. */
+  markDispatched(runId: Id, taskKey: string, dispatch: { queueName: string; absurdTaskId: string }): Promise<StoredTask>;
+  /** Records that a worker started the task. It refuses with `conflict` when the task ended. */
+  start(runId: Id, taskKey: string): Promise<StoredTask>;
+  /**
+   * Records the result of the task and gives the completion its sequence. The run row gives the sequence, so each
+   * completion of a run has its own sequence, and an earlier sequence commits before a later one.
+   */
+  complete(runId: Id, taskKey: string, result: Readonly<Record<string, unknown>>): Promise<StoredTask>;
+  /** Records that the task failed. A failed task has no completion sequence. */
+  fail(runId: Id, taskKey: string, error: Readonly<Record<string, unknown>>): Promise<StoredTask>;
+  /** Records that the coordinator cancelled the task before a worker started it. */
+  cancel(runId: Id, taskKey: string): Promise<StoredTask>;
 }
 
 /** Gives a new run its identifier and the time. The service reads the time and the generator through it, so that a test can give fixed values. */

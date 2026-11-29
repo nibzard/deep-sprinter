@@ -14,6 +14,8 @@ export type ServiceErrorCode =
   | Exclude<RunRuleErrorCode, 'terminal_immutable'>
   // The reasons of the evidence domain (`EvidenceErrorCode`).
   | EvidenceErrorCode
+  // The report domain gives no draft or no artifact. `path` has the code of the report domain, for example `no_evidence`.
+  | 'report_refused'
   // The run has a terminal status. A late event or a late batch would change the run, so the service refuses it.
   | 'run_terminal'
   // The owner sent the idempotency key before with another request.

@@ -1,5 +1,6 @@
+import { Buffer } from 'node:buffer';
 import type { EvidenceLedger } from '../research/evidence/index';
-import type { ReportArtifact } from '../research/reports/index';
+import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
 import type { RunEvent } from './index';
 import type {
@@ -13,8 +14,12 @@ import type {
   RunStore,
   RunView,
   StoreErrorCode,
+  StoredTask,
+  TaskRecords,
+  TaskState,
 } from './ports';
 import { parseContract } from './validation/errors';
+import { STORE_LIMITS } from './validation/limits';
 import { RunEventPayloadSchema } from './validation/schemas';
 
 /** Everything that the store has of one run. The delete of the run removes this record. */
@@ -31,6 +36,11 @@ interface RunRecord {
   /** The captured content of each source of the ledger, by source identifier. */
   captures: ReadonlyMap<Id, string>;
   reports: readonly ReportArtifact[];
+  drafts: readonly ReportDraft[];
+  tasks: readonly StoredTask[];
+  /** The last identifier of a task and the last completion sequence of the run. */
+  taskSequence: number;
+  resultSeq: number;
 }
 
 /** The state that each store of one `InMemoryRunStore` shares. A transaction replaces `records` when it commits. */
@@ -55,6 +65,14 @@ class Refusal extends Error {
 const NO_EVENTS: readonly RunEvent[] = [];
 const NO_CAPTURES: ReadonlyMap<Id, string> = new Map();
 const NO_REPORTS: readonly ReportArtifact[] = [];
+const NO_DRAFTS: readonly ReportDraft[] = [];
+const NO_TASKS: readonly StoredTask[] = [];
+
+const TASK_PAGE_SIZE = 500;
+const NOT_STARTED: readonly TaskState[] = ['intended', 'queued'];
+const NOT_ENDED: readonly TaskState[] = ['intended', 'queued', 'running'];
+const UNFINISHED: readonly TaskState[] = ['queued', 'running'];
+const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 
 function viewOf(record: RunRecord): RunView {
   return {
@@ -111,6 +129,10 @@ function createRecord(records: Map<Id, RunRecord>, input: NewRunRecord, owner: I
     ledger: null,
     captures: NO_CAPTURES,
     reports: NO_REPORTS,
+    drafts: NO_DRAFTS,
+    tasks: NO_TASKS,
+    taskSequence: 0,
+    resultSeq: 0,
   };
   records.set(run.id, record);
   return { outcome: 'created', stored: viewOf(record) };
@@ -130,6 +152,7 @@ export class InMemoryRunStore implements RunStore {
   readonly events: EventRecords;
   readonly evidence: EvidenceRecords;
   readonly reports: ReportRecords;
+  readonly tasks: TaskRecords;
 
   private constructor(
     private readonly shared: Shared,
@@ -213,6 +236,12 @@ export class InMemoryRunStore implements RunStore {
       saveCaptures: (runId, captures) =>
         this.exclusive((records) => {
           const record = this.writable(records, runId);
+          // The store keeps the limit in size of its content. It checks each capture before the first write.
+          for (const { snapshot, content } of captures) {
+            if (Buffer.byteLength(content, 'utf8') > STORE_LIMITS.sourceContentBytes) {
+              throw new Refusal('too_large', `The captured content of the source "${snapshot.id}" is above the limit in size.`);
+            }
+          }
           // The store accepts a capture only for a source that the ledger has, and a source keeps its first content.
           const known = new Set(record.ledger?.sources.map((source) => source.id));
           const next = new Map(record.captures);
@@ -241,7 +270,131 @@ export class InMemoryRunStore implements RunStore {
         const record = this.readable(runId);
         return record === null ? null : ([...record.reports].sort((left, right) => right.version - left.version)[0] ?? null);
       },
+      saveReportDraft: (draft) =>
+        this.exclusive((records) => {
+          const record = this.writable(records, draft.runId);
+          // A new text of the same version replaces the stored text.
+          const drafts = record.drafts.some((item) => item.version === draft.version)
+            ? record.drafts.map((item) => (item.version === draft.version ? draft : item))
+            : [...record.drafts, draft];
+          records.set(draft.runId, { ...record, drafts });
+          return draft;
+        }),
+      findLatestDraft: async (runId) => {
+        const record = this.readable(runId);
+        return record === null ? null : ([...record.drafts].sort((left, right) => right.version - left.version)[0] ?? null);
+      },
     };
+    this.tasks = {
+      admit: (intent) =>
+        this.exclusive((records) => {
+          const record = this.writable(records, intent.runId);
+          const existing = record.tasks.find((task) => task.taskKey === intent.taskKey);
+          if (existing !== undefined) return { task: existing, created: false };
+          const at = this.shared.now();
+          const task: StoredTask = {
+            id: record.taskSequence + 1,
+            runId: intent.runId,
+            taskType: intent.taskType,
+            taskKey: intent.taskKey,
+            attempt: intent.attempt ?? 1,
+            state: 'intended',
+            queueName: null,
+            absurdTaskId: null,
+            input: intent.input ?? null,
+            result: null,
+            error: null,
+            resultSeq: null,
+            createdAt: at,
+            updatedAt: at,
+            startedAt: null,
+            completedAt: null,
+          };
+          records.set(intent.runId, { ...record, tasks: [...record.tasks, task], taskSequence: task.id });
+          return { task, created: true };
+        }),
+      get: async (runId, taskKey) => this.readable(runId)?.tasks.find((task) => task.taskKey === taskKey) ?? null,
+      list: async (runId, { state, limit } = {}) => {
+        const record = this.readable(runId);
+        return record === null ? [] : record.tasks.filter((task) => state === undefined || task.state === state).slice(0, limit ?? TASK_PAGE_SIZE);
+      },
+      listOpen: async ({ limit } = {}) =>
+        [...this.rows.values()]
+          .filter((record) => this.owns(record))
+          .flatMap((record) => record.tasks)
+          .filter((task) => !ENDED.includes(task.state))
+          .sort((left, right) => compareText(left.createdAt, right.createdAt) || left.id - right.id)
+          .slice(0, limit ?? TASK_PAGE_SIZE),
+      listSucceededAfter: async (runId, afterSeq, limit = TASK_PAGE_SIZE) => {
+        const record = this.readable(runId);
+        return record === null
+          ? []
+          : record.tasks
+              .filter((task) => task.state === 'succeeded' && (task.resultSeq ?? 0) > afterSeq)
+              .sort((left, right) => (left.resultSeq ?? 0) - (right.resultSeq ?? 0))
+              .slice(0, limit);
+      },
+      markDispatched: (runId, taskKey, dispatch) =>
+        this.changeTask(runId, taskKey, NOT_STARTED, (task, at) => ({
+          ...task,
+          state: 'queued',
+          queueName: dispatch.queueName,
+          absurdTaskId: dispatch.absurdTaskId,
+          updatedAt: at,
+        })),
+      start: (runId, taskKey) =>
+        this.changeTask(runId, taskKey, NOT_ENDED, (task, at) => ({
+          ...task,
+          state: 'running',
+          startedAt: task.startedAt ?? at,
+          updatedAt: at,
+        })),
+      complete: (runId, taskKey, result) =>
+        this.changeTask(runId, taskKey, UNFINISHED, (task, at, record) => ({
+          task: { ...task, state: 'succeeded', result, resultSeq: record.resultSeq + 1, completedAt: at, updatedAt: at },
+          resultSeq: record.resultSeq + 1,
+        })),
+      fail: (runId, taskKey, error) =>
+        this.changeTask(runId, taskKey, UNFINISHED, (task, at) => ({
+          ...task,
+          state: 'failed',
+          error,
+          completedAt: at,
+          updatedAt: at,
+        })),
+      cancel: (runId, taskKey) =>
+        this.changeTask(runId, taskKey, NOT_STARTED, (task, at) => ({
+          ...task,
+          state: 'cancelled',
+          completedAt: at,
+          updatedAt: at,
+        })),
+    };
+  }
+
+  /** Changes the state of a task. The task must have one of `states`, or the store refuses with `conflict`. */
+  private changeTask(
+    runId: Id,
+    taskKey: string,
+    states: readonly TaskState[],
+    write: (task: StoredTask, at: ISODateTime, record: RunRecord) => StoredTask | { task: StoredTask; resultSeq: number },
+  ): Promise<StoredTask> {
+    return this.exclusive((records) => {
+      const record = this.writable(records, runId);
+      const task = record.tasks.find((item) => item.taskKey === taskKey);
+      if (task === undefined) throw notFound(runId);
+      if (!states.includes(task.state)) {
+        throw new Refusal('conflict', `The task "${taskKey}" of run "${runId}" has the state "${task.state}". This change needs the state ${states.join(' or ')}.`);
+      }
+      const written = write(task, this.shared.now(), record);
+      const next = 'task' in written ? written.task : written;
+      records.set(runId, {
+        ...record,
+        tasks: record.tasks.map((item) => (item.taskKey === taskKey ? next : item)),
+        ...('task' in written ? { resultSeq: written.resultSeq } : {}),
+      });
+      return next;
+    });
   }
 
   static open(options: { now?: () => ISODateTime } = {}): InMemoryRunStore {

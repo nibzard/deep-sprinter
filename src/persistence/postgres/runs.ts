@@ -15,22 +15,6 @@ import { refuseSecrets } from '../guards';
 import { notFound, OWNED, OWNED_RUN } from './internal';
 import type { PostgresStore } from './store';
 
-/**
- * The reconciliation cursor of the coordinator on the run row (spec.md §7.1). The table `spike_runs` of the Absurd
- * coordinator spike is the model.
- */
-export interface CoordinatorState {
-  /** The last completion sequence that the coordinator applied. A completion has a sequence above it or none. */
-  readonly cursor: number;
-  /** The number of the wake that the coordinator waits for. The coordinator increases it before it waits. */
-  readonly wakeGeneration: number;
-  /** The fence of the coordinator: a round of an earlier epoch has no effect. */
-  readonly epoch: number;
-  readonly status: 'active' | 'completed' | 'deadline';
-  /** The time at which the research of the run must stop. */
-  readonly deadlineAt: string | null;
-}
-
 export interface StoredRun {
   readonly run: ResearchRun;
   readonly idempotencyKey: string;
@@ -64,6 +48,61 @@ export interface RunPage {
   readonly runs: readonly StoredRun[];
   /** The position of the last run of the page, for `before` of the next page. `null` when the page is the last one. */
   readonly nextBefore: { readonly createdAt: string; readonly id: Id } | null;
+}
+
+/**
+ * The reconciliation cursor of the coordinator on the run row (spec.md §7.1). The table `spike_runs` of the Absurd
+ * coordinator spike is the model. The kernel of the worker (`src/worker`) reads and writes it. The use cases of the
+ * service do not read it, so it is not a part of the port `RunStore`.
+ */
+export interface CoordinatorState {
+  /** The last completion sequence that the coordinator applied. A completion has a sequence above it or none. */
+  readonly cursor: number;
+  /** The number of the wake that the coordinator waits for. The coordinator increases it before it waits. */
+  readonly wakeGeneration: number;
+  /** The fence of the coordinator: a round of an earlier epoch has no effect. */
+  readonly epoch: number;
+  readonly status: 'active' | 'completed' | 'deadline';
+  /** The time at which the research of the run must stop. */
+  readonly deadlineAt: string | null;
+}
+
+/** The parts of the cursor that a round changes. */
+export interface CoordinatorPatch {
+  readonly cursor?: number;
+  readonly wakeGeneration?: number;
+  readonly epoch?: number;
+  readonly status?: CoordinatorState['status'];
+  readonly deadlineAt?: string | null;
+}
+
+/** The cursor of the coordinator on the run row. `PostgresRunStore` is the adapter. */
+export interface CoordinatorRecords {
+  /** The cursor of the coordinator, or `null` when the store has no run that the caller may read. */
+  get(runId: Id): Promise<CoordinatorState | null>;
+  /**
+   * Sets parts of the cursor. The cursor and the wake generation do not go back: the store refuses a smaller value
+   * with `conflict`. Call it in a transaction that has `lock` of the run, so that one coordinator round changes the
+   * cursor at a time.
+   */
+  set(runId: Id, patch: CoordinatorPatch): Promise<CoordinatorState>;
+  /**
+   * Starts an invocation of the coordinator: it locks the run row, increases the epoch by one and gives the new state.
+   * A round of the invocation writes only while the run row has that epoch.
+   *
+   * `beforeCommit` runs after the store took the lock and before it commits. The coordinator sends the heartbeat of its
+   * lease there, so that a process that paused and lost its lease writes no epoch. When `beforeCommit` fails, the
+   * transaction changes nothing.
+   *
+   * The statement waits a short time for the lock of another writer. When that time ends, the result is `null` and the
+   * store changed nothing.
+   */
+  take(runId: Id, beforeCommit?: () => Promise<void>): Promise<CoordinatorState | null>;
+  /**
+   * The active runs that have no coordinator task which did not end. Each of them needs a new coordinator, for example
+   * after a restart. The store gives the oldest first.
+   */
+  withoutCoordinator(options?: { limit?: number }): Promise<Id[]>;
 }
 
 interface RunRow extends QueryResultRow {
@@ -100,6 +139,8 @@ const COORDINATOR_COLUMNS = `coordinator_cursor, coordinator_wake_generation, co
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 500;
+/** The time that a statement of a reconciliation waits for the lock of another writer of a run. */
+const LOCK_WAIT = '250ms';
 
 function runOf(row: RunRow): ResearchRun {
   return {
@@ -285,10 +326,7 @@ export class RunRepository {
    * The cursor, the wake generation and the epoch do not go back: the store refuses a smaller value.
    * Call it in a transaction that has `lock`, so that one coordinator round changes the cursor at a time.
    */
-  async setCoordinator(
-    runId: Id,
-    patch: { cursor?: number; wakeGeneration?: number; epoch?: number; status?: CoordinatorState['status']; deadlineAt?: string | null },
-  ): Promise<CoordinatorState> {
+  async setCoordinator(runId: Id, patch: CoordinatorPatch): Promise<CoordinatorState> {
     return this.store.transaction(async (tx) => {
       const row = await lockRow(tx, runId);
       const current = coordinatorOf(row);
@@ -309,12 +347,63 @@ export class RunRepository {
   }
 
   /**
+   * Increases the epoch of the coordinator in one transaction and gives the new state. The statement waits a short
+   * time for the lock of another writer: when that time ends, the store refuses with `unavailable` and the cause
+   * `55P03`. The spike of the coordinator (T005) has the same rule in `takeEpoch`.
+   *
+   * `beforeCommit` runs after the statement and before the commit, on the same transaction.
+   */
+  async takeCoordinatorEpoch(runId: Id, beforeCommit?: () => Promise<void>): Promise<CoordinatorState> {
+    return this.store.transaction(async (tx) => {
+      // The timeout is for the rest of this transaction.
+      await tx.query(`set local lock_timeout = '${LOCK_WAIT}'`);
+      const result = await tx.query<RunRow>(
+        `update research_runs set coordinator_epoch = coordinator_epoch + 1
+         where id = $2 and ${OWNED}
+         returning ${COORDINATOR_COLUMNS}`,
+        [tx.owner, runId],
+      );
+      const row = result.rows[0];
+      if (row === undefined) throw notFound(runId);
+      await beforeCommit?.();
+      return coordinatorOf(row);
+    });
+  }
+
+  /**
+   * The active runs that have no coordinator task which did not end, the oldest first. After a restart, each of them
+   * needs a new coordinator task.
+   */
+  async listWithoutCoordinator(limit: number): Promise<StoredRun[]> {
+    const result = await this.store.query<RunRow>(
+      `select ${COLUMNS} from research_runs r
+       where ${OWNED_RUN} and status in ('queued', 'researching', 'synthesizing', 'verifying')
+         and not exists (
+           select 1 from research_run_tasks t
+           where t.run_id = r.id and t.task_type = 'research.run' and t.state in ('intended', 'queued', 'running'))
+       order by created_at, id limit $2`,
+      [this.store.owner, Math.min(Math.max(1, limit), MAX_PAGE_SIZE)],
+    );
+    return result.rows.map(storedOf);
+  }
+
+  /**
    * Takes the write lock of the run row until the end of the transaction, and gives the run as the store has it under
    * the lock. Each writer of a run takes it first, so the writers of one run run one at a time. The lock does not stop
    * a record of another table that names the run.
    */
   async lock(runId: Id): Promise<StoredRun> {
     return storedOf(await lockRow(this.store, runId));
+  }
+
+  /**
+   * Takes the lock as `lock` does, and waits a short time for the lock of another writer. Call it as the first
+   * statement of a transaction: the timeout then holds for the rest of that transaction. When the time ends, the store
+   * refuses with `unavailable` and the cause `55P03`.
+   */
+  async lockWithWait(runId: Id): Promise<StoredRun> {
+    await this.store.query(`set local lock_timeout = '${LOCK_WAIT}'`);
+    return this.lock(runId);
   }
 }
 
