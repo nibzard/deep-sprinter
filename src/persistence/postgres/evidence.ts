@@ -1,5 +1,5 @@
 import type { QueryResultRow } from 'pg';
-import type { ResearchPlan } from '../../research/runs/index';
+import type { Id, ResearchPlan } from '../../research/runs/index';
 import type {
   CardRanking,
   CardRankingOptions,
@@ -32,6 +32,7 @@ import type { PostgresStore } from './store';
 export const SOURCE_CONTENT_MAX_BYTES = 1_048_576;
 
 const CAPTURES_PER_STATEMENT = 20;
+const RUNS_PER_STATEMENT = 500;
 
 interface StateRow extends QueryResultRow {
   question: string;
@@ -680,6 +681,28 @@ export class EvidenceRepository {
       }
     });
     return added;
+  }
+
+  /**
+   * The finding cards of the last consolidation of each run, by run, in the order of their rank. A run without cards
+   * has no entry. Read the run rows before this: each run then has a watermark that is not above its cards here.
+   */
+  async cardsOf(runIds: readonly Id[]): Promise<Map<Id, FindingCard[]>> {
+    const cards = new Map<Id, FindingCard[]>();
+    for (let start = 0; start < runIds.length; start += RUNS_PER_STATEMENT) {
+      const result = await this.store.query<CardRow & { run_id: Id }>(
+        `select run_id, card from finding_cards
+         where run_id = any($2::varchar[]) and ${OWNED}
+         order by run_id, position`,
+        [this.store.owner, runIds.slice(start, start + RUNS_PER_STATEMENT)],
+      );
+      for (const row of result.rows) {
+        const list = cards.get(row.run_id);
+        if (list === undefined) cards.set(row.run_id, [row.card]);
+        else list.push(row.card);
+      }
+    }
+    return cards;
   }
 
   /** The source snapshots of a run, in the order in which the ledger accepted them. It is the order of `S1`, `S2` and so on. */

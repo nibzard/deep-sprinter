@@ -5,6 +5,7 @@ export { runMigrations } from './migrate';
 export { migrate, readMigrations, type AppliedMigration, type Migration, type MigrationReport } from './runner';
 export { SOURCE_CONTENT_MAX_BYTES } from './postgres/evidence';
 export { PostgresStore } from './postgres/store';
+export { PostgresRunStore } from './postgres/service-store';
 export type { CreateRunInput, CreateRunResult, CoordinatorState, RunPage, StoredRun } from './postgres/runs';
 export type { StoredTask, TaskIntent, TaskState } from './postgres/tasks';
 export type { EvidenceRepository } from './postgres/evidence';

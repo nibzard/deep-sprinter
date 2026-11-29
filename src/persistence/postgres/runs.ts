@@ -220,6 +220,9 @@ export class RunRepository {
   /**
    * The runs, the newest first. Each page ends at the position that `before` names. The order is the time of creation
    * and then the identifier, so a new run does not move a run of an earlier page.
+   *
+   * `nextBefore` is `null` on the last page. The statement reads one run more than the page: that run tells whether a
+   * run follows the page.
    */
   async list(options: { limit?: number; before?: { createdAt: string; id: Id } } = {}): Promise<RunPage> {
     const limit = Math.min(Math.max(1, options.limit ?? DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
@@ -228,11 +231,11 @@ export class RunRepository {
        where ${OWNED_RUN} and ($2::timestamptz is null or (created_at, id) < ($2::timestamptz, $3::text))
        order by created_at desc, id desc
        limit $4`,
-      [this.store.owner, options.before?.createdAt ?? null, options.before?.id ?? null, limit],
+      [this.store.owner, options.before?.createdAt ?? null, options.before?.id ?? null, limit + 1],
     );
-    const runs = result.rows.map(storedOf);
+    const runs = result.rows.slice(0, limit).map(storedOf);
     const last = runs.at(-1);
-    return { runs, nextBefore: runs.length < limit || last === undefined ? null : { createdAt: last.createdAt, id: last.run.id } };
+    return { runs, nextBefore: result.rows.length > limit && last !== undefined ? { createdAt: last.createdAt, id: last.run.id } : null };
   }
 
   /**
@@ -241,6 +244,14 @@ export class RunRepository {
    * The request, the configuration, the owner and the time of creation do not change after admission.
    */
   async update(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<StoredRun> {
+    return (await this.revise(runId, mutate)).after;
+  }
+
+  /**
+   * Changes a run as `update` does, and gives the run before the change and the run after the change. The function of
+   * the domain runs on the row that the store locked, so a rule reads the status after each writer before it.
+   */
+  async revise(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<{ before: StoredRun; after: StoredRun }> {
     return this.store.transaction(async (tx) => {
       const row = await lockRow(tx, runId);
       const current = runOf(row);
@@ -250,7 +261,7 @@ export class RunRepository {
       }
       const stopReason = next.stopReason ?? null;
       if (next.status === row.status && stopReason === row.stop_reason && next.finalizeRequested === row.finalize_requested) {
-        return storedOf(row);
+        return { before: storedOf(row), after: storedOf(row) };
       }
       const result = await tx.query<RunRow>(
         `update research_runs r
@@ -259,7 +270,7 @@ export class RunRepository {
          returning ${COLUMNS}`,
         [tx.owner, runId, next.status, stopReason, next.finalizeRequested],
       );
-      return storedOf(result.rows[0]);
+      return { before: storedOf(row), after: storedOf(result.rows[0]) };
     });
   }
 
@@ -298,11 +309,12 @@ export class RunRepository {
   }
 
   /**
-   * Takes the write lock of the run row until the end of the transaction. Each writer of a run takes it first, so the
-   * writers of one run run one at a time. The lock does not stop a record of another table that names the run.
+   * Takes the write lock of the run row until the end of the transaction, and gives the run as the store has it under
+   * the lock. Each writer of a run takes it first, so the writers of one run run one at a time. The lock does not stop
+   * a record of another table that names the run.
    */
-  async lock(runId: Id): Promise<void> {
-    await lockRow(this.store, runId);
+  async lock(runId: Id): Promise<StoredRun> {
+    return storedOf(await lockRow(this.store, runId));
   }
 }
 

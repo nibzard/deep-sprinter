@@ -3,8 +3,8 @@ import { z } from 'zod';
 import openapiDocument from '../src/api/openapi.json';
 import type { FindingCard, SourceSnapshot, Visual } from '../src/research/evidence/index';
 import type { ReportArtifact } from '../src/research/reports/index';
-import type { RunCapabilities } from '../src/research/runs/index';
-import type { CreateRunInput, RunEvent, RunEventPayload, RunSnapshot } from '../src/service/index';
+import type { RunCapabilities, RunLimits } from '../src/research/runs/index';
+import type { CreateRunInput, RunEvent, RunEventPayload, RunParams, RunSnapshot } from '../src/service/index';
 import {
   CONTRACT_ISSUE_REASONS,
   ContractValidationError,
@@ -34,6 +34,8 @@ import {
   RunCapabilitiesSchema,
   RunEventPayloadSchema,
   RunEventSchema,
+  RunLimitsSchema,
+  RunParamsSchema,
   RunSnapshotSchema,
   SourceSnapshotSchema,
   VisualSchema,
@@ -73,6 +75,10 @@ type FindingCardParity = ExpectTrue<Parity<z.output<typeof FindingCardSchema>, F
 type VisualParity = ExpectTrue<Parity<z.output<typeof VisualSchema>, Visual>>;
 type SourceSnapshotParity = ExpectTrue<Parity<z.output<typeof SourceSnapshotSchema>, SourceSnapshot>>;
 type ReportArtifactParity = ExpectTrue<Parity<z.output<typeof ReportArtifactSchema>, ReportArtifact>>;
+// `params` of a run snapshot is the effective request of the run. The service returns the same values in each run.
+type RunParamsParity = ExpectTrue<Parity<z.output<typeof RunParamsSchema>, RunParams>>;
+// The snapshot also returns the limits in force for the run (`limits` of `ResearchRun`).
+type RunLimitsParity = ExpectTrue<Parity<z.output<typeof RunLimitsSchema>, RunLimits>>;
 type RunSnapshotParity = ExpectTrue<Parity<z.output<typeof RunSnapshotSchema>, RunSnapshot>>;
 type RunEventPayloadParity = ExpectTrue<Parity<z.output<typeof RunEventPayloadSchema>, RunEventPayload>>;
 type RunEventParity = ExpectTrue<Parity<z.output<typeof RunEventSchema>, RunEvent>>;
@@ -154,6 +160,14 @@ const payload = (patch: Record<string, unknown> = {}): Record<string, unknown> =
 });
 const harness = (patch: Record<string, unknown> = {}): Record<string, unknown> =>
   payload({ harness: { type: 'massively_parallel', ...patch } });
+const snapshot = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ...clone(runSnapshotFixture),
+  ...patch,
+});
+const snapshotHarness = (patch: Record<string, unknown> = {}): Record<string, unknown> =>
+  snapshot({ harness: { type: 'massively_parallel', ...patch } });
+const snapshotLimits = (patch: Record<string, unknown>): Record<string, unknown> =>
+  snapshot({ limits: { ...runSnapshotFixture.limits, ...patch } });
 const stats = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
   type: 'run.stats',
   activeBranches: 6,
@@ -291,6 +305,8 @@ const REJECTIONS: Rejection[] = [
   { name: 'a misspelled harness limit', schema: CreateRunPayloadSchema, input: harness({ maxCostUSD: 0.05 }), path: 'harness', reason: 'unrecognized_keys' },
   { name: 'a create payload with an extra top-level key', schema: CreateRunPayloadSchema, input: payload({ mode: 'survey' }), path: '', reason: 'unrecognized_keys' },
   { name: 'a source snapshot with an extra key', schema: SourceSnapshotSchema, input: sourceLink({ content: 'full page text' }), path: '', reason: 'unrecognized_keys' },
+  { name: 'a misspelled harness limit in a snapshot', schema: RunSnapshotSchema, input: snapshotHarness({ maxCostUSD: 0.05 }), path: 'harness', reason: 'unrecognized_keys' },
+  { name: 'a misspelled limit in the limits in force', schema: RunSnapshotSchema, input: snapshotLimits({ maxCostUSD: 0.4 }), path: 'limits', reason: 'unrecognized_keys' },
 
   // Blank required text.
   { name: 'a blank card summary', schema: FindingCardSchema, input: card({ summary: ' \n ' }), path: 'summary', reason: 'blank_text' },
@@ -316,6 +332,8 @@ const REJECTIONS: Rejection[] = [
   { name: 'an unknown chart type', schema: FindingCardSchema, input: chart({ chart: 'pie' }), path: 'visual.chart', reason: 'invalid_value' },
   { name: 'an unknown depth', schema: CreateRunPayloadSchema, input: payload({ depth: 'standard' }), path: 'depth', reason: 'invalid_value' },
   { name: 'an unknown depth in a snapshot', schema: RunSnapshotSchema, input: { ...clone(runSnapshotFixture), depth: 'standard' }, path: 'depth', reason: 'invalid_value' },
+  { name: 'an unknown optimizeFor value in a snapshot', schema: RunSnapshotSchema, input: snapshot({ optimizeFor: 'cost' }), path: 'optimizeFor', reason: 'invalid_value' },
+  { name: 'an unknown report writer mode in a snapshot', schema: RunSnapshotSchema, input: snapshotHarness({ reportWriterMode: 'frontier' }), path: 'harness.reportWriterMode', reason: 'invalid_value' },
   { name: 'an unknown optimizeFor value', schema: CreateRunPayloadSchema, input: payload({ optimizeFor: 'cost' }), path: 'optimizeFor', reason: 'invalid_value' },
   { name: 'an unknown report writer mode', schema: CreateRunPayloadSchema, input: harness({ reportWriterMode: 'frontier' }), path: 'harness.reportWriterMode', reason: 'invalid_value' },
   { name: 'a non-terminal status in run.terminal', schema: RunEventPayloadSchema, input: terminal({ status: 'researching' }), path: 'status', reason: 'invalid_value' },
@@ -337,6 +355,11 @@ const REJECTIONS: Rejection[] = [
   { name: 'a search request limit given as a numeric string', schema: CreateRunPayloadSchema, input: harness({ maxSearchRequests: '10' }), path: 'harness.maxSearchRequests', reason: 'invalid_type' },
   { name: 'a fractional search request limit', schema: CreateRunPayloadSchema, input: harness({ maxSearchRequests: 2.5 }), path: 'harness.maxSearchRequests', reason: 'invalid_type' },
   { name: 'a zero evidence deadline in a request', schema: CreateRunPayloadSchema, input: harness({ researchDeadlineMs: 0 }), path: 'harness.researchDeadlineMs', reason: 'too_small' },
+  { name: 'a zero cost limit in a snapshot', schema: RunSnapshotSchema, input: snapshotHarness({ maxCostUsd: 0 }), path: 'harness.maxCostUsd', reason: 'too_small' },
+  { name: 'a fractional branch limit in a snapshot', schema: RunSnapshotSchema, input: snapshotHarness({ maxBranches: 2.5 }), path: 'harness.maxBranches', reason: 'invalid_type' },
+  { name: 'a zero cost limit in the limits in force', schema: RunSnapshotSchema, input: snapshotLimits({ maxCostUsd: 0 }), path: 'limits.maxCostUsd', reason: 'too_small' },
+  { name: 'a fractional branch limit in the limits in force', schema: RunSnapshotSchema, input: snapshotLimits({ maxBranches: 2.5 }), path: 'limits.maxBranches', reason: 'invalid_type' },
+  { name: 'a wall-clock limit given as text in the limits in force', schema: RunSnapshotSchema, input: snapshotLimits({ maxWallClockMs: '120000' }), path: 'limits.maxWallClockMs', reason: 'invalid_type' },
   { name: 'a zero ceiling cost in capabilities', schema: RunCapabilitiesSchema, input: fastLimits({ maxCostUsd: 0 }), path: 'limits.fast.maxCostUsd', reason: 'too_small' },
   { name: 'a zero wall-clock ceiling in capabilities', schema: RunCapabilitiesSchema, input: fastLimits({ maxWallClockMs: 0 }), path: 'limits.fast.maxWallClockMs', reason: 'too_small' },
   { name: 'a fractional evidence deadline in capabilities', schema: RunCapabilitiesSchema, input: deepLimits({ evidenceDeadlineMs: 1.5 }), path: 'limits.deep.evidenceDeadlineMs', reason: 'invalid_type' },
@@ -359,6 +382,16 @@ const REJECTIONS: Rejection[] = [
   { name: 'capabilities without a writer mode', schema: RunCapabilitiesSchema, input: capabilities({ writerModes: [], sotaAvailable: false }), path: 'writerModes', reason: 'too_small' },
   { name: 'a run event without a creation date', schema: RunEventSchema, input: withoutKey(runEventFixtures['run.started'], 'createdAt'), path: 'createdAt', reason: 'invalid_type' },
   { name: 'a snapshot without an update date', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'updatedAt'), path: 'updatedAt', reason: 'invalid_type' },
+
+  // `params` is a required member of `ResearchRun`: the four members are in each snapshot.
+  { name: 'a snapshot without a topic', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'topic'), path: 'topic', reason: 'invalid_type' },
+  { name: 'a snapshot without a depth', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'depth'), path: 'depth', reason: 'invalid_value' },
+  { name: 'a snapshot without an optimizeFor value', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'optimizeFor'), path: 'optimizeFor', reason: 'invalid_value' },
+  { name: 'a snapshot without a harness', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'harness'), path: 'harness', reason: 'invalid_type' },
+  { name: 'a harness type this deployment cannot run, in a snapshot', schema: RunSnapshotSchema, input: snapshot({ harness: { type: 'single_agent' } }), path: 'harness.type', reason: 'invalid_discriminator' },
+  // spec.md §8.3 asks the run snapshot for the effective limits.
+  { name: 'a snapshot without the limits in force', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'limits'), path: 'limits', reason: 'invalid_type' },
+  { name: 'the limits in force without a wall-clock limit', schema: RunSnapshotSchema, input: snapshot({ limits: withoutKey(runSnapshotFixture.limits, 'maxWallClockMs') }), path: 'limits.maxWallClockMs', reason: 'invalid_type' },
 
   // Fields that contradict each other.
   { name: 'capabilities that list sota but report it unavailable', schema: RunCapabilitiesSchema, input: capabilities({ sotaAvailable: false }), path: '', reason: 'inconsistent_fields' },
@@ -856,8 +889,11 @@ describe('public contract schemas', () => {
       ['run lifecycle status', RunSnapshotSchema, (value) => ({ ...clone(runSnapshotFixture), status: value }), 'status', RUN_LIFECYCLE_STATUSES],
       ['stop reason', RunSnapshotSchema, (value) => ({ ...clone(runSnapshotFixture), stopReason: value }), 'stopReason', STOP_REASONS],
       ['depth', CreateRunPayloadSchema, (value) => payload({ depth: value }), 'depth', API_DEPTHS],
+      ['depth in a snapshot', RunSnapshotSchema, (value) => snapshot({ depth: value }), 'depth', API_DEPTHS],
       ['optimizeFor value', CreateRunPayloadSchema, (value) => payload({ optimizeFor: value }), 'optimizeFor', OPTIMIZE_FOR],
+      ['optimizeFor value in a snapshot', RunSnapshotSchema, (value) => snapshot({ optimizeFor: value }), 'optimizeFor', OPTIMIZE_FOR],
       ['report writer mode', CreateRunPayloadSchema, (value) => harness({ reportWriterMode: value }), 'harness.reportWriterMode', REPORT_WRITER_MODES],
+      ['report writer mode in a snapshot', RunSnapshotSchema, (value) => snapshotHarness({ reportWriterMode: value }), 'harness.reportWriterMode', REPORT_WRITER_MODES],
       ['source provider', SourceSnapshotSchema, (value) => sourceLink({ provider: value }), 'provider', SOURCE_PROVIDERS],
       ['source capture type', SourceSnapshotSchema, (value) => sourceLink({ captureType: value }), 'captureType', SOURCE_CAPTURE_TYPES],
       ['chart type', FindingCardSchema, (value) => chart({ chart: value }), 'visual.chart', CHART_TYPES],
@@ -905,6 +941,7 @@ describe('public contract schemas', () => {
     const visualOf = (kind: Visual['kind']): z.ZodObject =>
       VisualSchema.options.find((option) => option.shape.kind.value === kind)!;
     const harnessSchema: z.ZodObject = CreateRunPayloadSchema.shape.harness.options[0];
+    const snapshotHarnessSchema: z.ZodObject = RunSnapshotSchema.shape.harness.options[0];
 
     /** The schema inside a wrapper: the item of an array, or the inner schema of an optional or nullable field. */
     function innerOf(schema: z.ZodType): z.ZodObject {
@@ -991,6 +1028,24 @@ describe('public contract schemas', () => {
       expect(schemaMembers(limits.deep)).toEqual(membersOf(published.PresetLimits));
     });
 
+    test('the params of a run snapshot agree with the document, and each is the member of the create request', () => {
+      // `params` is a required member of `ResearchRun`. The service returns the effective request in each snapshot.
+      expect(schemaMembers(RunParamsSchema)).toEqual(membersOf(published.ResearchRunParams));
+      expect(resolve(published.ResearchRun).required).toContain('params');
+      // The request can omit `optimizeFor`. The snapshot of the run has the default of the request, so the member is required there.
+      const withoutOption = (member: string): string => member.replace(/\?$/, '');
+      expect(schemaMembers(RunParamsSchema)).toEqual(schemaMembers(CreateRunPayloadSchema).map(withoutOption));
+      expect(schemaMembers(CreateRunPayloadSchema).filter((member) => member.endsWith('?'))).toEqual(['optimizeFor?']);
+      expect(Object.values(RunParamsSchema.shape).every((member) => !member.isOptional())).toBe(true);
+    });
+
+    test('the limits in force of a run snapshot agree with the document', () => {
+      // `ResearchRun.limits` is optional in the document until the service computes the limits. Admission computes them.
+      expect(schemaMembers(RunLimitsSchema)).toEqual(membersOf(published.RunLimits));
+      expect(Object.keys(resolve(published.ResearchRun).properties)).toContain('limits');
+      expect(RunSnapshotSchema.shape.limits.isOptional()).toBe(false);
+    });
+
     test('every closed set that the two share is the same', () => {
       const CLOSED_SETS: [string, readonly string[], readonly string[]][] = [
         ['visual kind', VISUAL_KINDS, Object.keys(documentVariants(published.Visual, 'kind'))],
@@ -1001,8 +1056,11 @@ describe('public contract schemas', () => {
         ['verification status', ReportArtifactSchema.shape.verificationStatus.options, published.VerificationStatus.enum],
         ['stop reason', RunSnapshotSchema.shape.stopReason.unwrap().options, published.StopReason.enum],
         ['report writer mode', harnessSchema.shape.reportWriterMode.unwrap().options, published.ReportWriterMode.enum],
+        ['report writer mode in a snapshot', snapshotHarnessSchema.shape.reportWriterMode.unwrap().options, published.ReportWriterMode.enum],
         ['depth', CreateRunPayloadSchema.shape.depth.options, published.ApiDepth.enum],
+        ['depth in a snapshot', RunSnapshotSchema.shape.depth.options, published.ApiDepth.enum],
         ['optimizeFor value', CreateRunPayloadSchema.shape.optimizeFor.unwrap().options, published.OptimizeFor.enum],
+        ['optimizeFor value in a snapshot', RunSnapshotSchema.shape.optimizeFor.options, published.OptimizeFor.enum],
         ['source provider', SourceSnapshotSchema.shape.provider.options, resolve(published.Source).properties.provider.enum],
         ['source capture type', SourceSnapshotSchema.shape.captureType.options, resolve(published.Source).properties.captureType.enum],
         ['chart type', visualOf('chart').shape.chart.options, resolve(published.ChartVisual).properties.chart.enum],
