@@ -1,27 +1,54 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import pg from "pg";
-import { createPrivateDatabase, freePort, postgresBinDir, type PrivateDatabase, type PrivateDatabaseOptions } from "./pg";
-import { resourcePrefix } from "./resources";
+import { createDatabaseStatement, createPrivateDatabase, freePort, postgresBinDir, STALL_MS, type PrivateDatabase, type PrivateDatabaseOptions } from "./pg";
+import { resourcePrefix, sh } from "./resources";
 
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 /** A server for the checks: the cluster of this file, or the server of `TEST_DATABASE_URL`. */
 let server: PrivateDatabase;
 /** The checks start Bun and wait for a server. */
 const SLOW = 30_000;
+
+/**
+ * The time limit of a test or of a hook with `statements` statements which create or drop a database.
+ *
+ * A long duration of one of these tests comes from a stall of the disk of the worker machine, and not from a
+ * defect of the coordinator. Each `drop database` of a database that exists forces a checkpoint of PostgreSQL,
+ * and the statement waits for the end of that checkpoint. On 2026-11-28 one checkpoint took 32.019 seconds, so
+ * the limit of 30 seconds of the test ended it. Each statement now has 60 seconds, and the rest of the test has
+ * `SLOW`.
+ */
+const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
+/** A test that starts a real cluster has the time of `initdb`, of the first connection, and of the stop. */
+const REAL_CLUSTER_MS = 60_000;
 /** A test network of RFC 5737. No server has this address. */
 const OTHER_HOST = "192.0.2.1";
 const OWNER_PREFIX = "looper-resource";
 
+// Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
 beforeAll(async () => {
   server = await createPrivateDatabase({ suffix: "harness" });
-}, 60_000);
+}, limitFor(2));
 
+// One statement: `drop database if exists` at `close`.
 afterAll(async () => {
   if (server) await server.close();
-}, 60_000);
+}, limitFor(1));
 
 /** Sets variables of the environment for `run`. Each value before is put back at the end. */
 async function withEnvironment<T>(variables: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
@@ -72,6 +99,18 @@ async function ownerComment(name: string): Promise<string | null> {
     comment = result.rows[0]?.comment ?? null;
   });
   return comment;
+}
+
+/** Calls `createPrivateDatabase`. The result has its database and the statements that the helper sent to the server. */
+async function createRecordingStatements(options: PrivateDatabaseOptions): Promise<{ database: PrivateDatabase; statements: unknown[] }> {
+  const spy = spyOn(pg.Client.prototype, "query");
+  try {
+    const database = await createPrivateDatabase(options);
+    return { database, statements: spy.mock.calls.map(([statement]) => statement) };
+  } finally {
+    // Bun does not restore a spy at the end of a test.
+    spy.mockRestore();
+  }
 }
 
 /** Makes a directory that has Bash and Bun as its only commands. */
@@ -127,12 +166,14 @@ describe("the private test database", () => {
     }
   }, SLOW);
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
   test("creates its database on the local server and drops it at the end", async () => {
     // Without the variable, this file started a cluster. With the variable, it used that server.
     expect(server.ownsServer).toBe(!process.env.TEST_DATABASE_URL?.trim());
     await withScratch((dir) =>
       withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
-        const probe = await createPrivateDatabase({ serverUrl: server.adminUrl, suffix: "probe" });
+        const { database: probe, statements } = await createRecordingStatements({ serverUrl: server.adminUrl, suffix: "probe" });
         const url = new URL(probe.url);
         const admin = new URL(server.adminUrl);
         expect(probe.name).toBe(`${resourcePrefix()}_probe`);
@@ -148,6 +189,11 @@ describe("the private test database", () => {
           expect((await client.query<{ synchronous_commit: string }>(`show synchronous_commit`)).rows[0].synchronous_commit).toBe(
             "off",
           );
+          // PostgreSQL 15 and later copy no file of the template database: the strategy is `wal_log`. The copy
+          // of the files forces a checkpoint, and the statement waits for its end.
+          const version = (await client.query<{ version: number }>(`select current_setting('server_version_num')::int as version`)).rows[0]
+            .version;
+          expect(statements).toContain(createDatabaseStatement(probe.name, version));
         } finally {
           await client.end();
         }
@@ -158,8 +204,10 @@ describe("the private test database", () => {
         await probe.close();
       }),
     );
-  }, SLOW);
+  }, limitFor(3));
 
+  // Six statements: `drop database if exists` and `create database` of the test, `drop database` and
+  // `create database` in the helper, and `drop database if exists` at `close` and in the `finally`.
   test("keeps a database of another operation and replaces a database of this operation", async () => {
     const name = `${resourcePrefix()}_probe`;
     await withScratch((dir) =>
@@ -187,8 +235,10 @@ describe("the private test database", () => {
         expect(await ownerComment(name)).toBeNull();
       }),
     );
-  }, SLOW);
+  }, limitFor(6));
 
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` in the first run of the cleanup block.
   test("the registered cleanup drops the database of an interrupted test with Bun as its only tool", async () => {
     await withScratch(async (dir) => {
       const file = join(dir, "cleanup.sh");
@@ -234,7 +284,15 @@ describe("the private test database", () => {
         await probe.close();
       });
     });
-  }, SLOW);
+  }, limitFor(3));
+
+  test("creates its database without a copy of the files of the template database on PostgreSQL 15 and later", () => {
+    const name = `${resourcePrefix()}_probe`;
+    expect(createDatabaseStatement(name, 150_000)).toBe(`create database "${name}" with strategy = wal_log`);
+    expect(createDatabaseStatement(name, 170_012)).toBe(`create database "${name}" with strategy = wal_log`);
+    // An older server has no strategy. It copies the files of the template database.
+    expect(createDatabaseStatement(name, 140_017)).toBe(`create database "${name}"`);
+  });
 });
 
 /** True when the machine has the PostgreSQL server binaries for a new cluster. */
@@ -344,6 +402,73 @@ async function withFakeCluster(scratch: string, programs: { initdb?: string; pos
   await withEnvironment(ownClusterEnvironment(bin, root, join(scratch, "cleanup.sh")), () => run(bin, root));
 }
 
+/** The directory of the PostgreSQL server binaries of this machine. The tests that need it do not run without it. */
+function serverBinaries(): string {
+  const dir = postgresBinDir();
+  if (!dir) throw new Error("This machine has no PostgreSQL server binaries.");
+  return dir;
+}
+
+/** An `initdb` that is the `initdb` of this machine. */
+function initdbOfTheMachine(): string {
+  return `#!/usr/bin/env bash\nexec ${sh(join(serverBinaries(), "initdb"))} "$@"\n`;
+}
+
+/**
+ * A postmaster for the checks of a statement that fails. The real postmaster of this machine runs behind a
+ * script. The script writes the number of that postmaster to `record`, and then the name of each signal that
+ * the script gets. The helper stops the script, and the script passes the signal to the postmaster.
+ */
+function postmasterThatRecords(record: string, before = ""): string {
+  const log = sh(record);
+  return `#!/usr/bin/env bash
+${before}${sh(join(serverBinaries(), "postgres"))} "$@" &
+postmaster=$!
+echo "$postmaster" > ${log}
+trap 'echo INT >> ${log}; kill -INT "$postmaster"' INT
+trap 'echo TERM >> ${log}; kill -TERM "$postmaster"' TERM
+# A signal ends the wait, so the script waits again for the end of the postmaster.
+while kill -0 "$postmaster" 2> /dev/null; do wait "$postmaster"; done
+`;
+}
+
+/**
+ * Lines for a script of a postmaster that put a directory in the data directory of the cluster. The directory
+ * permits no write, so no program of this user can remove its files. `$2` is the data directory, after `-D`.
+ */
+const DIRECTORY_THAT_PERMITS_NO_REMOVAL = 'mkdir -- "$2/stuck"\ntouch "$2/stuck/file"\nchmod 500 "$2/stuck"\n';
+
+/**
+ * The processes that have `dir` or a directory below it as their working directory, or `dir` in their command
+ * line. Only the postmaster of a cluster has the directory of its data on its command line.
+ */
+function processesIn(dir: string): number[] {
+  const found: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    try {
+      // The working directory of a process can be a directory that is gone.
+      const cwd = readlinkSync(`/proc/${entry}/cwd`).replace(/ \(deleted\)$/, "");
+      if (cwd === dir || cwd.startsWith(`${dir}/`) || readFileSync(`/proc/${entry}/cmdline`).includes(dir)) found.push(Number(entry));
+    } catch {
+      // The process ended during the read, or another user owns it.
+    }
+  }
+  return found;
+}
+
+/** The suffix that makes `create database` fail: it has a double quote. */
+const SUFFIX_THAT_FAILS = 'probe"4';
+
+/** Calls the helper with the suffix that fails. The error is the error of the statement. */
+async function attemptThatFails(): Promise<void> {
+  const outcome = await attempt({ suffix: SUFFIX_THAT_FAILS });
+  expect(outcome).toBeInstanceOf(Error);
+  // The helper added nothing to the error.
+  expect((outcome as Error).message).toBe('syntax error at or near "4"');
+  expect((outcome as { code?: string }).code).toBe("42601");
+}
+
 describe("the throwaway cluster", () => {
   test.skipIf(!HAS_SERVER_BINARIES)(
     "starts without a Unix socket under a path of 250 characters or more, and stops each process at the end",
@@ -378,8 +503,70 @@ describe("the throwaway cluster", () => {
         );
       });
     },
-    // A real cluster needs the time of `initdb`, and the disk of the machine stalls at times.
-    60_000,
+    // Two statements: `create database` and `drop database` at `close`.
+    limitFor(2),
+  );
+
+  test.skipIf(!HAS_SERVER_BINARIES)(
+    "when a statement fails after the cluster started, the helper stops the cluster with a fast shutdown, removes its directory and reports the error",
+    async () => {
+      await withScratch(async (scratch) => {
+        const record = join(scratch, "record");
+        await withFakeCluster(scratch, { initdb: initdbOfTheMachine(), postgres: postmasterThatRecords(record) }, async (_bin, root) => {
+          // The cluster started before the statement that fails.
+          await attemptThatFails();
+          // The helper asked for one fast shutdown, and it sent no other signal. The script passed the signal to
+          // the postmaster.
+          const [postmaster, ...signals] = readFileSync(record, "utf8").trimEnd().split("\n");
+          expect(signals).toEqual(["INT"]);
+          // The postmaster ended, with each process of the cluster, and the directory of the cluster is gone.
+          expect(existsSync(`/proc/${postmaster}`)).toBe(false);
+          expect(processesIn(realpathSync(root))).toEqual([]);
+          expect(readdirSync(root)).toEqual([]);
+        });
+      });
+    },
+    REAL_CLUSTER_MS,
+  );
+
+  test.skipIf(!HAS_SERVER_BINARIES)(
+    "when the helper cannot remove the directory of the cluster after a failed statement, the cluster stops and the error is still the error of the statement",
+    async () => {
+      await withScratch(async (scratch) => {
+        const record = join(scratch, "record");
+        const cluster = `${resourcePrefix()}_${SUFFIX_THAT_FAILS}-pg`;
+        // The helper reports the removal that failed. The test takes its message.
+        const report = spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+          await withFakeCluster(
+            scratch,
+            { initdb: initdbOfTheMachine(), postgres: postmasterThatRecords(record, DIRECTORY_THAT_PERMITS_NO_REMOVAL) },
+            async (_bin, root) => {
+              try {
+                await attemptThatFails();
+                const [postmaster, ...signals] = readFileSync(record, "utf8").trimEnd().split("\n");
+                expect(signals).toEqual(["INT"]);
+                expect(existsSync(`/proc/${postmaster}`)).toBe(false);
+                expect(processesIn(realpathSync(root))).toEqual([]);
+                // The directory of the cluster stays, and the helper reported it.
+                expect(readdirSync(root)).toEqual([cluster]);
+                expect(report).toHaveBeenCalledTimes(1);
+                expect(String(report.mock.calls[0][0])).toContain(`cannot stop the cluster of ${resourcePrefix()}_${SUFFIX_THAT_FAILS}`);
+                expect(String(report.mock.calls[0][0])).toContain("EACCES");
+              } finally {
+                // The directory permits no removal. The end of the test removes it, also after an assertion that
+                // failed: then the removal must not replace the error of the assertion.
+                const stuck = join(root, cluster, "data", "stuck");
+                if (existsSync(stuck)) chmodSync(stuck, 0o700);
+              }
+            },
+          );
+        } finally {
+          report.mockRestore();
+        }
+      });
+    },
+    REAL_CLUSTER_MS,
   );
 
   test("when initdb fails, the helper removes its directory and the error has the reason", async () => {

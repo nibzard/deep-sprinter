@@ -47,6 +47,17 @@ const LOG_TAIL_LINES = 20;
 const FAST_SHUTDOWN = "SIGINT";
 // The Looper cleanup has a limit of 30 seconds, so a connection must not wait longer.
 export const ADMIN_CONNECT_MS = 5_000;
+/**
+ * The time that one statement which creates or drops a database can wait in a stall of the disk.
+ *
+ * Each `drop database` of a database that exists forces a checkpoint of PostgreSQL, and the statement waits for
+ * the end of that checkpoint. A stall of the disk of the worker machine makes that wait long: one checkpoint took
+ * 32.019 seconds on 2026-11-28. A test or a hook gives this time to each of its statements which create or drop
+ * a database.
+ */
+export const STALL_MS = 60_000;
+/** The first version of PostgreSQL that has the strategy `wal_log` for `create database`. */
+const WAL_LOG_VERSION = 150_000;
 /** Drops a private database for the Looper cleanup script. */
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 /** Hosts of this machine: a socket directory, a loopback address, or `localhost`. */
@@ -367,12 +378,32 @@ fi
 }
 
 /**
+ * The statement that creates the database `name`. `serverVersion` is the number of `server_version_num`.
+ *
+ * PostgreSQL 15 and later write the template database to the write-ahead log with the strategy `wal_log`, so
+ * they copy no file. The copy of the files forces checkpoints, and the statement waits for their end. A stall
+ * of the disk makes that wait long. An older server has no strategy and copies the files.
+ */
+export function createDatabaseStatement(name: string, serverVersion: number): string {
+  return serverVersion >= WAL_LOG_VERSION ? `create database "${name}" with strategy = wal_log` : `create database "${name}"`;
+}
+
+/** The number of the version of the server, for example 160015 for PostgreSQL 16.15. */
+async function serverVersion(client: pg.Client): Promise<number> {
+  const result = await client.query<{ version: number }>("select current_setting('server_version_num')::int as version");
+  return result.rows[0].version;
+}
+
+/**
  * Creates a database with a name that starts with the resource prefix.
  *
  * The server is `options.serverUrl`, or else the server in `TEST_DATABASE_URL`. That server must be
  * on this machine. With a server, only the database is private, and `close` drops it. Without a
  * server, a throwaway PostgreSQL cluster starts under the temporary directory. Cleanup is
  * registered before each resource is created.
+ *
+ * When a statement fails after the cluster started, the helper stops the cluster and removes its
+ * directory. The error is the error of the statement.
  */
 export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}): Promise<PrivateDatabase> {
   const prefix = resourcePrefix();
@@ -406,18 +437,27 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
 
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
-  await withAdmin(adminUrl, async (client) => {
-    const previous = await ownerOf(client, name);
-    if (previous !== null) {
-      if (previous !== owner) throw new Error(`database ${name} exists and belongs to another operation`);
-      await client.query(`drop database "${name}" with (force)`);
+  try {
+    await withAdmin(adminUrl, async (client) => {
+      const previous = await ownerOf(client, name);
+      if (previous !== null) {
+        if (previous !== owner) throw new Error(`database ${name} exists and belongs to another operation`);
+        await client.query(`drop database "${name}" with (force)`);
+      }
+      await client.query(createDatabaseStatement(name, await serverVersion(client)));
+      await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
+      // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
+      // makes each wake as slow as the disk. The setting ends with the database.
+      await client.query(`alter database "${name}" set synchronous_commit = off`);
+    });
+  } catch (error) {
+    // No test receives this cluster, so its `close` cannot stop it. When the stop fails, the error of the
+    // statement must stay the error of the helper. The cleanup block removes what stays.
+    if (cluster) {
+      await stopOwnCluster(cluster).catch((reason: unknown) => console.error(`cannot stop the cluster of ${name}: ${String(reason)}`));
     }
-    await client.query(`create database "${name}"`);
-    await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
-    // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
-    // makes each wake as slow as the disk. The setting ends with the database.
-    await client.query(`alter database "${name}" set synchronous_commit = off`);
-  });
+    throw error;
+  }
 
   return {
     name,
