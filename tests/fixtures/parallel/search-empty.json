@@ -1,6 +1,6 @@
 {
   "name": "search-empty",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1SearchResponse of https://docs.parallel.ai/public-openapi.json, with no result.",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1SearchResponse of https://docs.parallel.ai/public-openapi.json, with no result. The live validation of 2026-11-29 kept this file, because the live API gave no answer without a result on that day, also not for a meaningless query.",
   "request": {
     "method": "POST",
     "path": "/v1/search",

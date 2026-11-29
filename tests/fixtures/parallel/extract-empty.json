@@ -1,12 +1,12 @@
 {
   "name": "extract-empty",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1ExtractResponse and ExtractError of the OpenAPI document, with no result. The texts are of this file.",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:08:00 UTC. The request is the body that the adapter sent for one link, a large file in the PDF format. The provider states one error and no page. Its `usage` is empty.",
   "request": {
     "method": "POST",
     "path": "/v1/extract",
     "body": {
       "urls": [
-        "https://www.example.com/oversized"
+        "https://www.postgresql.org/docs/current/pdf/postgresql.pdf"
       ],
       "advanced_settings": {
         "full_content": true
@@ -17,27 +17,36 @@
     "kind": "answer",
     "status": 200,
     "headers": {
-      "content-type": "application/json"
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624edb55a653bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:08:02 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=1651.4",
+      "via": "1.1 google",
+      "x-request-id": "7397043fa8b66231fd9362032d777e89"
     },
     "body": {
-      "extract_id": "extract_3f6e9d2c5b8a4e7f1d0c9b6a3e5f8c2d",
+      "extract_id": "extract_7397043fa8b66231fd9362032d777e89",
       "results": [],
       "errors": [
         {
-          "url": "https://www.example.com/oversized",
-          "error_type": "fetch_error",
-          "http_status_code": 200,
-          "content": "The file is larger than the limit of the service."
+          "url": "https://www.postgresql.org/docs/current/pdf/postgresql.pdf",
+          "error_type": "http_error",
+          "http_status_code": 404,
+          "content": null
         }
       ],
-      "warnings": null,
-      "usage": [
+      "warnings": [
         {
-          "name": "sku_extract_excerpts",
-          "count": 1
+          "type": "warning",
+          "message": "Neither objective nor search_queries were provided, provide at least one to increase the relevance of excerpts.",
+          "detail": null
         }
       ],
-      "session_id": "session_3f6e9d2c5b8a4e7f1d0c9b6a3e5f8c2d"
+      "usage": [],
+      "metadata": null,
+      "session_id": "session_7397043fa8b66231fd9362032d777e89"
     }
   }
 }

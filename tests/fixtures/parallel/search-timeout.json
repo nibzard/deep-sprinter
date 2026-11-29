@@ -1,6 +1,6 @@
 {
   "name": "search-timeout",
-  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the case of a call that the limit of the adapter ends. The provider sent nothing, so the file keeps no body.",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the case of a call that the limit of the adapter ends. The provider sent nothing, so the file keeps no body. The live validation of 2026-11-29 kept this file, because the live API answered each search of that day in 3.8 seconds or less.",
   "request": {
     "method": "POST",
     "path": "/v1/search",

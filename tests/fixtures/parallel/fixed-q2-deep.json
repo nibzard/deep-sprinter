@@ -1,0 +1,122 @@
+{
+  "name": "fixed-q2-deep",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:07:40 UTC. The request is the body that the adapter sent for the query q2 of the fixed query set (question: a comparison of two mechanisms). The query has 107 code points. The mode is advanced. The titles and the excerpts are texts of pages of other publishers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "What are the main differences between logical replication and physical streaming replication in PostgreSQL?"
+      ],
+      "mode": "advanced"
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ed367a343bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:07:41 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=1013.7",
+      "via": "1.1 google",
+      "x-request-id": "e69924a426a31df597ad5aa968808980"
+    },
+    "body": {
+      "search_id": "search_e69924a426a31df597ad5aa968808980",
+      "results": [
+        {
+          "url": "https://www.postgresql.org/docs/current/logical-replication.html",
+          "title": "PostgreSQL: Documentation: 19: Chapter 29. Logical Replication",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "## Chapter 29. Logical Replication\n\nLogical replication is a method of replicating data objects and their changes, based upon their replication identity (usually a primary key). We use the term logical replication in contrast to physical replication, which uses exact block addresses and byte-by-byte replication. PostgreSQL supports both mechanisms concurrently, see [Chapter 26](postgresql.org/docs/current/high-availability.html) . Logical replication allows fine-grained control over both data replication and security.\n\nLogical replication uses a _publish_ and _subscribe_ model with one or more _subscribers_ subscribing to one or more _publications_ on a _publisher_ node. Subscribers pull data from the publications they subscribe to and may subsequently re-publish data to allow cascading replication or more complex configurations."
+          ]
+        },
+        {
+          "url": "https://remac.io/en/blog/logical-vs-physical-replication",
+          "title": "Logical vs physical replication: when to use each | Remac Blog",
+          "publish_date": "2026-07-18",
+          "excerpts": [
+            "PostgreSQL offers two replication models. Physical replication sends native WAL to a compatible standby. Logical replication decodes selected table changes and sends them to a subscriber.\n\nBoth start with the same [Write-Ahead Log](remac.io/en/blog/what-is-a-transaction-log) , but they preserve different things. Physical replication follows the cluster's storage state. Logical replication follows selected data changes.\n\nUse physical replication when another PostgreSQL server must be ready to take over the cluster. Use logical replication when selected tables or committed changes must reach another database or [CDC](remac.io/en/blog/what-is-change-data-capture) destination. Many deployments need both.\n\n* * *\n\n## Physical replication\n\nPhysical replication streams WAL records from a primary to compatible standbys. Each standby writes and replays the records through PostgreSQL recovery, keeping the cluster's physical state current within PostgreSQL's compatibility rules.\n\n...\n\n## Physical and logical replication compared\n\n| |Physical |Logical |\n| --- | --- | --- |\n|**Replication unit** |Entire cluster |Selected tables and rows |\n|**Data format** |Native WAL records |Decoded table changes |\n|**Same PostgreSQL major version** |Required |Not required |\n|**Client-writable target** |Only after promotion |Yes, with conflict risk |\n|**DDL effects** |Replayed as physical cluster changes |Not replicated |\n|**Sequence state** |Included in cluster state |Not replicated |\n|**Non-PostgreSQL delivery** |No |Requires an external decoder and sink path |\n|**Built-in PITR path** |Uses the same physical WAL format |No |\n|**Table and row filtering** |No |Yes |\n|**Read queries** |Hot standby |Normal subscriber queries |\n|**Minimum `wal_level`** |`replica` |`logical` |"
+          ]
+        },
+        {
+          "url": "https://www.bigiron.cc/guides/postgresql-logical-vs-streaming-replication-which-and-why",
+          "title": "PostgreSQL logical vs streaming replication: which and why - Big Iron",
+          "publish_date": "2026-06-02",
+          "excerpts": [
+            "* TL;DR\n* Related\nPostgreSQL has shipped streaming (physical) replication since version 9.0 in 2010 and logical replication since 10 in 2017. By 2026 both are mature, both are in the upstream codebase, and both are the right answer for entirely different problems. People mix them up because they share the word “replication” and use the same shared concept of “replication slots.” They aren’t variants of the same thing.\nStreaming replication ships the database’s write-ahead log (WAL) byte-for-byte from the primary to one or more standbys. The standby replays the WAL and is byte-identical to the primary, all the way down to internal block layout. It’s the right answer for “warm standby for HA” and “read-only replicas for query offload.”\nLogical replication translates row-level changes into a wire protocol (a logical decoder turns WAL into INSERT/UPDATE/DELETE events keyed by primary key) and ships those events to subscribers, which apply them. Subscribers are independent databases that share data shape but can have their own schema, different versions, additional tables. It’s the right answer for “replicate just one schema/table to an analytics warehouse,” “blue-green major-version upgrades,” and “selective regional replicas.”\nThis guide walks both. The decision is usually obvious once you state the job clearly; the trap is using the wrong one and discovering halfway through that the catch list bites.\n\nThe 30-second answer\n\n* Warm standby for HA / disaster recovery (full database, byte-identical, fail over on primary loss): streaming replication . Done since 2010, well-understood, tooling mature (Patroni, repmgr, pg_auto_failover).\n\n...\n\nThe deciding pivot\n\nIf you only ask one question: does the standby need to be byte-identical to the primary, or is it a separate database that happens to share some tables?\n* Byte-identical → streaming.\n* Separate database with shared tables → logical.\nEvery other dimension (sync modes, sequence handling, DDL behavior, conflict-handling, slot management) follows from that initial choice.\nA useful corollary: if you’re tempted to use logical replication for “HA,” stop. Logical replication has too many failure modes that drift the subscriber away from the publisher. DDL needs manual coordination, sequences need manual sync, large-object replication has gaps, conflict scenarios silently corrupt. Streaming is what you want for HA. Logical is what you want for selective data sharing."
+          ]
+        },
+        {
+          "url": "https://www.postgresql.org/docs/current/different-replication-solutions.html",
+          "title": "PostgreSQL: Documentation: 19: 26.1. Comparison of Different Solutions",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "A standby server can be implemented using file-based log shipping ( [Section 26.2](postgresql.org/docs/current/warm-standby.html) ) or streaming physical replication (see [Section 26.2.5](postgresql.org/docs/current/warm-standby.html) ), or a combination of both. For information on hot standby, see [Section 26.4](postgresql.org/docs/current/hot-standby.html) .\nLogical Replication\n    Logical replication allows a database server to send a stream of data modifications to another server. PostgreSQL logical replication constructs a stream of logical data modifications from the WAL. Logical replication allows replication of data changes on a per-table basis. In addition, a server that is publishing its own changes can also subscribe to changes from another server, allowing data to flow in multiple directions. For more information on logical replication, see [Chapter 29](postgresql.org/docs/current/logical-replication.html) . Through the logical decoding interface ( [Chapter 47](postgresql.org/docs/current/logicaldecoding.html) ), third-party extensions can also provide similar functionality.\nTrigger-Based Primary-Standby Replication\n    A trigger-based replication setup typically funnels data modification queries to a designated primary server."
+          ]
+        },
+        {
+          "url": "https://www.heatware.net/postgresql/physical-vs-logical-replication",
+          "title": "PostgreSQL: Physical vs Logical Replication Explained",
+          "publish_date": "2023-05-23",
+          "excerpts": [
+            "PostgreSQL\n\nPostgreSQL 17/18: Physical vs Logical Replication\n\nPhoto of author\nSudhir P.\nUpdated October 21, 2026\nPostgreSQL physical and logical replication illustration\nUse physical (streaming) replication when you want a failover target: it copies the whole cluster byte-for-byte, the standby is strictly read-only, and both servers must run the same major version. Use logical replication when you want some tables on a writable server, possibly on a different major version. The two setups are three commands each:\n# physical: standby is a clone of the entire cluster\npg_basebackup -h primary -p 5432 -U postgres -D /path/to/standby -R -X stream -c fast\n\n# logical: publisher picks tables, subscriber pulls them\npsql -c \"CREATE PUBLICATION hw_pub FOR TABLE hw_customers, hw_audit;\"          # on publisher\npsql -c \"CREATE SUBSCRIPTION hw_sub CONNECTION 'host=..."
+          ]
+        },
+        {
+          "url": "https://goldlapel.com/grounds/replication-scaling-cloud/postgresql-replication-guide",
+          "title": "PostgreSQL Replication: Streaming, Logical, and When to Use Each | Gold Lapel",
+          "publish_date": "2026-03-29",
+          "excerpts": [
+            "**Logical replication** decodes WAL records into row-level operations (INSERT, UPDATE, DELETE) and applies them on a subscriber. The subscriber is a regular, independent PostgreSQL instance that can have different indexes, additional tables, or even run a different PostgreSQL major version.\n\nThey solve different problems. Streaming replication is for high availability and read scaling. Logical replication is for selective data distribution — sending specific tables to a reporting database, replicating across major versions for zero-downtime upgrades, or feeding changes into external systems.\n\nChoosing the wrong one creates operational pain that compounds over time.\n\n...\n\n## Streaming vs logical — the decision framework\n\n|Dimension |Streaming Replication |Logical Replication |\n| --- | --- | --- |\n|Data scope |Entire database cluster |Selected tables (or all tables) |\n|DDL replication |Automatic |Not replicated |\n|Version compatibility |Same major version required |Cross-version supported |\n|Failover capability |Designed for failover |Not designed for failover |\n|Subscriber writability |Read-only |Full read-write |\n|Setup complexity |Lower |Moderate |\n|Performance overhead |Minimal |Moderate (WAL decoding) |\n|Replication lag |Very low (sub-millisecond) |Low to moderate |"
+          ]
+        },
+        {
+          "url": "https://deployopen.com/comparisons/infrastructure/postgresql/postgresql-streaming-vs-logical-replication",
+          "title": "PostgreSQL streaming vs logical replication guide | DeployOpen",
+          "publish_date": null,
+          "excerpts": [
+            "When PostgreSQL streaming vs logical replication fits your workload\n\nChoose physical streaming replication when you need a standby that can take over the whole cluster. Streaming replication copies exact block addresses and bytes, so the standby is a byte-for-byte image of the primary. Choose logical replication when you need to copy a table subset, consolidate several databases, move data between PostgreSQL major versions, or move it between platforms such as Linux and Windows. The PostgreSQL 18 documentation describes logical replication as working from replication identity, usually the primary key, which is why it can select a subset of objects while streaming cannot.\n\n...\n\n* Factor | Physical streaming replication | Logical replication\n* Replication unit | Exact disk blocks, copied byte by byte at the block address level | Table changes identified by replication identity, usually the primary key\n* Target scope | Whole cluster, so every database and table is copied | Selected tables, including partitioned tables, chosen by publication\n* Cross-version support | Standby runs the same major version as the primary | Works between different PostgreSQL major versions, which supports major upgrades\n* Cross-platform support | Same architecture and binary layout as the primary | Documented for replication between platforms such as Linux and Windows\n* Read-only standby use | Hot standby serves read-only queries on the replica | Subscriber is a normal writable database, so reads and writes depend on your design\n* Synchronous commit support | Supported, where a commit waits for standbys to confirm | Changes are applied asynchronously on the subscriber per the replication documentation\n* Failover behavior | Standby can be promoted, but PostgreSQL does not detect primary failure, so external tools are required | Not a failover mechanism on its own; switching writes to the subscriber is a manual or scripted step\n* What it leaves out | Nothing at the cluster level, since the whole cluster is copied | Schema and DDL, sequence data and large objects must be handled separately\n\nHow byte-level and row-level replication differ in practice\n\nPhysical streaming replication copies exact block addresses byte by byte , so a standby is an identical image of the primary. That is why it suits high availability: the standby can take over with the same data layout, indexes and cluster state, and it must run the same major PostgreSQL version as the primary."
+          ]
+        },
+        {
+          "url": "https://bydtech.in/blog/database-replication-read-replicas",
+          "title": "Database Replication and Read Replicas | BYD Tech",
+          "publish_date": "2026-11-19",
+          "excerpts": [
+            "Logical replication decodes the WAL into row changes and sends those.A publisher defines publications, a subscriber subscribes to them, and each row is identified by its replica identity, usually the primary key, rather than by where it lives on disk.The subscriber first copies a snapshot of each table, then applies changes in the publisher's commit order.Because the subscriber is an ordinary, writable database, logical replication can copy a subset of tables, filter rows and columns, consolidate several databases into one, and replicate between major versions, which is why it is often used for upgrades with little downtime.The same decoding machinery feeds change data capture pipelines.\n\n...\n\n*  | Physical streaming | Logical\n* What travels | WAL records, byte for byte | Decoded row changes per table\n* Scope | The whole cluster | Chosen tables, optionally filtered rows and columns\n* Replica writable | No, read-only hot standby | Yes, it is an ordinary database\n* Versions | Same major version and platform | Can differ, which is why it is used for upgrades\n* Schema changes | Replicated with everything else | Not replicated; apply them yourself\n* Typical use | Read replicas and failover standbys | Upgrades, partial copies, consolidation, CDC"
+          ]
+        },
+        {
+          "url": "https://remac.io/blog/logical-vs-physical-replication",
+          "title": "Logical vs Physical Replication: When to Use Each | Remac Blog",
+          "publish_date": "2026-07-18",
+          "excerpts": [
+            "About Remac: Remac is a high-performance, database-agnostic transaction log processor. It turns native database transaction logs into governed data streams, replicas, audit records, recovery data, and replayable events.\nRemac supports logical and physical processing modes, which makes the boundary between them important.\nPostgreSQL supports physical and logical replication. Physical replication sends native WAL to a compatible standby. Logical replication sends selected row changes to a subscriber through PostgreSQL's logical replication system.\nBoth modes read the same Write-Ahead Log , but they consume it differently and serve different purposes. Physical replication is for high availability and disaster recovery. Logical replication is for selective table syncing, cross-version upgrades, and Change Data Capture .\nChoosing between them depends on what you need. Many production setups run both.\n\n...\n\nArchiving decoded change events and replaying them is possible through external tooling, but it is not a built-in PostgreSQL feature.\nLarge object replication. Large objects (those stored via PostgreSQL's large object API) are not replicated.\n\nComparison\n\n*  | Physical | Logical\n* Replication unit | Entire cluster | Selected tables\n* Data format | Raw WAL bytes | Decoded row-level events\n* Same major PG version required | Yes | No\n* Standby/subscriber is writable | No | Yes\n* Replicates DDL | Yes | No\n* Replicates sequences | Yes (full cluster) | Values only (not sequence state)\n* External non-PostgreSQL delivery | No | Requires an external logical decoder and sink path\n* PITR (via WAL archiving) | Yes | No\n* Per-table filtering | No | Yes\n* Read replica support | Yes (hot standby) | Yes (but not the typical use case)\n* Required wal_level | replica (default) | logical"
+          ]
+        },
+        {
+          "url": "https://www.postgresql.fastware.com/blog/postgresql-replication-options-for-enterprise-high-availability",
+          "title": "PostgreSQL replication: Options for enterprise high availability",
+          "publish_date": null,
+          "excerpts": [
+            "How replication works in PostgreSQL\n\nPostgreSQL replication copies changes from a primary server to one or more replica servers. PostgreSQL has two main replication methods: streaming replication and logical replication.\nBoth use the write-ahead log (WAL), PostgreSQL’s transaction log. PostgreSQL records changes in the WAL before writing them to the database itself. Replication uses those records to keep other servers up to date.\nPostgreSQL streaming replication copies the cluster, while logical replication sends selected row-level changes\nStreaming replication sends WAL records to a replica, which replays them to maintain a copy of the whole database cluster. Logical replication uses logical decoding to turn WAL records into individual data changes, such as inserts, updates, and deletes. This means you can replicate selected tables rather than the entire cluster."
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "metadata": null,
+      "session_id": "session_e69924a426a31df597ad5aa968808980"
+    }
+  }
+}

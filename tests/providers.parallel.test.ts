@@ -15,6 +15,7 @@ import {
   contentHashOf,
   createParallelSearchProvider,
   excerptSnapshotOf,
+  isSourceUrl,
   sourceIdOf,
   type AttemptOutcome,
   type AttemptStart,
@@ -38,8 +39,9 @@ import {
 } from '../src/providers/parallel/http';
 
 // The Parallel search adapter (spec.md §4.4). No test reaches a network: each test gives the adapter a client that
-// answers with a recorded fixture or with a scripted answer. The files under fixtures/parallel come from the public
-// documentation of Parallel of 2026-11-28 and not from a call to the live API. The live validation is T021.
+// answers with a recorded fixture or with a scripted answer. Most files under fixtures/parallel are answers of the
+// live API of Parallel on 2026-11-29 (task T021). Six files are built from the public documentation of 2026-11-28,
+// for cases that the live API gave no answer for. The `source` of each file states its origin.
 
 const RUN_ID = 'run_parallel_test';
 /** A clock that does not move: 2026-11-28T21:30:00.000Z. */
@@ -50,6 +52,10 @@ const API_KEY = 'test-key-not-a-secret';
 const SITE = { provider: 'parallel', operation: 'search' } as const;
 const FIXTURES_DIR = join(import.meta.dir, 'fixtures', 'parallel');
 const QUERY = 'Parallel Web Systems products';
+// The first query of the fixed query set of the live validation.
+const FIXED_QUERY = 'PostgreSQL logical replication limitations';
+/** The code points of a query that the service uses. The rest of a longer query is ignored. */
+const SERVICE_QUERY_CHARS = 200;
 const SEARCH_ENDPOINT = 'https://api.parallel.ai/v1/search';
 const EXTRACT_ENDPOINT = 'https://api.parallel.ai/v1/extract';
 const REQUEST_HEADERS = { 'x-api-key': API_KEY, 'content-type': 'application/json', accept: 'application/json' };
@@ -61,6 +67,8 @@ const OVERLONG = (limit: number): string => 'x'.repeat(limit + 1);
 const ROCKET = String.fromCodePoint(0x1f680);
 // A zero-width space: a format character that shows nothing.
 const INVISIBLE = String.fromCodePoint(0x200b);
+// A run of whitespace. A title of the live API has whitespace at its ends and runs of whitespace inside.
+const WHITESPACE = /\s+/gu;
 const pageUrl = (index: number): string => `https://www.example.org/pages/${index}`;
 
 function context(overrides: Partial<CallContext> = {}): CallContext {
@@ -140,6 +148,58 @@ const FixtureSchema = z.strictObject({
 type Fixture = z.output<typeof FixtureSchema>;
 type Recorded = Extract<Fixture['response'], { kind: 'answer' }>;
 
+// [the name of the file, the operation, the origin]. The order is that of `fixtureNames()`.
+const FILES: readonly [string, 'search' | 'extract', 'live' | 'built'][] = [
+  ['extract-429', 'extract', 'built'],
+  ['extract-503', 'extract', 'built'],
+  ['extract-empty', 'extract', 'live'],
+  ['extract-success', 'extract', 'live'],
+  ['extract-timeout', 'extract', 'built'],
+  ['fixed-q2-deep', 'search', 'live'],
+  ['fixed-q2-fast', 'search', 'live'],
+  ['fixed-q3-deep', 'search', 'live'],
+  ['fixed-q3-fast', 'search', 'live'],
+  ['fixed-q4-deep', 'search', 'live'],
+  ['fixed-q4-fast', 'search', 'live'],
+  ['fixed-q5-deep', 'search', 'live'],
+  ['fixed-q5-fast', 'search', 'live'],
+  ['fixed-q6-deep', 'search', 'live'],
+  ['fixed-q6-fast', 'search', 'live'],
+  ['fixed-q7-deep', 'search', 'live'],
+  ['fixed-q7-fast', 'search', 'live'],
+  ['search-401', 'search', 'live'],
+  ['search-422', 'search', 'live'],
+  ['search-429', 'search', 'live'],
+  ['search-503', 'search', 'built'],
+  ['search-deep', 'search', 'live'],
+  ['search-empty', 'search', 'built'],
+  ['search-max-results', 'search', 'live'],
+  ['search-success', 'search', 'live'],
+  ['search-timeout', 'search', 'built'],
+  ['search-truncated', 'search', 'live'],
+];
+// The recorded answers of a search with a successful answer, and the mode of the request of the adapter that has
+// that answer. The first three and the last one are parts of the fixed query set, which the twelve files `fixed-*`
+// cover in both modes.
+const RECORDED_SEARCHES: readonly [string, 'fast' | 'deep'][] = [
+  ['search-success', 'fast'],
+  ['search-deep', 'deep'],
+  ['search-max-results', 'fast'],
+  ['search-truncated', 'fast'],
+  ['fixed-q2-fast', 'fast'],
+  ['fixed-q2-deep', 'deep'],
+  ['fixed-q3-fast', 'fast'],
+  ['fixed-q3-deep', 'deep'],
+  ['fixed-q4-fast', 'fast'],
+  ['fixed-q4-deep', 'deep'],
+  ['fixed-q5-fast', 'fast'],
+  ['fixed-q5-deep', 'deep'],
+  ['fixed-q6-fast', 'fast'],
+  ['fixed-q6-deep', 'deep'],
+  ['fixed-q7-fast', 'fast'],
+  ['fixed-q7-deep', 'deep'],
+];
+
 // The members of an answer that the documentation states and that the adapter reads.
 const DocumentedPage = z.object({
   url: z.string(),
@@ -177,6 +237,33 @@ function pagesOf(name: string): z.output<typeof DocumentedPage>[] {
 function extractPagesOf(name: string): z.output<typeof DocumentedExtractPage>[] {
   return parseContract(z.object({ results: z.array(DocumentedExtractPage) }), answerOf(name).body).results;
 }
+
+/**
+ * The request of the port that makes the adapter send the request of a recorded fixture of a search. The mode of the
+ * port is a parameter, because the fixture states the name that the provider knows.
+ */
+function searchCallOf(name: string, mode: 'fast' | 'deep'): SearchCall {
+  const { search_queries, advanced_settings } = parseContract(
+    z.object({
+      search_queries: z.array(z.string().min(1)),
+      advanced_settings: z.object({ max_results: z.int() }).optional(),
+    }),
+    fixtureOf(name).request.body,
+  );
+  return {
+    query: search_queries[0],
+    mode,
+    ...(advanced_settings === undefined ? {} : { maxResults: advanced_settings.max_results }),
+  };
+}
+interface SearchCall {
+  readonly query: string;
+  readonly mode: 'fast' | 'deep';
+  readonly maxResults?: number;
+}
+
+/** The first `count` code points of `text`. The adapter uses the same cut for a query. */
+const startOf = (text: string, count: number): string => Array.from(text).slice(0, count).join('');
 
 interface SentRequest {
   readonly endpoint: string;
@@ -377,41 +464,37 @@ afterEach(() => {
 
 describe('the Parallel search adapter', () => {
   describe('the configuration', () => {
-    test('the documented configuration passes its schema and states the contract of 2026-11-28', () => {
+    test('the documented configuration passes its schema and states the contract of 2026-11-29', () => {
       const parsed = parseContract(ParallelConfigurationSchema, DOCUMENTED_PARALLEL_CONFIGURATION);
       expect(parsed).toEqual(DOCUMENTED_PARALLEL_CONFIGURATION);
-      // spec.md §4.4: the endpoints and the names of the modes are configuration. These are the values of the v1 API.
+      // spec.md §4.4: the endpoints and the names of the modes are configuration. Calls to the live API of 2026-11-29
+      // confirmed these values of the v1 API (T021).
       expect(parsed.searchEndpoint).toBe(SEARCH_ENDPOINT);
       expect(parsed.extractEndpoint).toBe(EXTRACT_ENDPOINT);
       expect(parsed.modes).toEqual({ fast: 'fast', deep: 'advanced' });
-      // spec.md §12.2: the prices are deployment configuration. One dollar for 1,000 requests and for 1,000 results.
+      // spec.md §12.2: the prices are deployment configuration. The page of pricing of 2026-11-29 states these
+      // prices. The `usage` of each live answer counted the same items. The worker cannot read the price on the
+      // account, so no call confirmed that price.
       expect(parsed.prices).toEqual({
-        effectiveDate: '2026-11-28',
+        effectiveDate: '2026-11-29',
         searchRequestMicroUsd: { turbo: 1_000, fast: 1_000, basic: 5_000, advanced: 5_000 },
         includedResults: 10,
         additionalResultMicroUsd: 1_000,
         extractPageMicroUsd: 1_000,
       });
-      // The service returns at most 20 results and reads at most 20 links in one extraction.
-      expect(parsed.limits).toEqual({ queryChars: PROVIDER_LIMITS.queryChars, maxResults: 20, urlsPerExtract: 20 });
+      // The live API used the first 200 code points of a query and cut the rest with a warning. It returned at most
+      // 20 results in a search. The documentation states at most 20 links in an extraction.
+      expect(parsed.limits).toEqual({ queryChars: SERVICE_QUERY_CHARS, maxResults: 20, urlsPerExtract: 20 });
+      // The slowest answers of the live API took 3.8 seconds for a search and 6.6 seconds for an extraction. The
+      // limits keep a margin.
       expect(parsed.timeouts).toEqual({ searchMs: 15_000, extractMs: 60_000 });
-      // The documentation states the quota of each minute, and no header that states a quota or a rate limit.
-      // The names are the usual ones, and the configuration can replace each.
-      expect(parsed.headers).toEqual({
-        rateLimit: [
-          'retry-after',
-          'ratelimit-limit',
-          'ratelimit-remaining',
-          'ratelimit-reset',
-          'x-ratelimit-limit',
-          'x-ratelimit-remaining',
-          'x-ratelimit-reset',
-        ],
-        quota: [],
-      });
+      // The live API stated no rate limit and no quota in a header of its 872 answers of 2026-11-29, the eight
+      // answers with 429 included. So the configuration names no header. A deployment can name one.
+      expect(parsed.headers).toEqual({ rateLimit: [], quota: [] });
       // No holder of the configuration can change the values that the documentation states.
       expect(Object.isFrozen(DOCUMENTED_PARALLEL_CONFIGURATION.prices.searchRequestMicroUsd)).toBe(true);
       expect(Object.isFrozen(DOCUMENTED_PARALLEL_CONFIGURATION.headers.rateLimit)).toBe(true);
+      expect(parsed.limits.queryChars).toBeLessThan(PROVIDER_LIMITS.queryChars);
     });
 
     // [the defect, the member that the error names, the change]
@@ -608,6 +691,26 @@ describe('the Parallel search adapter', () => {
       }
     });
 
+    test('the schema refuses a mode, a time limit and a group of headers that it does not name', () => {
+      const base = configuration();
+      // [the defect, the configuration, the member that has one more]
+      const EXTRA: readonly [string, unknown, string][] = [
+        ['a third mode', { ...base, modes: { ...base.modes, turbo: 'turbo' } }, 'modes'],
+        ['a third time limit', { ...base, timeouts: { ...base.timeouts, pollMs: 1_000 } }, 'timeouts'],
+        ['a third group of headers', { ...base, headers: { ...base.headers, spend: ['x-spend'] } }, 'headers'],
+      ];
+      for (const [defect, value, member] of EXTRA) {
+        const parsed = ParallelConfigurationSchema.safeParse(value);
+        // The adapter sends two modes, uses two time limits and reads two groups of headers. A third would state a
+        // contract that the adapter does not apply.
+        expect([
+          defect,
+          parsed.success,
+          parsed.success ? [] : parsed.error.issues.map((issue) => [issue.code, issue.path]),
+        ]).toEqual([defect, false, [['unrecognized_keys', [member]]]]);
+      }
+    });
+
     test('the endpoints and the names of the modes come from the configuration', async () => {
       const custom = configuration((value) => {
         value.searchEndpoint = 'https://search.example.org/v1/search';
@@ -667,15 +770,16 @@ describe('the Parallel search adapter', () => {
         configuration: DOCUMENTED_PARALLEL_CONFIGURATION,
         now: () => NOW_MS,
       });
-      const results = await provider.search({ query: QUERY }, context());
+      const results = await provider.search({ query: FIXED_QUERY }, context());
       globalThis.fetch = guardFetch;
-      expect(results).toHaveLength(5);
+      // The recorded answer has ten results, and each one passes the contract.
+      expect(results).toHaveLength(10);
       expect(calls).toHaveLength(1);
       expect(calls[0].endpoint).toBe(SEARCH_ENDPOINT);
       const { init } = calls[0];
       expect(init.method).toBe('POST');
       expect(init.headers).toEqual(REQUEST_HEADERS);
-      expect(JSON.parse(init.body as string)).toEqual({ search_queries: [QUERY], mode: 'fast' });
+      expect(JSON.parse(init.body as string)).toEqual({ search_queries: [FIXED_QUERY], mode: 'fast' });
       expect(init.signal).toBeInstanceOf(AbortSignal);
       // An adapter without an injected ledger has its own ledger.
       expect(await provider.ledger.listAttempts(RUN_ID)).toHaveLength(1);
@@ -684,95 +788,282 @@ describe('the Parallel search adapter', () => {
 
   describe('the recorded answers', () => {
     test('each file has the form of a recorded answer, and no call to the live API made it', () => {
-      const names = fixtureNames();
-      // A success, an empty result, a timeout, a 429 and a 5xx for each operation, and two more answers.
-      expect(names).toEqual([
-        'extract-429',
-        'extract-503',
-        'extract-empty',
-        'extract-success',
-        'extract-timeout',
-        'search-401',
-        'search-429',
-        'search-503',
-        'search-empty',
-        'search-headers',
-        'search-success',
-        'search-timeout',
-      ]);
-      for (const name of names) {
+      // 21 answers of the live API and 6 built files. For each operation: a success, a 429, a 5xx and a timeout.
+      expect(fixtureNames()).toEqual(FILES.map(([name]) => name));
+      expect(FILES.filter(([, , origin]) => origin === 'live')).toHaveLength(21);
+      expect(FILES.filter(([, , origin]) => origin === 'built')).toHaveLength(6);
+      for (const [name, operation, origin] of FILES) {
         const fixture = fixtureOf(name);
-        expect([name, fixture.request.path, fixture.request.method]).toEqual([
-          name,
-          `/v1/${name.slice(0, name.indexOf('-'))}`,
-          'POST',
-        ]);
-        const origin = 'Built on 2026-11-28 from the public documentation of Parallel';
-        expect(fixture.source.startsWith(`${origin}, and not from a call to the live API`)).toBe(true);
+        expect([name, fixture.request.path, fixture.request.method]).toEqual([name, `/v1/${operation}`, 'POST']);
+        const start =
+          origin === 'live'
+            ? 'Recorded from the live API of Parallel on 2026-11-29 (task T021), at '
+            : 'Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API';
+        expect([name, fixture.source.startsWith(start)]).toEqual([name, true]);
+        // A request states the form of the API of the documentation: `search_queries` or `urls`.
+        const body = fixture.request.body as Record<string, unknown>;
+        expect([name, operation === 'search' ? 'search_queries' in body : 'urls' in body]).toEqual([name, true]);
+        // No file keeps a cookie or a header that states the transport, and none names the header of the key.
+        const text = JSON.stringify(fixture);
+        expect(text.includes('set-cookie')).toBe(false);
+        expect(text.includes('x-api-key')).toBe(false);
       }
+    });
+
+    test('the fixed query set has one recorded answer in each mode for each of its seven queries', () => {
+      // The first query of the set is in `search-success` and `search-deep`. The other six are in the twelve files.
+      const fixed = FILES.filter(([name]) => name.startsWith('fixed-')).map(([name]) => name);
+      expect(fixed).toEqual(
+        ['q2', 'q3', 'q4', 'q5', 'q6', 'q7'].flatMap((query) => [`fixed-${query}-deep`, `fixed-${query}-fast`]),
+      );
+      const queries = new Set(fixed.map((name) => searchCallOf(name, 'fast').query));
+      expect(queries.size).toBe(6);
+      // Each answer has ten results, which is the default of the service. The meaningless query also gave pages.
+      for (const name of fixed) expect(pagesOf(name)).toHaveLength(10);
     });
   });
 
   describe('search', () => {
-    test('a search sends the documented request and gives the results of the answer', async () => {
+    test('a search sends the request of the API and gives the results of the answer', async () => {
+      const call = searchCallOf('search-success', 'fast');
       const { provider, sent } = setup({ steps: [recorded('search-success')] });
-      const results = await provider.search({ query: QUERY }, context());
+      const results = await provider.search(call, context());
       expect(sent).toHaveLength(1);
       expect([sent[0].endpoint, sent[0].method]).toEqual([SEARCH_ENDPOINT, 'POST']);
-      // The documentation states the header `x-api-key` and a body of JSON.
+      // The documentation states the header `x-api-key` and a body of JSON. The adapter sends the request of the
+      // recorded exchange.
       expect(sent[0].headers).toEqual(REQUEST_HEADERS);
-      expect(sent[0].body).toEqual({ search_queries: [QUERY], mode: 'fast' });
+      expect(sent[0].body).toEqual(fixtureOf('search-success').request.body);
       expect(sent[0].signal).toBeInstanceOf(AbortSignal);
       expect(sent[0].signal.aborted).toBe(false);
-      // The answer is the sample of the quickstart of the Search API, with five of its ten results.
+      // The recorded answer is the reference. Each page states a title, one excerpt and a link that passes the
+      // contract.
       const pages = pagesOf('search-success');
-      expect(pages).toHaveLength(5);
-      // Each page of the sample states a title.
-      expect(pages.map((entry) => entry.title === null)).toEqual([false, false, false, false, false]);
-      expect(results.map((result) => [result.url, result.title])).toEqual(
-        pages.map((entry) => [entry.url, entry.title ?? '']),
-      );
-      // Each result of the sample has one excerpt, so its snippet is that excerpt.
+      expect(pages).toHaveLength(10);
+      for (const page of pages) {
+        expect([page.title !== null, page.excerpts.length, isSourceUrl(page.url)]).toEqual([true, 1, true]);
+      }
+      expect(results.map((result) => result.url)).toEqual(pages.map((entry) => entry.url));
+      // Each result has one excerpt, so its snippet is that excerpt.
       for (const [index, result] of results.entries()) expect(result.snippet).toBe(pages[index].excerpts[0]);
-      // The recorded answer is the reference. Its first result is here as the file states it.
-      const linkedIn =
-        'https://www.linkedin.com/posts/analytics-india-magazine_' +
-        'former-twitter-ceo-parag-agrawals-new-startup-activity-7394607179896426497-xdcJ';
+      // The first result is here as the file states it. Its page states a day of publication.
       expect(results[0]).toEqual({
-        url: linkedIn,
-        title: 'Parallel Web Systems raises $100M for AI web access - LinkedIn',
-        snippet:
-          'Parallel Web Systems raises $100M for AI web access - LinkedIn\n' +
-          'His new startup, Parallel Web Systems, has just secured a massive $100 million Series A round ' +
-          'at a striking $740 million post-money valuation.',
+        url: 'https://www.postgresql.org/docs/current/logical-replication-restrictions.html',
+        title: 'PostgreSQL: Documentation: 19: 29.9. Restrictions',
+        snippet: pages[0].excerpts[0],
+        publishedAt: '2026-11-19T00:00:00.000Z',
       });
-      expect(results[2].url).toBe('https://parallel.ai/products/search');
-      const pressRelease = 'NEW YORK and PALO ALTO, Calif., April 8, 2026 /PRNewswire/ -- Genpact';
-      expect(results[3].snippet.startsWith(pressRelease)).toBe(true);
-      // Only one page of the sample states a day of publication. The others have no member for it.
-      expect(results.map((result) => result.publishedAt)).toEqual([
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        '2025-11-19T00:00:00.000Z',
+      // The recorded title has a non-breaking space before "Restrictions". The adapter gives one ordinary space.
+      expect(pages[0].title).toBe('PostgreSQL: Documentation: 19: 29.9.\u00a0Restrictions');
+      // The recorded title of the seventh page starts with a line break and ends with a line break and spaces.
+      expect(pages[6].title).toBe('\n        First steps with Logical Replication in PostgreSQL | boringSQL\n    ');
+      expect(results[6].title).toBe('First steps with Logical Replication in PostgreSQL | boringSQL');
+      // A page that states no day of publication gives a result without the member for it.
+      expect(pages.filter((entry) => entry.publish_date === null).length).toBe(2);
+      expect(results.map((result) => 'publishedAt' in result)).toEqual([
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
       ]);
-      expect(results.map((result) => 'publishedAt' in result)).toEqual([false, false, false, false, true]);
-      expect(results[4].url).toBe(
-        'https://aimagazine.com/magazines/parag-agrawals-parallel-web-systems-raises-100m-for-ai',
+      expect(results.map((result) => result.publishedAt)).toEqual(
+        pages.map((entry) => publicationDateOf(entry.publish_date)),
       );
+    });
+
+    test('each recorded answer of a search passes the adapter, which sends the request of its record', async () => {
+      // The fixed query set of the live validation of 2026-11-29 (T021): the first query in `search-success` and
+      // `search-deep`, and the other six queries in both modes in the twelve files `fixed-*`.
+      expect(RECORDED_SEARCHES.filter(([name]) => name.startsWith('fixed-'))).toHaveLength(12);
+      const capture = { runId: RUN_ID, retrievedAt: NOW_TEXT, provider: 'parallel' as const };
+      const { prices } = DOCUMENTED_PARALLEL_CONFIGURATION;
+      for (const [name, mode] of RECORDED_SEARCHES) {
+        const fixture = fixtureOf(name);
+        const call = searchCallOf(name, mode);
+        const recordedBody = fixture.request.body as {
+          search_queries: string[];
+          mode: string;
+          advanced_settings?: { max_results: number };
+        };
+        const { provider, ledger, sent } = setup({ steps: [recorded(name)] });
+        const results = await provider.search(call, context());
+        // The adapter sends one request, and its body is the request of the record with the query cut to 200 code
+        // points. Only `search-truncated` has a longer query in its record: the service cut it on that day.
+        expect([name, sent.length, sent[0].endpoint]).toEqual([name, 1, SEARCH_ENDPOINT]);
+        expect([name, sent[0].body]).toEqual([
+          name,
+          {
+            search_queries: [startOf(recordedBody.search_queries[0], SERVICE_QUERY_CHARS)],
+            mode: recordedBody.mode,
+            ...(recordedBody.advanced_settings === undefined ? {} : { advanced_settings: recordedBody.advanced_settings }),
+          },
+        ]);
+        // Each page of the answer gives one result: no link and no title of the live API met a rule that refuses it.
+        // Each answer has the number of results that its request asked for: 10 by default.
+        const pages = pagesOf(name);
+        expect([name, results.length, pages.length]).toEqual([
+          name,
+          recordedBody.advanced_settings?.max_results ?? 10,
+          recordedBody.advanced_settings?.max_results ?? 10,
+        ]);
+        for (const [index, result] of results.entries()) {
+          const page = pages[index];
+          // Each result passes the contract of a source.
+          const snapshot = excerptSnapshotOf(result, capture, SITE);
+          expect([name, index, parseContract(SourceSnapshotSchema, snapshot)]).toEqual([name, index, snapshot]);
+          expect([name, index, result.url, result.snippet]).toEqual([name, index, page.url, page.excerpts[0]]);
+          // The title is the recorded title after one space replaced each run of whitespace.
+          const title = page.title as string;
+          expect([name, index, result.title]).toEqual([name, index, title.replace(WHITESPACE, ' ').trim()]);
+          expect([name, index, 'publishedAt' in result]).toEqual([name, index, page.publish_date !== null]);
+          if (page.publish_date !== null) {
+            expect([name, index, result.publishedAt]).toEqual([name, index, publicationDateOf(page.publish_date)]);
+          }
+        }
+        // The estimate has the price of the request and of the results above the included results.
+        const attempts = await ledger.listAttempts(RUN_ID);
+        const charge = { kind: 'estimated', costMicroUsd: searchChargeMicroUsd(prices, recordedBody.mode, pages.length) };
+        expect([name, attempts.length, classOfAttempt(attempts[0]), attempts[0].model]).toEqual([
+          name,
+          1,
+          ['succeeded', undefined, charge],
+          recordedBody.mode,
+        ]);
+        // The recorded answer has no header of a rate limit or of a quota, and the configuration names none.
+        expect([name, provider.lastHeaders()]).toEqual([
+          name,
+          { operation: 'search', status: 200, rateLimit: {}, quota: {} },
+        ]);
+      }
+    });
+
+    test('each recorded answer of a search has the form that the live API stated on 2026-11-29', () => {
+      for (const [name] of RECORDED_SEARCHES) {
+        const body = answerOf(name).body as Record<string, unknown>;
+        // `metadata` is not in the OpenAPI document, and each answer of the live API had it with the value null.
+        expect([name, Object.keys(body).sort()]).toEqual([
+          name,
+          ['metadata', 'results', 'search_id', 'session_id', 'usage', 'warnings'],
+        ]);
+        expect([name, body.metadata, typeof body.search_id, typeof body.session_id]).toEqual([
+          name,
+          null,
+          'string',
+          'string',
+        ]);
+        // Each answer had `warnings`: null, or a list.
+        expect([name, body.warnings === null || Array.isArray(body.warnings)]).toEqual([name, true]);
+        for (const page of body.results as Record<string, unknown>[]) {
+          // Each page has exactly these four members, and one excerpt.
+          expect([name, Object.keys(page).sort()]).toEqual([name, ['excerpts', 'publish_date', 'title', 'url']]);
+          expect([name, typeof page.title, typeof page.url, page.excerpts]).toEqual([
+            name,
+            'string',
+            'string',
+            expect.arrayContaining([expect.any(String)]),
+          ]);
+          expect([name, (page.excerpts as unknown[]).length]).toEqual([name, 1]);
+          // A page states a day in the form YYYY-MM-DD, or null. No page had another form.
+          expect([name, page.publish_date === null || typeof page.publish_date === 'string']).toEqual([name, true]);
+          if (typeof page.publish_date === 'string') expect(page.publish_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        }
+      }
+    });
+
+    test('the usage of a recorded answer counts the search and the results above the included results', () => {
+      const { includedResults } = DOCUMENTED_PARALLEL_CONFIGURATION.prices;
+      const sizes: Record<string, number> = {};
+      for (const [name] of RECORDED_SEARCHES) {
+        const body = answerOf(name).body as { results: unknown[]; usage: { name: string; count: number }[] };
+        sizes[name] = body.results.length;
+        const additional = Math.max(0, body.results.length - includedResults);
+        // The `usage` of the live API counts one search and each result above the included results.
+        expect([name, body.usage]).toEqual([
+          name,
+          [
+            { name: 'sku_search', count: 1 },
+            ...(additional === 0 ? [] : [{ name: 'sku_additional_search_results', count: additional }]),
+          ],
+        ]);
+      }
+      // Without a maximum in its request, the service gave 10 results. Only the request for 20 got 20.
+      expect(sizes).toEqual({
+        'search-success': 10,
+        'search-deep': 10,
+        'search-max-results': 20,
+        'search-truncated': 10,
+        ...Object.fromEntries(
+          RECORDED_SEARCHES.filter(([name]) => name.startsWith('fixed-')).map(([name]) => [name, 10]),
+        ),
+      });
+    });
+
+    test('a request for 20 results reserves the price of 20 results, and the estimate has the 20 that came', async () => {
+      const call = searchCallOf('search-max-results', 'fast');
+      expect(call).toEqual({ query: FIXED_QUERY, mode: 'fast', maxResults: 20 });
+      const { provider, ledger, sent } = setup({ steps: [recorded('search-max-results')] });
+      const results = await provider.search(call, context());
+      expect(sent[0].body).toEqual({
+        search_queries: [FIXED_QUERY],
+        mode: 'fast',
+        advanced_settings: { max_results: 20 },
+      });
+      // The cap of the service is 20 results, and the answer has 20.
+      expect(results).toHaveLength(20);
+      expect(new Set(results.map((result) => result.url)).size).toBe(20);
+      // fast: 1,000 for the request and 1,000 for each of the 10 results above the included results.
+      expect(await ledger.listAttempts(RUN_ID)).toMatchObject([
+        {
+          model: 'fast',
+          reservation: { costMicroUsd: 11_000, requests: 1 },
+          status: 'succeeded',
+          charge: { kind: 'estimated', costMicroUsd: 11_000 },
+        },
+      ]);
+    });
+
+    test('the live API cut a query of 311 code points to 200 and stated a warning', async () => {
+      const { search_queries, mode } = fixtureOf('search-truncated').request.body as {
+        search_queries: string[];
+        mode: string;
+      };
+      expect([Array.from(search_queries[0]).length, mode]).toEqual([311, 'fast']);
+      const body = answerOf('search-truncated').body as { warnings: unknown };
+      expect(body.warnings).toEqual([
+        {
+          type: 'input_validation_warning',
+          message: '1 of 1 search_queries were truncated to the maximum allowed length of 200 characters.',
+          detail: null,
+        },
+      ]);
+      // The adapter now makes the cut itself, so the service gets a query of 200 code points and states no warning.
+      const { provider, sent } = setup({ steps: [recorded('search-truncated')] });
+      expect(await provider.search({ query: search_queries[0] }, context())).toHaveLength(10);
+      expect(sent[0].body).toEqual({
+        search_queries: [startOf(search_queries[0], SERVICE_QUERY_CHARS)],
+        mode: 'fast',
+      });
+      // The adapter sent that cut query on the same day, and its answer is `fixed-q5-fast`.
+      expect(searchCallOf('fixed-q5-fast', 'fast').query).toBe(startOf(search_queries[0], SERVICE_QUERY_CHARS));
+      expect(searchCallOf('fixed-q5-deep', 'deep').query).toBe(startOf(search_queries[0], SERVICE_QUERY_CHARS));
     });
 
     test('the ledger records the attempt with its reservation, its time limit and its estimated charge', async () => {
       const { provider, ledger } = setup({ steps: [recorded('search-success')] });
       await provider.search(
-        { query: QUERY, mode: 'deep', maxResults: 20 },
+        { query: FIXED_QUERY, mode: 'deep', maxResults: 20 },
         context({ taskId: 'task_9', traceId: 'trace_9', reservationId: 'reservation_9' }),
       );
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts).toHaveLength(1);
       // A request for 20 results in the deep mode reserves the price of the request and of 10 results more.
-      // Five results came, so the estimate is the price of the request.
+      // Ten results came, so the estimate is the price of the request.
       expect(attempts[0]).toEqual({
         id: 'att_1',
         runId: RUN_ID,
@@ -854,21 +1145,50 @@ describe('the Parallel search adapter', () => {
       expect([late.code, second.timeoutMs]).toEqual(['timeout', 40]);
     });
 
-    test('a 429 answer is rate_limited, states the delay of retry-after and sends once', async () => {
+    test('a 429 answer of the live API is rate_limited, states no delay and sends once', async () => {
+      // The provider limited the rate after 600 searches in a window of 60 seconds (T021). Its answer has the
+      // members `code` and `message`, and no header `retry-after`.
+      const call = searchCallOf('search-429', 'fast');
       const { provider, ledger, sent } = setup({ steps: [recorded('search-429'), recorded('search-success')] });
-      const error = await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      const error = await rejectionOf(() => provider.search(call, context()));
       expect(classOf(error)).toEqual(['rate_limited', true, true, 'response.status']);
-      expect(error.retryAfterMs).toBe(30_000);
+      // The answer stated no delay, so the error has the member with the value undefined.
+      expect(error.retryAfterMs).toBeUndefined();
       expect(error.message).toBe(
-        'The provider answered 429: Rate limit exceeded. Send fewer requests per minute. ' +
-          '(reference search_7c3d1e5a9b4f4c2d8e6f0a1b3c5d7e9f)',
+        'The provider answered 429: Rate limit exceeded for quota: /*/search@key-quota_search_pm. ' +
+          'Please contact support@parallel.ai for higher rate limits.',
       );
+      // The documented configuration names no header of a rate limit, and the answer has none.
+      expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 429, rateLimit: {}, quota: {} });
       // spec.md §7.2: the scheduler decides on a new attempt. The adapter does not retry.
       expect(sent).toHaveLength(1);
       const attempts = await ledger.listAttempts(RUN_ID);
       // The request reached the provider and stated no charge, so the ledger keeps the reservation.
       const uncertain = { kind: 'uncertain', costMicroUsd: 1_000 };
       expect(classOfAttempt(attempts[0])).toEqual(['failed', 'rate_limited', uncertain]);
+    });
+
+    test('a 429 answer with a header retry-after of a number of seconds states the delay', async () => {
+      const limited = (): Step => json(429, { code: 8, message: 'Rate limit exceeded.' }, { 'retry-after': '30' });
+      const { provider, ledger, sent } = setup({ steps: [limited(), recorded('search-success')] });
+      const error = await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      expect(classOf(error)).toEqual(['rate_limited', true, true, 'response.status']);
+      expect(error.retryAfterMs).toBe(30_000);
+      expect(error.message).toBe('The provider answered 429: Rate limit exceeded.');
+      // The adapter reads the header `retry-after` on each answer, whatever the configuration names.
+      expect(provider.lastHeaders()).toEqual({
+        operation: 'search',
+        status: 429,
+        rateLimit: {},
+        quota: {},
+        retryAfterMs: 30_000,
+      });
+      expect(sent).toHaveLength(1);
+      expect(classOfAttempt((await ledger.listAttempts(RUN_ID))[0])).toEqual([
+        'failed',
+        'rate_limited',
+        { kind: 'uncertain', costMicroUsd: 1_000 },
+      ]);
     });
 
     test('a 429 answer without retry-after states no delay, and an HTTP date states a delay', async () => {
@@ -904,18 +1224,48 @@ describe('the Parallel search adapter', () => {
     });
 
     test('a 401 answer is authentication_failed and sends once', async () => {
+      // The recorded answer has the members `code` and `message`, and no reference. The adapter sent it with a key
+      // that the provider refuses (T021).
+      const call = searchCallOf('search-401', 'fast');
       const { provider, ledger, sent } = setup({ steps: [recorded('search-401')] });
-      const error = await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      const error = await rejectionOf(() => provider.search(call, context()));
       // spec.md §7.2: an authentication failure gets no retry.
       expect(classOf(error)).toEqual(['authentication_failed', true, false, 'response.status']);
-      expect(error.message).toBe(
-        'The provider answered 401: Invalid API key. (reference search_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d)',
-      );
+      expect(error.message).toBe('The provider answered 401: Invalid API key (C.1)');
       expect(sent).toHaveLength(1);
+      expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 401, rateLimit: {}, quota: {} });
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(classOfAttempt(attempts[0])).toEqual([
         'failed',
         'authentication_failed',
+        { kind: 'uncertain', costMicroUsd: 1_000 },
+      ]);
+    });
+
+    test('a 422 answer is provider_rejected, and the message states the error of the validation', async () => {
+      // The adapter sent this request with a configuration that names the mode `slow`, which the provider refuses
+      // (T021). The body has the error object of the OpenAPI document with the errors of the validation.
+      const call = searchCallOf('search-422', 'fast');
+      const custom = configuration((value) => {
+        value.modes.fast = 'slow';
+        value.prices.searchRequestMicroUsd.slow = 1_000;
+      });
+      const { provider, ledger, sent } = setup({ configuration: custom, steps: [recorded('search-422')] });
+      const error = await rejectionOf(() => provider.search(call, context()));
+      expect(classOf(error)).toEqual(['provider_rejected', true, false, 'response.status']);
+      // The recorded answer keeps no reason phrase, so the message states the status only.
+      expect(error.message).toBe(
+        "The provider answered 422: Request validation error. body.mode: Input should be 'turbo', 'fast', 'basic' or " +
+          "'advanced' (reference 07baf75bb65048ad695afccc4b3e01ea)",
+      );
+      expect(sent).toHaveLength(1);
+      // The `ref_id` of the body equals the header `x-request-id` of the recorded answer.
+      const answer = answerOf('search-422');
+      expect(answer.headers?.['x-request-id']).toBe('07baf75bb65048ad695afccc4b3e01ea');
+      const attempts = await ledger.listAttempts(RUN_ID);
+      expect(classOfAttempt(attempts[0])).toEqual([
+        'failed',
+        'provider_rejected',
         { kind: 'uncertain', costMicroUsd: 1_000 },
       ]);
     });
@@ -1098,29 +1448,46 @@ describe('the Parallel search adapter', () => {
       ]);
     });
 
-    test('a link that the contract refuses fails the call with invalid_response', async () => {
+    test('a result with a link that the contract refuses gives no result, and the other results stay', async () => {
+      // The live validation of 2026-11-29 found no such link in 3,077 results of a search (T021). The decision of
+      // T021 is to leave the result out: the provider billed the request, and it gives the same links again for the
+      // same query, so a failure of the whole call would only lose the answer. The worker skips such a link also.
       // [the defect, the link]
       const CASES: readonly [string, string][] = [
         ['a relative path', '/report-1'],
         ['a file link', 'file:///etc/passwd'],
         ['a link with a user name and a password', 'https://reader:secret@www.example.org/'],
         ['a link with whitespace', 'https://www.example.org/a b'],
+        ['a link above the limit of the characters', `https://www.example.org/${'x'.repeat(CONTRACT_LIMITS.urlChars)}`],
+        ['a link with an invisible character', `https://www.example.org/a${INVISIBLE}b`],
       ];
       for (const [defect, url] of CASES) {
-        const body = searchBody([page(HISTORY_URL, ['First.']), page(url, ['Second.'])]);
+        // The answer has ten pages with a link that passes and one page with the refused link.
+        const body = searchBody([...textPages(10), page(url, ['Refused.'])]);
         const { provider, ledger } = setup({ steps: [json(200, body)] });
-        const error = await rejectionOf(() => provider.search({ query: QUERY }, context()));
-        // A caller never receives a result with a link that the contract refuses: the call fails before it returns.
-        expect([defect, ...classOf(error)]).toEqual([defect, 'invalid_response', true, false, 'results[1].url']);
-        expect(error.message).toContain(url);
+        const results = await provider.search({ query: QUERY }, context());
+        // A caller never receives a result with a link that the contract refuses.
+        expect([defect, results.map((result) => result.url)]).toEqual([
+          defect,
+          Array.from({ length: 10 }, (_, index) => pageUrl(index)),
+        ]);
+        // The provider returned 11 results, so the estimate counts one result above the included results.
         const attempts = await ledger.listAttempts(RUN_ID);
         expect([defect, ...classOfAttempt(attempts[0])]).toEqual([
           defect,
-          'failed',
-          'invalid_response',
-          { kind: 'uncertain', costMicroUsd: 1_000 },
+          'succeeded',
+          undefined,
+          { kind: 'estimated', costMicroUsd: 2_000 },
         ]);
       }
+      // The link is the only result of the answer: the caller gets no result and no error.
+      const only = setup({ steps: [json(200, searchBody([page('file:///etc/passwd', ['Password.'])]))] });
+      expect(await only.provider.search({ query: QUERY }, context())).toEqual([]);
+      expect(classOfAttempt((await only.ledger.listAttempts(RUN_ID))[0])).toEqual([
+        'succeeded',
+        undefined,
+        { kind: 'estimated', costMicroUsd: 1_000 },
+      ]);
     });
 
     test('each result carries its link, its title, its snippet and its day of publication when known', async () => {
@@ -1139,6 +1506,15 @@ describe('the Parallel search adapter', () => {
         page('https://www.example.org:8443/page', ['Text.'], { title: null }),
         // An invisible character and a space that does not break show nothing.
         page(pageUrl(7), [INVISIBLE, String.fromCodePoint(0xa0)], { title: 'Invisible text' }),
+        // A title of the live API has whitespace at its ends and a run of whitespace inside (T021). One space
+        // replaces each run.
+        page(pageUrl(8), ['Text.'], { title: ' \n  Example   Domains \t' }),
+        // A non-breaking space is whitespace.
+        page(pageUrl(9), ['Text.'], { title: 'Example\u00a0Domain' }),
+        // The cut to 300 code points counts the title after the change of its whitespace.
+        page(pageUrl(10), ['Text.'], { title: `   ${'z'.repeat(150)}\n\n${'z'.repeat(160)}   ` }),
+        // A title with only whitespace and an invisible character gives the host of the link.
+        page(pageUrl(11), ['Text.'], { title: ' \u200b \n' }),
       ]);
       const { provider } = setup({ steps: [json(200, body)] });
       const results = await provider.search({ query: QUERY }, context());
@@ -1160,17 +1536,25 @@ describe('the Parallel search adapter', () => {
         // The first 300 code points of the title show nothing, so the result has the host of the link.
         { url: pageUrl(5), title: 'www.example.org', snippet: 'Text.' },
         { url: 'https://www.example.org:8443/page', title: 'www.example.org:8443', snippet: 'Text.' },
+        { url: pageUrl(8), title: 'Example Domains', snippet: 'Text.' },
+        { url: pageUrl(9), title: 'Example Domain', snippet: 'Text.' },
+        { url: pageUrl(10), title: `${'z'.repeat(150)} ${'z'.repeat(149)}`, snippet: 'Text.' },
+        { url: pageUrl(11), title: 'www.example.org', snippet: 'Text.' },
       ]);
       // A day in another form than YYYY-MM-DD means that the day is not known.
       const statesDay = results.map((result) => 'publishedAt' in result);
-      expect(statesDay).toEqual([true, false, false, false, false, false, false]);
+      expect(statesDay).toEqual([true, false, false, false, false, false, false, false, false, false, false]);
       // Two results without excerpt text that shows give no result.
-      expect(results).toHaveLength(7);
+      expect(results).toHaveLength(11);
     });
 
     test('a result without excerpt text counts as a result that the provider returned', async () => {
+      // A page without an excerpt and a page with excerpts that show nothing count in the same way.
       const twelve = Array.from({ length: 12 }, (_, index) =>
-        page(pageUrl(index), index % 3 === 0 ? ['', '   '] : [`Text ${index}.`]),
+        page(
+          pageUrl(index),
+          index % 3 !== 0 ? [`Text ${index}.`] : index % 2 === 0 ? [] : ['', '   '],
+        ),
       );
       const { provider, ledger } = setup({ steps: [json(200, searchBody(twelve))] });
       const results = await provider.search({ query: QUERY }, context());
@@ -1309,6 +1693,13 @@ describe('the Parallel search adapter', () => {
         ['a relative path', { urls: [HISTORY_URL, '/report-1'] }, 'request.urls[1]'],
         ['a file link', { urls: ['file:///etc/passwd'] }, 'request.urls[0]'],
         ['a link with credentials', { urls: ['https://reader:secret@www.example.org/'] }, 'request.urls[0]'],
+        // The live API echoes such a link in its answer (T021). The adapter refuses the request, so it never gets
+        // such a page from a request of its own.
+        [
+          'a link above the limit of the characters of a link',
+          { urls: [`https://www.example.org/?k=${'x'.repeat(CONTRACT_LIMITS.urlChars)}`] },
+          'request.urls[0]',
+        ],
         ['a number', { urls: [7] }, 'request.urls[0]'],
       ];
       const { provider, ledger, sent } = setup();
@@ -1388,17 +1779,20 @@ describe('the Parallel search adapter', () => {
 
     test('a frozen request gives no error: the adapter does not change the request of the caller', async () => {
       const { provider, sent } = setup({ steps: [recorded('search-success'), recorded('extract-success')] });
-      expect((await provider.search(Object.freeze({ query: QUERY, maxResults: 20 }), context())).length).toBe(5);
+      expect((await provider.search(Object.freeze({ query: FIXED_QUERY, maxResults: 20 }), context())).length).toBe(10);
       const urls = [UN_URL, HISTORY_URL, SCAN_URL];
-      expect((await provider.extract(Object.freeze({ urls }), context())).length).toBe(2);
+      // The scripted answer has seven pages with text, and each one gives a snapshot.
+      expect((await provider.extract(Object.freeze({ urls }), context())).length).toBe(7);
       expect(sent.map((request) => request.body)).toEqual([
-        { search_queries: [QUERY], mode: 'fast', advanced_settings: { max_results: 20 } },
+        { search_queries: [FIXED_QUERY], mode: 'fast', advanced_settings: { max_results: 20 } },
         { urls: [UN_URL, HISTORY_URL, SCAN_URL], advanced_settings: { full_content: true } },
       ]);
       expect(urls).toEqual([UN_URL, HISTORY_URL, SCAN_URL]);
     });
 
-    test('a query above the limit of the configuration is invalid_input: the limit counts code points', async () => {
+    test('a query above the limit of the configuration is cut to that limit, which counts code points', async () => {
+      // The live API used the first 200 code points of a query and ignored the rest with a warning (T021). The
+      // adapter makes that cut itself, so that it sends no text that the service ignores.
       const narrow = configuration((value) => {
         value.limits.queryChars = 10;
       });
@@ -1406,25 +1800,31 @@ describe('the Parallel search adapter', () => {
         configuration: narrow,
         steps: [json(200, searchBody([])), json(200, searchBody([]))],
       });
-      const error = await rejectionOf(() => provider.search({ query: OVERLONG(10) }, context()));
-      expect([...classOf(error), error.message]).toEqual([
-        'invalid_input',
-        false,
-        false,
-        'request.query',
-        'request.query must have at most 10 characters for this provider, not 11.',
-      ]);
-      expect(sent).toEqual([]);
-      expect(await ledger.listAttempts(RUN_ID)).toEqual([]);
-      // The contract counts code points, and so does the limit.
+      // The cut keeps a whole query at the limit and cuts one code point more.
+      expect(await provider.search({ query: OVERLONG(10) }, context())).toEqual([]);
+      expect(sent[0].body).toEqual({ search_queries: ['x'.repeat(10)], mode: 'fast' });
+      // The contract counts code points, and so does the limit: ten rockets are ten code points.
       const rockets = ROCKET.repeat(10);
       expect(await provider.search({ query: rockets }, context())).toEqual([]);
-      expect(sent[0].body).toEqual({ search_queries: [rockets], mode: 'fast' });
+      expect(sent[1].body).toEqual({ search_queries: [rockets], mode: 'fast' });
+      // Each call is one attempt of the ledger, because the adapter sent each one.
+      expect(await ledger.listAttempts(RUN_ID)).toHaveLength(2);
     });
 
-    test('a query at the limit of the port passes, and one character more is invalid_input', async () => {
+    test('the documented configuration cuts a query to 200 code points, as the live API does', async () => {
+      const query = `${'a'.repeat(199)}${ROCKET}${'b'.repeat(50)}`;
+      const { provider, sent } = setup({ steps: [json(200, searchBody([]))] });
+      await provider.search({ query }, context());
+      // The cut counts code points and not code units: the rocket is the 200th code point, and it stays whole.
+      expect(sent[0].body).toEqual({ search_queries: [`${'a'.repeat(199)}${ROCKET}`], mode: 'fast' });
+    });
+
+    test('a query at the limit of the port passes, and one code point more is invalid_input', async () => {
       const { provider, ledger, sent } = setup({ steps: [json(200, searchBody([]))] });
-      expect(await provider.search({ query: 'x'.repeat(PROVIDER_LIMITS.queryChars) }, context())).toEqual([]);
+      const longest = 'x'.repeat(PROVIDER_LIMITS.queryChars);
+      expect(await provider.search({ query: longest }, context())).toEqual([]);
+      // The port takes a query of 4,000 code points. The documented configuration sends its first 200 code points.
+      expect(sent[0].body).toEqual({ search_queries: [longest.slice(0, SERVICE_QUERY_CHARS)], mode: 'fast' });
       const overlong = { query: OVERLONG(PROVIDER_LIMITS.queryChars) };
       const error = await rejectionOf(() => provider.search(overlong, context()));
       expect(classOf(error)).toEqual(['invalid_input', false, false, 'request.query']);
@@ -1462,18 +1862,22 @@ describe('the Parallel search adapter', () => {
       ]);
       expect(sent).toEqual([]);
       expect(await ledger.listAttempts(RUN_ID)).toEqual([]);
-      // Two links pass, and each requested link has its price.
+      // Two links pass. The reservation counts the two requested links.
       await provider.extract({ urls: [UN_URL, SCAN_URL] }, context());
       expect(sent[0].body).toEqual({ urls: [UN_URL, SCAN_URL], advanced_settings: { full_content: true } });
+      // The answer has one page, so the estimate after the call counts one page.
       const attempts = await ledger.listAttempts(RUN_ID);
-      expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, { kind: 'estimated', costMicroUsd: 2_000 }]);
+      expect(attempts[0].reservation).toEqual({ costMicroUsd: 2_000, requests: 1 });
+      expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, { kind: 'estimated', costMicroUsd: 1_000 }]);
     });
 
     test('an extraction with 20 links passes with the documented limit, and 21 links are invalid_input', async () => {
       const links = (count: number): string[] => Array.from({ length: count }, (_, index) => pageUrl(index));
-      const { provider, ledger, sent } = setup({ steps: [json(200, extractBody([]))] });
+      // The answer has one page for each requested link.
+      const pages = links(20).map((url) => page(url, ['Text.'], { full_content: 'Full.' }));
+      const { provider, ledger, sent } = setup({ steps: [json(200, extractBody(pages))] });
       // The service reads at most 20 links in one extraction.
-      expect(await provider.extract({ urls: links(20) }, context())).toEqual([]);
+      expect(await provider.extract({ urls: links(20) }, context())).toHaveLength(20);
       const error = await rejectionOf(() => provider.extract({ urls: links(21) }, context()));
       expect([...classOf(error), error.message]).toEqual([
         'invalid_input',
@@ -1484,8 +1888,32 @@ describe('the Parallel search adapter', () => {
       ]);
       expect(sent).toHaveLength(1);
       const attempts = await ledger.listAttempts(RUN_ID);
-      const estimated = { kind: 'estimated', costMicroUsd: 20_000 };
-      expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, estimated]);
+      // The reservation and the estimate are equal: the provider read each link.
+      expect(attempts[0]).toMatchObject({
+        reservation: { costMicroUsd: 20_000, requests: 1 },
+        charge: { kind: 'estimated', costMicroUsd: 20_000 },
+      });
+    });
+
+    test('the estimate of an extraction counts the pages of the answer and not the links of the request', async () => {
+      // The `usage` of each live answer of 2026-11-29 counted the pages of the answer: a link that the provider
+      // could not read was not counted (T021).
+      const body = extractBody(
+        [page(pageUrl(0), ['Text.'], { full_content: 'Full.' }), page(pageUrl(1), ['Text.'], { full_content: null })],
+        [
+          { url: SCAN_URL, error_type: 'http_error', http_status_code: 404, content: null },
+          { url: HISTORY_URL, error_type: 'connect_error', http_status_code: null, content: null },
+        ],
+      );
+      const urls = [pageUrl(0), pageUrl(1), SCAN_URL, HISTORY_URL];
+      const { provider, ledger } = setup({ steps: [json(200, body)] });
+      expect(await provider.extract({ urls }, context())).toHaveLength(2);
+      const attempts = await ledger.listAttempts(RUN_ID);
+      // The reservation counts four links. The estimate counts the two pages of the answer.
+      expect(attempts[0]).toMatchObject({
+        reservation: { costMicroUsd: 4_000, requests: 1 },
+        charge: { kind: 'estimated', costMicroUsd: 2_000 },
+      });
     });
   });
 
@@ -1495,10 +1923,11 @@ describe('the Parallel search adapter', () => {
     test('each result becomes a search_excerpt snapshot with the canonical link, the hash and the time', async () => {
       // spec.md §4.4: use the search excerpt first. Keep the time of retrieval, the day of publication when it is
       // known, and the content hash.
+      const call = searchCallOf('search-success', 'fast');
       const { provider } = setup({ steps: [recorded('search-success')] });
-      const results = await provider.search({ query: QUERY }, context());
+      const results = await provider.search(call, context());
       const snapshots = results.map((result) => excerptSnapshotOf(result, CAPTURE, SITE));
-      expect(snapshots).toHaveLength(5);
+      expect(snapshots).toHaveLength(10);
       for (const [index, snapshot] of snapshots.entries()) {
         const result = results[index];
         // Each snapshot passes the contract of a source.
@@ -1520,14 +1949,19 @@ describe('the Parallel search adapter', () => {
         expect(snapshot.publishedAt).toBe(result.publishedAt);
       }
       // The day of publication is present when the provider stated it.
-      expect(snapshots.map((snapshot) => snapshot.publishedAt)).toEqual([
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        '2025-11-19T00:00:00.000Z',
+      expect(snapshots.map((snapshot) => snapshot.publishedAt === undefined)).toEqual([
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
       ]);
-      expect(new Set(snapshots.map((snapshot) => snapshot.id)).size).toBe(5);
+      expect(new Set(snapshots.map((snapshot) => snapshot.id)).size).toBe(10);
     });
 
     test('the canonical link drops an empty fragment and the case of the host', async () => {
@@ -1548,7 +1982,8 @@ describe('the Parallel search adapter', () => {
     });
 
     test('a result with a link that the contract refuses gives no snapshot but an error', async () => {
-      // The adapter gives no such result: its call fails with invalid_response. The snapshot helper refuses it also.
+      // The adapter gives no such result: it leaves it out. The snapshot helper refuses it also, so a caller that
+      // builds a snapshot from another source gets an error and not a source with such a link.
       const refused = await rejectionOf(() =>
         excerptSnapshotOf({ url: 'file:///etc/passwd', title: 'Password', snippet: 'Text.' }, CAPTURE, SITE),
       );
@@ -1565,20 +2000,42 @@ describe('the Parallel search adapter', () => {
       expect(Object.isFrozen(provider)).toBe(true);
     });
 
-    test('an extraction sends the documented request and gives a snapshot of each page that it read', async () => {
+    test('an extraction sends the request of the API and gives a snapshot of each page that it read', async () => {
+      const fixture = fixtureOf('extract-success');
+      const urls = parseContract(z.object({ urls: z.array(z.string().min(1)) }), fixture.request.body).urls;
       const { provider, ledger, sent } = setup({ steps: [recorded('extract-success')] });
-      const urls = [UN_URL, HISTORY_URL, SCAN_URL];
       const snapshots = await provider.extract({ urls }, context());
       expect([sent[0].endpoint, sent[0].method]).toEqual([EXTRACT_ENDPOINT, 'POST']);
       expect(sent[0].headers).toEqual(REQUEST_HEADERS);
-      // Full content is off by default, so the request asks for it.
-      expect(sent[0].body).toEqual({ urls, advanced_settings: { full_content: true } });
+      // Full content is off by default, so the request asks for it. The adapter sends the request of the recorded
+      // exchange: ten links of mixed kinds.
+      expect(sent[0].body).toEqual(fixture.request.body);
+      expect(urls).toHaveLength(10);
       const pages = extractPagesOf('extract-success');
-      expect(pages).toHaveLength(2);
-      // The third link is in the list of errors of the answer. It gives no snapshot.
+      expect(pages).toHaveLength(7);
+      // Two links of the request are in `errors` of the answer, so they give no snapshot. One link has the same
+      // page as another link of the request with another scheme, and the provider read it as that page. The snapshots
+      // are in the order of the answer, which is not the order of the request.
       expect(snapshots.map((snapshot) => [snapshot.url, snapshot.title, snapshot.captureType])).toEqual([
-        [UN_URL, 'History of the United Nations | United Nations', 'full_content'],
-        [HISTORY_URL, 'Example Domains', 'full_content'],
+        ['https://www.iana.org/robots.txt', 'iana.org', 'full_content'],
+        [
+          'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf',
+          'Dummy PDF file',
+          'full_content',
+        ],
+        ['https://www.iana.org/domains/example', 'Example Domains', 'full_content'],
+        [
+          'https://www.postgresql.org/docs/current/logical-replication.html',
+          'PostgreSQL: Documentation: 19: Chapter 29. Logical Replication',
+          'full_content',
+        ],
+        ['https://en.wikipedia.org/wiki/ACID', 'ACID - Wikipedia', 'full_content'],
+        ['https://example.com/', 'Example Domain', 'full_content'],
+        [
+          'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
+          'Png Transparency Demonstration 1',
+          'full_content',
+        ],
       ]);
       for (const [index, snapshot] of snapshots.entries()) {
         const entry = pages[index];
@@ -1591,18 +2048,18 @@ describe('the Parallel search adapter', () => {
         expect(snapshot.id).toBe(sourceIdOf(snapshot.canonicalUrl, 'full_content', snapshot.contentHash));
         expect(snapshot.contentRef).toBe(`parallel/${snapshot.id}`);
         // The day of publication is present only when the provider stated one.
-        expect(snapshot.publishedAt).toBe(index === 0 ? '2001-01-01T00:00:00.000Z' : undefined);
+        expect(snapshot.publishedAt).toBe(publicationDateOf(entry.publish_date));
+        expect('publishedAt' in snapshot).toBe(entry.publish_date !== null);
       }
-      // The recorded answer is the reference. The content of each page is here as the file states it.
-      expect(snapshots.map((snapshot) => snapshot.contentHash)).toEqual([
-        contentHashOf(
-          '# History of the United Nations\n\nThe UN Secretariat building in New York City.\n\n' +
-            'Representatives of 50 countries gathered in San Francisco in 1945.\n',
-        ),
-        contentHashOf('# Example Domains\n\nIANA operates the domains example and example.org.\n'),
-      ]);
-      // The price is for each requested link. The documentation does not state whether a link that the provider
-      // could not read is billed, so the estimate counts it.
+      expect(snapshots.filter((snapshot) => 'publishedAt' in snapshot)).toHaveLength(4);
+      // The recorded answer is the reference. The content of one page is here as the file states it.
+      expect(snapshots[0].contentHash).toBe(contentHashOf(pages[0].full_content ?? ''));
+      // The recorded title of the page of the PostgreSQL documentation has two non-breaking spaces. The adapter
+      // gives ordinary spaces.
+      expect(pages[3].title?.split(String.fromCodePoint(0xa0)).length).toBe(3);
+      // The reservation counts each requested link, because the answer is not known before the call. The `usage` of
+      // each live answer of 2026-11-29 counted the pages of the answer and not the links of the request, so the
+      // estimate after the call counts those (T021).
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts[0]).toEqual({
         id: 'att_1',
@@ -1615,11 +2072,11 @@ describe('the Parallel search adapter', () => {
         startedAtMs: NOW_MS,
         deadlineMs: NOW_MS + 60_000,
         timeoutMs: 60_000,
-        reservation: { costMicroUsd: 3_000, requests: 1 },
+        reservation: { costMicroUsd: 10_000, requests: 1 },
         status: 'succeeded',
         endedAtMs: NOW_MS,
         durationMs: 0,
-        charge: { kind: 'estimated', costMicroUsd: 3_000 },
+        charge: { kind: 'estimated', costMicroUsd: 7_000 },
       });
     });
 
@@ -1666,11 +2123,13 @@ describe('the Parallel search adapter', () => {
           page(pageUrl(1), ['   '], { title: 'No text', full_content: '  \n ' }),
           page(pageUrl(2), ['Falls back.'], { title: 'Blank full content', full_content: '' }),
           page(pageUrl(3), ['Text of a scanned page.'], { title: null }),
+          // Each page of the 30 live answers of an extraction had one excerpt. A page without an excerpt is valid.
+          page(pageUrl(4), [], { title: 'No excerpt', full_content: null }),
         ],
         [{ url: SCAN_URL, error_type: 'fetch_error', http_status_code: 500, content: 'Error fetching content' }],
       );
       const { provider, ledger } = setup({ steps: [json(200, body)] });
-      const urls = [SCAN_URL, pageUrl(0), pageUrl(1), pageUrl(2), pageUrl(3)];
+      const urls = [SCAN_URL, pageUrl(0), pageUrl(1), pageUrl(2), pageUrl(3), pageUrl(4)];
       const snapshots = await provider.extract({ urls }, context());
       const stated = snapshots.map((snapshot) => [
         snapshot.url,
@@ -1684,8 +2143,10 @@ describe('the Parallel search adapter', () => {
         // A provider that states no title gives the host of the link.
         [pageUrl(3), 'www.example.org', 'search_excerpt', contentHashOf('Text of a scanned page.')],
       ]);
-      // Each requested link has its price, also a link without text and a link in the list of errors.
+      // The answer has five pages, so the estimate counts five pages. A page without text counts too. The link in the
+      // list of errors gives no page and counts nowhere: `usage` counted only the pages on 2026-11-29 (T021).
       const attempts = await ledger.listAttempts(RUN_ID);
+      expect(attempts[0].reservation).toEqual({ costMicroUsd: 6_000, requests: 1 });
       expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, { kind: 'estimated', costMicroUsd: 5_000 }]);
     });
 
@@ -1702,11 +2163,19 @@ describe('the Parallel search adapter', () => {
       ]);
     });
 
-    test('an extraction without a page gives no snapshot, and the requested link keeps its price', async () => {
-      const { provider, ledger } = setup({ steps: [recorded('extract-empty')] });
-      expect(await provider.extract({ urls: ['https://www.example.com/oversized'] }, context())).toEqual([]);
+    test('an extraction whose link the provider could not read gives no snapshot, and the estimate is zero', async () => {
+      // The recorded answer states one error and no page. Its `usage` is empty (T021).
+      const fixture = fixtureOf('extract-empty');
+      const { urls } = parseContract(z.object({ urls: z.array(z.string().min(1)) }), fixture.request.body);
+      const { provider, ledger, sent } = setup({ steps: [recorded('extract-empty')] });
+      expect(await provider.extract({ urls }, context())).toEqual([]);
+      expect(sent[0].body).toEqual(fixture.request.body);
       const attempts = await ledger.listAttempts(RUN_ID);
-      expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, { kind: 'estimated', costMicroUsd: 1_000 }]);
+      // The reservation counts the requested link. No page came, so the estimate is zero.
+      expect(attempts[0]).toMatchObject({
+        reservation: { costMicroUsd: 1_000, requests: 1 },
+        charge: { kind: 'estimated', costMicroUsd: 0 },
+      });
     });
 
     test('no answer within the limit of the adapter is a timeout, and the adapter sends once', async () => {
@@ -1757,38 +2226,72 @@ describe('the Parallel search adapter', () => {
       expect(attempts.map((attempt) => attempt.error?.code)).toEqual(['rate_limited', 'provider_unavailable']);
     });
 
-    test('a link of a page that the contract refuses is invalid_response', async () => {
-      const body = extractBody([
-        page(UN_URL, ['Text.'], { full_content: 'Full.' }),
-        page('file:///etc/passwd', ['Text.'], { full_content: 'Full.' }),
-      ]);
-      const { provider, ledger } = setup({ steps: [json(200, body)] });
-      const error = await rejectionOf(() => provider.extract({ urls: [UN_URL, SCAN_URL] }, context()));
-      expect([...classOf(error), error.operation]).toEqual([
-        'invalid_response',
-        true,
-        false,
-        'results[1].url',
-        'extract',
-      ]);
-      const attempts = await ledger.listAttempts(RUN_ID);
-      expect(attempts[0].status).toBe('failed');
+    test('a page with a link that the contract refuses gives no snapshot, and the other pages stay', async () => {
+      // [the defect, the link]
+      const CASES: readonly [string, string][] = [
+        ['a relative path', '/report-1'],
+        ['a file link', 'file:///etc/passwd'],
+        // The live API echoed a link of 2,139 characters and a link with credentials, in two probes of T021.
+        ['a link with a user name and a password', 'https://user:pass@www.iana.org/domains/example'],
+        ['a link above the limit of the characters', `https://www.iana.org/domains/example?k=${'x'.repeat(2_100)}`],
+      ];
+      for (const [defect, url] of CASES) {
+        const body = extractBody([
+          page(UN_URL, ['Text.'], { title: 'History of the United Nations', full_content: 'Full.' }),
+          page(url, ['Text.'], { title: 'Refused', full_content: 'Full.' }),
+          page(HISTORY_URL, ['Text.'], { title: 'Example Domains', full_content: 'Full.' }),
+        ]);
+        const { provider, ledger } = setup({ steps: [json(200, body)] });
+        const snapshots = await provider.extract({ urls: [UN_URL, HISTORY_URL, SCAN_URL] }, context());
+        // A caller never receives a source with a link that the contract refuses.
+        expect([defect, snapshots.map((snapshot) => snapshot.url)]).toEqual([defect, [UN_URL, HISTORY_URL]]);
+        // The provider returned three pages, and the estimate counts each of them.
+        const attempts = await ledger.listAttempts(RUN_ID);
+        expect([defect, classOfAttempt(attempts[0])]).toEqual([
+          defect,
+          ['succeeded', undefined, { kind: 'estimated', costMicroUsd: 3_000 }],
+        ]);
+      }
     });
   });
 
   describe('quota and rate-limit headers', () => {
+    test('the live API states no rate limit and no quota in a header, and its answer gives empty records', async () => {
+      // None of the 872 answers of the live API of 2026-11-29 had a header of a rate limit or of a quota, and no
+      // answer with 429 had `retry-after` (T021). So the documented configuration names no header.
+      expect(DOCUMENTED_PARALLEL_CONFIGURATION.headers).toEqual({ rateLimit: [], quota: [] });
+      // [the fixture, the status of its answer, `true` when the adapter fails the call]
+      const CASES: readonly [string, number, boolean][] = [
+        ['search-success', 200, false],
+        ['search-deep', 200, false],
+        ['fixed-q7-fast', 200, false],
+        ['search-429', 429, true],
+        ['search-401', 401, true],
+      ];
+      for (const [name, status, fails] of CASES) {
+        const { provider, sent } = setup({ steps: [recorded(name)] });
+        expect(provider.lastHeaders()).toBeUndefined();
+        const call = searchCallOf(name, name === 'search-deep' ? 'deep' : 'fast');
+        await (fails ? rejectionOf(() => provider.search(call, context())) : provider.search(call, context()));
+        expect(sent).toHaveLength(1);
+        expect([name, provider.lastHeaders()]).toEqual([
+          name,
+          { operation: 'search', status, rateLimit: {}, quota: {} },
+        ]);
+      }
+    });
+
     test('the adapter reads the rate-limit headers that the configuration names', async () => {
-      const { provider } = setup({ steps: [recorded('search-headers')] });
+      const custom = configuration((value) => {
+        value.headers.rateLimit = ['ratelimit-limit', 'ratelimit-remaining', 'x-ratelimit-reset'];
+      });
+      const headers = { 'ratelimit-limit': '600', 'ratelimit-remaining': '597', 'x-ratelimit-reset': '42' };
+      const { provider } = setup({ configuration: custom, steps: [json(200, searchBody([]), headers)] });
       // spec.md §7.2: reconcile with the rate-limit headers when they are available.
       expect(provider.lastHeaders()).toBeUndefined();
       await provider.search({ query: QUERY }, context());
       const state = provider.lastHeaders() as ParallelHeaders;
-      expect(state).toEqual({
-        operation: 'search',
-        status: 200,
-        rateLimit: { 'ratelimit-limit': '600', 'ratelimit-remaining': '597', 'x-ratelimit-reset': '42' },
-        quota: {},
-      });
+      expect(state).toEqual({ operation: 'search', status: 200, rateLimit: headers, quota: {} });
       expect('retryAfterMs' in state).toBe(false);
       // No caller can change the state.
       expect([Object.isFrozen(state), Object.isFrozen(state.rateLimit), Object.isFrozen(state.quota)]).toEqual([
@@ -1798,9 +2301,10 @@ describe('the Parallel search adapter', () => {
       ]);
     });
 
-    test('the names of the quota headers come from the configuration, and a name has no case', async () => {
+    test('the names of the headers come from the configuration, and a name has no case', async () => {
       const custom = configuration((value) => {
         value.headers.quota = ['X-Quota-Remaining', 'x-quota-reset'];
+        value.headers.rateLimit = ['X-RateLimit-Remaining'];
       });
       const { provider } = setup({
         configuration: custom,
@@ -1809,6 +2313,7 @@ describe('the Parallel search adapter', () => {
         ],
       });
       await provider.search({ query: QUERY }, context());
+      // A name of the answer that the configuration does not name is not kept.
       expect(provider.lastHeaders()).toEqual({
         operation: 'search',
         status: 200,
@@ -1824,28 +2329,29 @@ describe('the Parallel search adapter', () => {
     });
 
     test('the state is that of the last answer, also of an error answer and of an extraction', async () => {
+      const custom = configuration((value) => {
+        value.headers.rateLimit = ['ratelimit-limit', 'ratelimit-remaining', 'ratelimit-reset'];
+      });
+      const headers = { 'ratelimit-limit': '600', 'ratelimit-remaining': '599', 'ratelimit-reset': '42' };
       const { provider } = setup({
-        steps: [recorded('search-headers'), recorded('search-429'), recorded('extract-429')],
+        configuration: custom,
+        steps: [json(200, searchBody([]), headers), recorded('search-429'), recorded('extract-429')],
       });
       await provider.search({ query: QUERY }, context());
-      expect(provider.lastHeaders()?.status).toBe(200);
+      expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 200, rateLimit: headers, quota: {} });
+      // The live answer with 429 has no header of a rate limit and no `retry-after` (T021).
       await rejectionOf(() => provider.search({ query: QUERY }, context()));
-      // The adapter reads the delay of `retry-after` on each answer.
-      const limited: ParallelHeaders = {
-        operation: 'search',
+      expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 429, rateLimit: {}, quota: {} });
+      // The built answer with 429 states the headers and a delay of 30 seconds. The adapter reads the delay of
+      // `retry-after` on each answer.
+      await rejectionOf(() => provider.extract({ urls: [UN_URL] }, context()));
+      const extraction: ParallelHeaders = {
+        operation: 'extract',
         status: 429,
-        rateLimit: {
-          'retry-after': '30',
-          'ratelimit-limit': '600',
-          'ratelimit-remaining': '0',
-          'ratelimit-reset': '30',
-        },
+        rateLimit: { 'ratelimit-limit': '600', 'ratelimit-remaining': '0', 'ratelimit-reset': '30' },
         quota: {},
         retryAfterMs: 30_000,
       };
-      expect(provider.lastHeaders()).toEqual(limited);
-      await rejectionOf(() => provider.extract({ urls: [UN_URL] }, context()));
-      const extraction: ParallelHeaders = { ...limited, operation: 'extract' };
       expect(provider.lastHeaders()).toEqual(extraction);
     });
 
@@ -1856,9 +2362,9 @@ describe('the Parallel search adapter', () => {
       });
       const { provider } = setup({
         configuration: limited,
-        steps: [recorded('search-headers'), disconnected('fetch failed'), recorded('search-timeout')],
+        steps: [recorded('search-success'), disconnected('fetch failed'), recorded('search-timeout')],
       });
-      await provider.search({ query: QUERY }, context());
+      await provider.search({ query: FIXED_QUERY }, context());
       await rejectionOf(() => provider.search({ query: QUERY }, context()));
       await rejectionOf(() => provider.search({ query: QUERY }, context()));
       expect(provider.lastHeaders()?.status).toBe(200);
@@ -1942,7 +2448,7 @@ describe('the Parallel search adapter', () => {
           interrupted(200),
         ],
       });
-      expect(await provider.search({ query: QUERY }, context())).toHaveLength(5);
+      expect(await provider.search({ query: QUERY }, context())).toHaveLength(10);
       const errors: ProviderError[] = [];
       for (const request of [
         { query: QUERY },
@@ -2081,8 +2587,60 @@ describe('the Parallel search adapter', () => {
         [`<p>${'y'.repeat(250)}</p>`, `<p>${'y'.repeat(197)}`],
         // The cut counts code points, so a character of two code units stays whole.
         [`${ROCKET.repeat(150)}${'y'.repeat(100)}`, `${ROCKET.repeat(150)}${'y'.repeat(50)}`],
+        // The body of an answer with 401 or with 429 of the live API has the members `code` and `message` (T021).
+        [JSON.stringify({ code: 16, message: 'Invalid API key (C.1)' }), 'Invalid API key (C.1)'],
+        // The body of the live answer with 404 has only `detail`. No member states a message, so the text is the body.
+        [JSON.stringify({ detail: 'Not Found' }), '{"detail":"Not Found"}'],
+        // An answer with 422 has `detail.errors`. The message states the location and the message of each of the
+        // first three errors.
+        [
+          JSON.stringify({
+            type: 'error',
+            error: {
+              ref_id: 'ba96f5e249b49048f45e2d237ada8a5e',
+              message: 'Request validation error.',
+              detail: {
+                errors: [
+                  { type: 'literal_error', loc: ['body', 'mode'], msg: "Input should be 'fast'", input: 'slow' },
+                  { type: 'extra_forbidden', loc: ['body', 'max_results'], msg: 'Extra inputs are not permitted', input: 10 },
+                  { type: 'missing', loc: ['body', 'search_queries'], msg: 'Field required' },
+                  { type: 'string_type', loc: ['body', 'objective'], msg: 'Input should be a valid string' },
+                ],
+              },
+            },
+          }),
+          "Request validation error. body.mode: Input should be 'fast'; body.max_results: Extra inputs are not " +
+            'permitted; body.search_queries: Field required (reference ba96f5e249b49048f45e2d237ada8a5e)',
+        ],
+        // An entry of `errors` without a message or without text gives nothing, and `errors` of another type is
+        // ignored. A blank message of the provider gives the body of the answer.
+        [
+          JSON.stringify({ error: { message: 'Request validation error.', detail: { errors: [{ loc: ['body'] }, 7] } } }),
+          'Request validation error.',
+        ],
+        [
+          JSON.stringify({ error: { message: 'Request validation error.', detail: { errors: 'none' } } }),
+          'Request validation error.',
+        ],
+        [JSON.stringify({ error: { message: '', detail: { errors: [{ loc: ['body'], msg: 'Field required' }] } } }), '{"error":{"message":"","detail":{"errors":[{"loc":["body"],"msg":"Field required"}]}}}'],
       ];
-      for (const [body, text] of CASES) expect(errorTextOf(body)).toBe(text);
+      for (const [body, text] of CASES) {
+        expect([body.slice(0, 40), errorTextOf(body)]).toEqual([body.slice(0, 40), text]);
+      }
+      // A long message of one error of a validation is cut to the limit. The message of the provider is not cut.
+      const long = errorTextOf(
+        JSON.stringify({ error: { message: 'm'.repeat(250), detail: { errors: [{ loc: ['body'], msg: 'e'.repeat(250) }] } } }),
+        20,
+      );
+      expect(long).toBe(`${'m'.repeat(250)} body: ${'e'.repeat(20)}`);
+      // The cut of the message of one error of a validation counts code points, as the cut of the body does.
+      const astral = errorTextOf(
+        JSON.stringify({
+          error: { message: 'm', detail: { errors: [{ loc: ['body'], msg: `${ROCKET.repeat(11)}${'e'.repeat(10)}` }] } },
+        }),
+        20,
+      );
+      expect(astral).toBe(`m body: ${ROCKET.repeat(11)}${'e'.repeat(9)}`);
     });
 
     test('publicationDateOf accepts only a day that exists, in the form YYYY-MM-DD', () => {

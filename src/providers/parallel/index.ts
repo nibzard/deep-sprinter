@@ -7,7 +7,7 @@ import { createProviderCaller } from '../call';
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { CallContext, ExtractRequest, SearchProvider, SearchResult } from '../index';
 import { parseExtractRequest, parseSearchRequest } from '../requests';
-import { canonicalizeUrl, createSourceSnapshot, isoTimeOf } from '../sources';
+import { canonicalizeUrl, createSourceSnapshot, isSourceUrl, isoTimeOf } from '../sources';
 import type { ReservationAmounts } from '../usage';
 import {
   ParallelConfigurationSchema,
@@ -21,7 +21,6 @@ import {
   searchBodyOf,
   searchChargeMicroUsd,
   searchResultsOf,
-  sourceLinkOf,
   type ParallelConfiguration,
   type ParallelExtractAnswer,
 } from './contract';
@@ -231,14 +230,17 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
   }
 
   /**
-   * The snapshots of the pages of an extraction answer, in the order of the provider. A page without text gives no
-   * snapshot.
+   * The snapshots of the pages of an extraction answer, in the order of the provider. Three pages give no snapshot:
+   * one with a link that the contract refuses, because the caller must get no such link; one without text; and one
+   * whose canonical link is that of an earlier page. The other pages stay, for the reasons that `searchResultsOf`
+   * states.
    */
   function snapshotsOf(answer: ParallelExtractAnswer, runId: Id, retrievedAt: string): SourceSnapshot[] {
     const snapshots: SourceSnapshot[] = [];
     const captured = new Set<string>();
     answer.results.forEach((page, index) => {
-      const url = sourceLinkOf(page.url, `results[${index}].url`, EXTRACT_SITE);
+      if (!isSourceUrl(page.url)) return;
+      const url = page.url;
       const content = pageContentOf(page);
       if (content === undefined) return;
       const canonicalUrl = canonicalizeUrl(url);
@@ -272,15 +274,6 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
     async search(request, context): Promise<SearchResult[]> {
       // The caller of the ledger checks the CallContext.
       const parsed = parseSearchRequest(request, SEARCH_SITE);
-      const queryChars = Array.from(parsed.query).length;
-      if (queryChars > limits.queryChars) {
-        throw new ProviderError('invalid_input', {
-          ...SEARCH_SITE,
-          detail: 'request.query',
-          message:
-            `request.query must have at most ${limits.queryChars} characters for this provider, not ${queryChars}.`,
-        });
-      }
       const modeName = parsed.mode === 'deep' ? modes.deep : modes.fast;
       // The service reduces a maximum above its own limit to that limit. The adapter sends that limit, so that its
       // reservation covers no more results than the service can return.
@@ -295,11 +288,11 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
         context,
         { ...SEARCH_SITE, model: modeName, reservation, timeoutMs: timeouts.searchMs },
         async (signal) => {
-          const body = searchBodyOf(parsed.query, modeName, maxResults);
+          const body = searchBodyOf(parsed.query, modeName, maxResults, limits.queryChars);
           const text = await post('search', searchEndpoint, body, signal);
           const answer = searchAnswerOf(jsonBodyOf(text, SEARCH_SITE), SEARCH_SITE);
-          // The provider states no charge. The price list gives an estimate from the mode and from the results
-          // that came.
+          // The provider states no charge. The price list gives an estimate from the mode and from the results that
+          // came. The `usage` of each live answer of 2026-11-29 counted the same results.
           return {
             value: searchResultsOf(answer, SEARCH_SITE),
             estimatedCostMicroUsd: searchChargeMicroUsd(prices, modeName, answer.results.length),
@@ -322,17 +315,20 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
             `request.urls must have at most ${limits.urlsPerExtract} links for this provider, not ${urls.length}.`,
         });
       }
-      // The price is for each link of the request. The documentation does not state whether a link that the provider
-      // could not read is billed, so the estimate counts each link.
-      const costMicroUsd = prices.extractPageMicroUsd * urls.length;
-      const reservation: Readonly<ReservationAmounts> = { costMicroUsd, requests: 1 };
+      // The reservation counts each link of the request, because the answer is not known before the call. The
+      // documentation does not state whether a link that the provider could not read is billed. The `usage` of each
+      // live answer of 2026-11-29 counted only the pages of the answer, so the estimate after the call counts those.
+      const reservation: Readonly<ReservationAmounts> = {
+        costMicroUsd: prices.extractPageMicroUsd * urls.length,
+        requests: 1,
+      };
       return caller(context, { ...EXTRACT_SITE, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
         const text = await post('extract', extractEndpoint, extractBodyOf(urls), signal);
         const answer = extractAnswerOf(jsonBodyOf(text, EXTRACT_SITE), EXTRACT_SITE);
         return {
           // The caller of the ledger checked the CallContext, so its run identifier is known here.
           value: snapshotsOf(answer, context.runId, isoTimeOf(now())),
-          estimatedCostMicroUsd: costMicroUsd,
+          estimatedCostMicroUsd: prices.extractPageMicroUsd * answer.results.length,
         };
       });
     },

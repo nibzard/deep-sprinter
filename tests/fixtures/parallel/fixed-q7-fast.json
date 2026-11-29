@@ -1,0 +1,122 @@
+{
+  "name": "fixed-q7-fast",
+  "source": "Recorded from the live API of Parallel on 2026-11-29 (task T021), at 22:07:52 UTC. The request is the body that the adapter sent for the query q7 of the fixed query set (nonsense: a meaningless query, for an empty answer). The query has 24 code points. The mode is fast. The titles and the excerpts are texts of pages of other publishers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": {
+      "search_queries": [
+        "zxqv wkjf pbtr mnsq dvlk"
+      ],
+      "mode": "fast"
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a624ed82b8a73bac-LJU",
+      "content-type": "application/json",
+      "date": "Sun, 29 Nov 2026 22:07:53 GMT",
+      "server": "cloudflare",
+      "server-timing": "total;dur=541.5",
+      "via": "1.1 google",
+      "x-request-id": "67af6d26cc87f061b20ee1414e02a520"
+    },
+    "body": {
+      "search_id": "search_67af6d26cc87f061b20ee1414e02a520",
+      "results": [
+        {
+          "url": "https://www.tiktok.com/@gstopcat",
+          "title": "ZXQV (@gstopcat)",
+          "publish_date": null,
+          "excerpts": [
+            "ZXQV (@gstopcat)\nZXQV (@gstopcat) on TikTok | 403K Likes. 2235 Followers. This user's liked videos are private Videos liked by gstopcat are currently hidden Followers"
+          ]
+        },
+        {
+          "url": "https://www.youtube.com/@zxqv-9m",
+          "title": "Zxqv - YouTube",
+          "publish_date": null,
+          "excerpts": [
+            "Zxqv - YouTube\nShare your videos with friends, family, and the world"
+          ]
+        },
+        {
+          "url": "https://www.instagram.com/zxqv__",
+          "title": "zxqV (@zxqv__) • Instagram photos and videos",
+          "publish_date": null,
+          "excerpts": [
+            "zxqV (@zxqv__) • Instagram photos and videos\n14 Followers, 36 Following, 0 Posts - See Instagram photos and videos from zxqV (@zxqv__)"
+          ]
+        },
+        {
+          "url": "https://www.instagram.com/zxqv.71",
+          "title": "↝ (@zxqv.71) • Instagram photos and videos",
+          "publish_date": null,
+          "excerpts": [
+            "↝ (@zxqv.71) • Instagram photos and videos\n156 followers · 1.7K+ following · 0 posts · @zxqv.71: (@zxqv.71) • Instagram photos and videos … followers 1,503 following"
+          ]
+        },
+        {
+          "url": "https://www.instagram.com/popular/zxqv",
+          "title": "Zxqv",
+          "publish_date": null,
+          "excerpts": [
+            "Zxqv\nCross-connectors reduce wiring time by bridging multiple terminals efficiently.\\n\\nThe product is commonly used in control cabinets and automation systems."
+          ]
+        },
+        {
+          "url": "https://www.slideshare.net/slideshow/pbtr-40-guiding-principlesexternalsharingjul26pdf/252801092",
+          "title": "PBTR 4.0 Guiding Principles_external_sharing_Jul26.pdf",
+          "publish_date": null,
+          "excerpts": [
+            "# PBTR 4.0 Guiding Principles\\_external\\_sharing\\_Jul26.pdf\n\nAI-enhanced description\n\n...\n\nAs an employee, it is incumbent\nupon each and everyone of us to internalise and abide by the PETRONAS Code of Conduct and Business Ethics\n(CoBE) & Anti-Bribery and Corruption (ABC) Manual while remain guided by our shared values of loyalty, integrity,\nprofessionalism and cohesiveness.\nPETRONAS Basic Technical Requirements\n(PBTR 4.0) Guiding Principles.\nJuly 25 2022\nOpen\n\n[Internal-Editable]\n❑\n❑\nWhat is PBTR?\n❑\n❑\nsimple lean\nfit\nWhy PBTR?\nOpen\n\n[Internal-Editable]\n\n• Traditional Practice\nProjects\nBED\nSOW\nITB\nPBTR Approach\nPortfolio of Projects\nBED\nSOW\nITB\nSpecific list of standards and\nrequirement related to the\nportfolio only\nRefers\nRefers\nOpen\n\n...\n\nPDF\n\nEquinox Gold - Investor Presentation - February 2026.pdf\n\nby [rhylinbailie1](slideshare.net/rhylinbailie1)\n\n[](slideshare.net/slideshow/guide-to-quality-alerts-in-odoo-18-quality-module/286107506)\n\nPPTX\n\nGuide to Quality Alerts in Odoo 18 Quality Module\n\nby [Celine George](slideshare.net/CelineGeorge1)\n\n[](slideshare.net/slideshow/2026-graeme-cowan-speaker-kit-building-safe-resilient-successful-teams/286075084)\n\n...\n\n## PBTR 4.0 Guiding Principles\\_external\\_sharing\\_Jul26.pdf\n\n* 1\\.\n  \n\n* 2\\.\n  \n  [[Internal-Editable] ❑ ❑ What is PBTR? ❑ ❑ simple](slideshare.net/slideshow/pbtr-40-guiding-principlesexternalsharingjul26pdf/252801092) lean fit Why PBTR? Open\n* 3\\.\n  \n\n* 4\\.\n  \n\n* 5\\.\n  \n  [Open Database Repository System](slideshare.net/slideshow/pbtr-40-guiding-principlesexternalsharingjul26pdf/252801092)\n* 6\\.\n  \n\n* 7\\.\n  \n\n* 8\\.\n  \n\n* 9\\.\n  \n\n* 10\\.\n  \n\n* 11\\.\n  \n\n* 12\\.\n  \n  [PETRONAS Passionate about Progress Open](slideshare.net/slideshow/pbtr-40-guiding-principlesexternalsharingjul26pdf/252801092)\n\nDownload\n\n[About](en.scribd.com/about) [Support](support.scribd.com/hc/en-us/articles/210135446-Our-support-team) [Terms](support.scribd.com/hc/en-us/sections/202246126-Terms-and-Policies) [Privacy](support.scribd.com/hc/en-us/articles/210129366-Global-Privacy-Policy) [Copyright](support.scribd.com/hc/en-us/sections/202246086) Your Privacy Choices"
+          ]
+        },
+        {
+          "url": "https://www.scribd.com/document/737473806/PBTR-Infill-Drilling",
+          "title": "PETRONAS Basic Technical Requirements | PDF | Deep Foundation | Pump",
+          "publish_date": null,
+          "excerpts": [
+            "en Change Language [Upload](scribd.com/upload-document) Sign in Sign in\n\n0 ratings 0% found this document useful (0 votes)\n\n727 views 60 pages\n\nPETRONAS Basic Technical Requirements\n\nThe document provides guidance on optimization areas for civil and structural as well as process engineering for oil and gas projects. It outlines over 20 optimization areas for each discipl…\n\nFull description\n\n...\n\n# PETRONAS Basic Technical Requirements\n\nThe document provides guidance on optimization areas for civil and structural as well as process engineering for oil and gas projects. It outlines over 20 optimization areas for each discipline including standards to apply, scope of optimization, and specific optimization techniques. The document is intended to help contractors establish work quality that complies with requirements and optimizes project CAPEX."
+          ]
+        },
+        {
+          "url": "https://link.aps.org/doi/10.1103/7m7x-zxqv",
+          "title": "Rare Cage Escapes Drive Relaxation in Deeply Supercooled Liquids  |  Phys. Rev. X",
+          "publish_date": "2026-06-26",
+          "excerpts": [
+            "# Rare Cage Escapes Drive Relaxation in Deeply Supercooled Liquids\n\nFrancesco Rusciano [](orcid.org/0000-0001-6583-3271) \\* , Raffaele Pastore [](orcid.org/0000-0002-8335-9961) , and Francesco Greco [](orcid.org/0000-0002-4770-449X)\n\nWalter Kob [](orcid.org/0000-0001-7405-2178) †\n\n* Department of Chemical, Materials and Production Engineering, [University of Naples Federico II](ror.org/05290cv24) , P.le Tecchio 80, Napoli 80125, Italy\n\n* [Laboratoire Charles Coulomb](ror.org/02ftce284) , [University of Montpellier](ror.org/051escj72) and [CNRS](ror.org/02feahw73) , 34095 Montpellier, France\n\n* \\* Contact author: francesco.rusciano@unina.it\n* † Contact author: walter.kob@umontpellier.fr\n\nPDF Share\n\n* X\n* Facebook\n* Mendeley\n* LinkedIn\n* Reddit\n* Sina Weibo\n\nPhys. Rev. X **16** , 021061 – **Published 26 June, 2026**\n\nDOI: doi.org/10.1103/7m7x-zxqv\n\nExport Citation\n\n...\n\n## Abstract\n\nThe relaxation dynamics of glass-forming liquids shows at a temperature 𝑇 𝑐 , somewhat above the glass-transition temperature 𝑇 𝑔 , a crossover, indicating the conjunction of two different dynamical regimes. For temperatures slightly above 𝑇 𝑐 , experiments and computer simulations have extensively probed this dynamics on the particle level and identified several universal scaling laws that are often compatible with the predictions of ideal mode coupling theory, while for temperatures below 𝑇 𝑐 , the nature of the relaxation dynamics, and hence the reason for the crossover, has so far remained elusive.\n\n...\n\n## References (102)\n\n1. S. S. Schoenholz, E. D. Cubuk, D. M. Sussman, E. Kaxiras, and A. J. Liu, A structural approach to relaxation in glassy liquids, [Nat. Phys. **12** , 469 (2016)](dx.doi.org/10.1038/nphys3644) .\n2. T. S. Grigera and G. Parisi, Fast Monte Carlo algorithm for supercooled soft spheres, [Phys. Rev. E **63** , 045102 (2001)](dx.doi.org/10.1103/PhysRevE.63.045102) .\n\n...\n\n101. S. Plimpton, Fast parallel algorithms for short-range molecular dynamics, [J. Comput. Phys. **117** , 1 (1995)](dx.doi.org/10.1006/jcph.1995.1039) .\n102. F. Rusciano, R. Pastore, F. Greco, and W. Kob, Rare cage escapes drive relaxation in deeply supercooled liquids, Zenodo, [10\\.5281/zenodo.20054240](dx.doi.org/10.5281/zenodo.20054240) (2026).\n\nOutline Information\n\n* Abstract\n* Popular Summary\n* Article Text\n* + INTRODUCTION\n    + RESULTS\n    + DISCUSSION\n    + METHODS\n    + ACKNOWLEDGMENTS\n    + DATA AVAILABILITY\n    + APPENDICES\n* Supplemental Material\n* References\n\nPhys. Rev. X **16** , 021061 – Published 26 June, 2026\n\n[Vol. 16, Iss. 2 — April - June 2026](link.aps.org/prx/issues/16/2)\n\n* Received 21 November 2025\n* Accepted 27 April 2026\n\nExport Citation\n\nReuse & Permissions\n\nDOI: <doi.org/10.1103/7m7x-zxqv>\n\nCrossmark - Check for updates button\n\n[Creative Commons Logo](creativecommons.org/licenses/by/4.0/)\n\nPublished by the American Physical Society under the terms of the [Creative Commons Attribution 4.0 International](creativecommons.org/licenses/by/4.0/) license. Further distribution of this work must maintain attribution to the author(s) and the published article’s title, journal citation, and DOI.\n\nPublished by the American Physical Society"
+          ]
+        },
+        {
+          "url": "https://github.com/zeezooz/zxcvbnm",
+          "title": "GitHub - zeezooz/zxcvbnm: A password strength estimator inspired by password crackers. · GitHub",
+          "publish_date": null,
+          "excerpts": [
+            "* More usable : zxcvbn is designed to power simple, rule-free interfaces that give instant feedback. In addition to strength estimation, zxcvbn includes minimal, targeted verbal feedback that can help guide users towards less guessable passwords.\nFor further detail and motivation, please refer to the USENIX Security '16 paper and presentation .\n\nFeatures\n\n* Estimate strength of a password\n* Get a score for the password\n* Localization support for dictionaries and feedback translations\n* Extend existing dictionaries with your own\n* Usable without dictionaries at all, which reduce the scoring efficiency rapidly. This is not recommended\n* Custom matchers , including asynchronous ones\n\nUsage\n\nimport 'package:zxcvbnm/languages/en.dart';\nimport 'package:zxcvbnm/zxcvbnm.dart';\n...\nfinal Zxcvbnm zxcvbnm = Zxcvbnm(dictionaries: dictionaries);\nfinal Result result = zxcvbnm('password');\nprint('score: ${result.score}/4');\n\nDictionaries\n\nDictionaries contain easy-to-guess words to check a password for. By default, no dictionaries are used, which may allow some weak passwords, so it's recommended to specify some dictionaries. They are Set s, so you can combine them using the spread operator:\nimport 'package:zxcvbnm/languages/en.dart' as en;\nimport 'package:zxcvbnm/languages/es_es.dart' as es;\n...\ndictionaries: {\n  ...en.dictionaries,\n  if (localeName == 'es') ...es.dictionaries,\n}"
+          ]
+        },
+        {
+          "url": "https://careers.staples.com/en/search_jobs?k&l=google%E7%95%99%E7%97%95%E4%BB%A3%E5%8F%91%E3%80%90%E9%A3%9E%E6%9C%BAggseo11%E3%80%91%E5%85%8D%E8%B4%B9%E6%B5%8B%E8%AF%95%E3%8A%99%EF%B8%8F.zxqv",
+          "title": "Search our Job Opportunities at Staples, Inc.",
+          "publish_date": "2026-10-13",
+          "excerpts": [
+            "# Current Openings\n\nSearch Jobs\n\nSearch Jobs by Keyword\n\nLocation\n\nRadius 50 mi 5 miles 15 miles 25 miles 35 miles 50 miles\n\nSearch Jobs [View Remote Jobs](careers.staples.com/en/remote-jobs)\n\nSort Jobs Relevancy Date Posted Location Distance\n\n## 321 results found for google留痕代发【飞机ggseo11】免费测试㊙️.zxqv\n\n* [## Delivery Driver **Manchester, CT** **Category:** Drivers & Delivery **Job ID:** 76075](careers.staples.com/en/job/manchester/delivery-driver/44412/101878874320)\n\n...\n\n[Prev](careers.staples.com/search_jobs&p=1) **Enter number to jump to a different page. You are currently on page 1 of 22.** Page of 22 Go [Next](careers.staples.com/search_jobs&p=2)\n\n## Filter Results\n\nRefine by Keyword Add\n\nRadius 50 mi 5 miles 15 miles 25 miles 35 miles 50 miles\n\nCategory\n\n* Administration 1\n* Corporate Supply Chain & Logistics 2\n\n...\n\n* Tolleson 8\n* Wauregan 4\n\nDivisions\n\n* 321\n\nRequiredJob\n\n* no 308\n* yes 13\n\nRemote\n\n* NA 2\n* On-site 305\n* Remote 14\n\nStaples Business\n\n* HiTouch 3\n* Quill 6\n* Staples Promotional Products 15\n\nAJDFacet\n\n* Delivery Driver AJD 102\n* Merchandising AJD 6\n* QuillAJD 6\n* Sales AJD 8\n* Technology AJD 24\n* Warehouse AJD 131\n\nRemote/On-site\n\n* NA 2\n* On-site 305"
+          ]
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_search",
+          "count": 1
+        }
+      ],
+      "metadata": null,
+      "session_id": "session_67af6d26cc87f061b20ee1414e02a520"
+    }
+  }
+}
