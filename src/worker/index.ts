@@ -1,18 +1,263 @@
-export const WORKER_TASK_TYPES = [
-  'research.run',
-  'research.plan',
-  'research.branch',
-  'research.synthesize',
-  'research.verify',
-] as const;
+import { hostname } from 'node:os';
+import { Pool } from 'pg';
+import { PostgresRunStore, PostgresStore } from '../persistence/index';
+import { createResearchService, type ResearchOperations, type RunLoop, type StoredTask } from '../service/index';
+import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
+import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
+import { createJobHandler, type WorkerProviders } from './jobs';
+import { createSequentialRunLoop } from './sequential-loop';
+import { WorkerPools, type TaskHandlerOf } from './pools';
+import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
+import { cancelInQueue, reconcile, spawnTask, type Reconciliation } from './reconcile';
+import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleLog, type WorkerLog, type WorkerSettings } from './settings';
 
-export type WorkerTaskType = (typeof WORKER_TASK_TYPES)[number];
+export { WORKER_TASK_TYPES, coordinatorTaskKey, jobTaskKey, type WorkerTaskType } from './keys';
+export { createSequentialRunLoop, type SequentialRunLoopOptions } from './sequential-loop';
+export { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies, type CoordinatorResult, type StaleInvocation } from './coordinator';
+export { createJobHandler, type WorkerProviders } from './jobs';
+export { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
+export { reconcile, type Reconciliation } from './reconcile';
+export { WorkerPools, type TaskHandlerOf, type TaskParameters } from './pools';
+export { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, type WorkerLog, type WorkerSettings } from './settings';
 
-export async function startWorker(): Promise<void> {
-  // Placeholder for shared Earendil Absurd worker pool startup (Milestone 1).
-  console.log('deep-sprinter worker stub initialized', { tasks: WORKER_TASK_TYPES });
+/** The worker cannot start: a deployment setting is missing or wrong. The message names the setting. */
+export class WorkerStartError extends Error {
+  readonly code = 'worker_start_refused';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkerStartError';
+  }
+}
+
+export interface WorkerOptions {
+  /** `DATABASE_URL`. */
+  readonly databaseUrl?: string;
+  /** `PROVIDER_MODE`. Without the option: the environment variable. Without the variable: `live`. */
+  readonly mode?: ProviderMode;
+  /** The environment of the deployment. The default is `NODE_ENV`. */
+  readonly environment?: string;
+  /** The settings that differ from `WORKER_SETTINGS`. */
+  readonly settings?: Partial<WorkerSettings>;
+  /** The queues that the process serves with a worker. The default is `WORKER_QUEUES` of the environment, or each queue. */
+  readonly queues?: readonly WorkerTaskType[];
+  /** The decisions of the coordinator. The default is the sequential loop. */
+  readonly loop?: RunLoop;
+  /** The clock of the process. Each adapter, the job adapter and the coordinator read it. The default is the clock of the system. */
+  readonly now?: () => number;
+  readonly log?: WorkerLog;
+  /** The name of the process in Absurd. The default is the name of the host and the number of the process. */
+  readonly workerName?: string;
+  /** The keys and the configurations of the providers. Without them: the environment of the process. */
+  readonly providers?: Omit<WorkerProviderOptions, 'mode' | 'environment' | 'ledger' | 'now'>;
+}
+
+/** A worker process that runs: its pools, its providers and the operations that its handlers call. */
+export interface WorkerHandle {
+  readonly mode: ProviderMode;
+  readonly providers: WorkerProviders;
+  readonly settings: WorkerSettings;
+  readonly store: PostgresRunStore;
+  readonly operations: ResearchOperations;
+  readonly pools: WorkerPools;
+  /** The queues that this process serves with a worker. */
+  readonly queues: readonly WorkerTaskType[];
+  /** Runs one pass of the reconciler. Calls that come during a pass share its result. */
+  reconcile(): Promise<Reconciliation>;
+  /** Stops the workers of the process and closes its connections. A handler that runs ends before the pools stop. */
+  close(): Promise<void>;
+}
+
+function isConflict(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'conflict';
+}
+
+/** The queues that `WORKER_QUEUES` names. A name that is no task type stops the worker. */
+function queuesOf(value: string | undefined, fallback: readonly WorkerTaskType[]): readonly WorkerTaskType[] {
+  if (value === undefined || value.trim() === '') return fallback;
+  const queues = value.split(',').map((name) => name.trim());
+  for (const queue of queues) {
+    if (!(WORKER_TASK_TYPES as readonly string[]).includes(queue)) {
+      throw new WorkerStartError(`${WORKER_ENVIRONMENT.queues} names "${queue}". It must name task types: ${WORKER_TASK_TYPES.join(', ')}.`);
+    }
+  }
+  return queues as WorkerTaskType[];
+}
+
+function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: NodeJS.ProcessEnv): WorkerSettings {
+  const concurrency = { ...WORKER_SETTINGS.concurrency, ...partial?.concurrency };
+  const branchConcurrency = environment[WORKER_ENVIRONMENT.branchConcurrency];
+  if (branchConcurrency !== undefined && branchConcurrency.trim() !== '') {
+    const count = Number(branchConcurrency);
+    if (!Number.isInteger(count) || count < 1) throw new WorkerStartError(`${WORKER_ENVIRONMENT.branchConcurrency} is "${branchConcurrency}". It must be an integer of 1 or more.`);
+    concurrency['research.branch'] = count;
+  }
+  return { ...WORKER_SETTINGS, ...partial, concurrency };
+}
+
+/**
+ * Starts one worker process: the composition root of the worker (spec.md §3.2, §7.1, §9).
+ *
+ * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
+ *    cannot start throws before the process opens a queue, and the caller reports the error.
+ * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
+ *    a worker for each queue that it serves.
+ * 3. The process reconciles the tasks and the state of the runs, and it repeats that in an interval.
+ *
+ * The same pools serve each run. A second process that starts with the same database joins the same queues.
+ */
+export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHandle> {
+  const environment = options.environment ?? process.env.NODE_ENV;
+  const mode = providerModeOf(options.mode ?? process.env[WORKER_ENVIRONMENT.providerMode]);
+  const settings = settingsOf(options.settings, process.env);
+  const queues = queuesOf(process.env[WORKER_ENVIRONMENT.queues], options.queues ?? WORKER_TASK_TYPES);
+  const now = options.now ?? Date.now;
+  const log = options.log ?? consoleLog();
+  const workerName = options.workerName ?? `${hostname()}:${process.pid}`;
+  const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
+  if (databaseUrl === undefined || databaseUrl === '') {
+    throw new WorkerStartError('DATABASE_URL is not set. The worker needs the database of the runs and of the queues.');
+  }
+
+  // The pool opens no connection before the first statement. The providers come first, so that an adapter that
+  // cannot start leaves no worker behind.
+  const pool = new Pool({ connectionString: databaseUrl, max: settings.poolSize });
+  pool.on('error', (error) => log.error('A connection of the worker pool ended with an error.', { error: error.message }));
+  let providers: WorkerProviders;
+  try {
+    const env = process.env;
+    const given = options.providers ?? {};
+    // An option of the caller replaces the environment variable.
+    const ofDeployment = (value: string | undefined, name: string): string | undefined => value ?? env[name];
+    const researchApiKey = ofDeployment(given.researchApiKey, 'CEREBRAS_API_KEY');
+    const searchApiKey = ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY');
+    const researchProvider = ofDeployment(given.researchProvider, WORKER_ENVIRONMENT.researchProvider);
+    const researchModel = ofDeployment(given.researchModel, WORKER_ENVIRONMENT.researchModel);
+    providers = makeProviders({
+      mode,
+      environment,
+      ledger: PostgresStore.open(pool).providerAttempts,
+      now,
+      ...(researchApiKey === undefined ? {} : { researchApiKey }),
+      ...(searchApiKey === undefined ? {} : { searchApiKey }),
+      ...(researchProvider === undefined ? {} : { researchProvider }),
+      ...(researchModel === undefined ? {} : { researchModel }),
+      ...(given.parallelConfiguration === undefined ? {} : { parallelConfiguration: given.parallelConfiguration }),
+      ...(given.fixtures === undefined ? {} : { fixtures: given.fixtures }),
+      ...(given.corpus === undefined ? {} : { corpus: given.corpus }),
+      ...(given.fetch === undefined ? {} : { fetch: given.fetch }),
+    });
+  } catch (error) {
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
+
+  const store = PostgresRunStore.open(pool, { signalQueue: COORDINATOR_QUEUE });
+  const operations: ResearchOperations = createResearchService({ store, configuration: OPERATIONS_CONFIGURATION });
+  const dispatch = async (task: StoredTask): Promise<void> => {
+    const spawned = await spawnTask({ pools, settings }, task);
+    try {
+      await store.tasks.markDispatched(task.runId, task.taskKey, { queueName: spawned.taskType, absurdTaskId: spawned.absurdTaskId });
+    } catch (error) {
+      // A worker started the task in the meantime, or the record changed. The queue has the task.
+      if (!isConflict(error)) throw error;
+    }
+  };
+  const coordinator: CoordinatorDependencies = {
+    store,
+    loop: options.loop ?? createSequentialRunLoop(),
+    settings,
+    log,
+    now,
+    dispatch,
+    cancel: (task) => cancelInQueue({ pools }, task),
+  };
+  const handler = (taskType: WorkerTaskType): TaskHandlerOf =>
+    taskType === COORDINATOR_QUEUE ? createCoordinatorHandler(coordinator) : createJobHandler(taskType, { operations, providers, settings, log, now });
+
+  let pools: WorkerPools;
+  try {
+    pools = await WorkerPools.open({ pool, queues, settings, log, workerName, handler });
+  } catch (error) {
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
+
+  log.info(
+    providers.label === null ? 'The worker started in the live mode.' : `The worker started in the fixture mode. ${providers.label}`,
+    { mode, queues, worker: workerName, concurrency: settings.concurrency },
+  );
+
+  // One pass runs at a time. The passes of the interval and the calls of the handle share it.
+  let pass: Promise<Reconciliation> | null = null;
+  const reconcileOnce = (): Promise<Reconciliation> => {
+    if (pass === null) {
+      pass = reconcile({ store, operations, pools, settings, log }).finally(() => {
+        pass = null;
+      });
+    }
+    return pass;
+  };
+  try {
+    await reconcileOnce();
+  } catch (error) {
+    await pools.close().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
+  const timer = setInterval(() => {
+    reconcileOnce().catch((error) => log.error('A pass of the reconciler did not end.', { error: error instanceof Error ? error.message : String(error) }));
+  }, settings.reconcileIntervalMs);
+  timer.unref?.();
+  let closed: Promise<void> | null = null;
+
+  return {
+    mode,
+    providers,
+    settings,
+    store,
+    operations,
+    pools,
+    queues,
+    reconcile: reconcileOnce,
+    close: () => {
+      if (closed === null) {
+        closed = (async () => {
+          clearInterval(timer);
+          // A pass that runs ends before the pools stop: it needs its connections.
+          await (pass ?? Promise.resolve({ dispatched: 0, failed: 0, cancelled: 0, coordinators: 0, failedRuns: 0 })).catch(() => undefined);
+          try {
+            await pools.close();
+          } finally {
+            // A worker that did not stop keeps no connection of the process open.
+            await pool.end();
+          }
+        })();
+      }
+      return closed;
+    },
+  };
 }
 
 if (import.meta.main) {
-  await startWorker();
+  startWorker()
+    .then((worker) => {
+      const stop = (): void => {
+        // A second signal ends the process at once.
+        process.once('SIGINT', () => process.exit(130));
+        process.once('SIGTERM', () => process.exit(143));
+        worker
+          .close()
+          .catch(() => undefined)
+          .finally(() => process.exit(0));
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    })
+    .catch((error: unknown) => {
+      // The worker reports an error of the start and ends. The message has the name of the setting and no key.
+      const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      console.error(`The worker did not start. ${text}`);
+      process.exit(1);
+    });
 }

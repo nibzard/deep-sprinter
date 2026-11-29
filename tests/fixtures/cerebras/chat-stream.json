@@ -1,0 +1,16 @@
+{
+  "name": "chat-stream",
+  "source": "Scripted on 2026-11-29 in the form of a stream that T004 read (eval/spikes/lib/sse.ts and the rows with `stream` of the report eval/reports/pre-m1-provider-throughput.md): chunks with the content of a delta, a last chunk with the finish reason, a chunk with only the usage, and the line `[DONE]`. The text is invented. One chunk has a `reasoning` member: the adapter must not read it.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream; charset=utf-8"
+    },
+    "body": "data: {\"id\":\"chatcmpl-scripted\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"follow\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-scripted\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"UpQueries\\\":[\\\"headway adherence transit\\\"],\\\"notes\\\":\\\"The context has\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-scripted\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"Private reasoning of the model, which no caller may read.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-scripted\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" one measure and no limit.\\\"}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":349,\"completion_tokens\":608,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":430}}}\n\ndata: {\"id\":\"chatcmpl-scripted\",\"choices\":[],\"usage\":{\"prompt_tokens\":349,\"completion_tokens\":608,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":430}}}\n\ndata: [DONE]\n\n"
+  }
+}

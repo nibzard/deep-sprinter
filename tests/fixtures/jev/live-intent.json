@@ -1,0 +1,91 @@
+{
+  "name": "live-intent",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"classifyIntent\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228067ef27b13bca7bbee4bd5b892 and took 186.4 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "How do public transit agencies measure the reliability of a bus line?"
+      },
+      "questions": {
+        "intent": {
+          "type": "choice",
+          "instructions": "Which kind of research request is `state.question`?",
+          "criteria": {
+            "lookup": "A specific fact, figure, date or definition",
+            "extraction": "Structured data pulled from a known set of sources",
+            "comparison": "A comparison of two or more options, products or methods",
+            "synthesis": "An open-ended analysis that combines many sources into a report"
+          }
+        },
+        "complexity": {
+          "type": "choice",
+          "instructions": "How much research does `state.question` need?",
+          "criteria": {
+            "simple": "One fact, definition or figure that one source states",
+            "moderate": "A few related points, or one comparison, that some sources answer",
+            "complex": "An open analysis that combines many sources, causes or perspectives"
+          }
+        },
+        "route": {
+          "type": "choice",
+          "instructions": "Which retrieval route does `state.question` need at the start of the research?",
+          "criteria": {
+            "search_fast": "A web search in the fast mode finds the sources",
+            "search_deep": "The question is difficult or niche, or it needs the discovery of independent sources",
+            "extract": "The answer is in a known set of sources whose content must be extracted"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228067ef27b13bca7bbee4bd5b892"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "intent": {
+          "type": "choice",
+          "choice": "lookup",
+          "confidence": 0.77,
+          "probabilities": {
+            "lookup": 0.83,
+            "extraction": 0.01,
+            "comparison": 0,
+            "synthesis": 0.16
+          }
+        },
+        "complexity": {
+          "type": "choice",
+          "choice": "moderate",
+          "confidence": 0.85,
+          "probabilities": {
+            "simple": 0.09,
+            "moderate": 0.9,
+            "complex": 0.01
+          }
+        },
+        "route": {
+          "type": "choice",
+          "choice": "search_fast",
+          "confidence": 0.74,
+          "probabilities": {
+            "search_fast": 0.83,
+            "search_deep": 0.13,
+            "extract": 0.04
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 597,
+        "output_tokens": 127
+      }
+    }
+  }
+}

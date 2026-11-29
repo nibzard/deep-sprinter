@@ -1,0 +1,140 @@
+# Absurd coordinator spike
+
+`absurd-coordinator.test.ts` runs a throwaway prototype of the coordinator that `spec.md` §7.1 describes. The coordinator is a parent task in Absurd. It sleeps until a worker completion or a deadline, applies each committed result once, and continues in a new task after a fixed number of waits. The prototype is not the product coordinator. The findings are in `learnings.md` under "Absurd coordinator spike".
+
+## Requirements
+
+- Bun 1.4.4 or later. The root `package.json` has `absurd-sdk` 0.5.1 and `pg` 8.23.1 as development dependencies.
+- A PostgreSQL server for the private database of the test. The test needs one of these:
+  - `TEST_DATABASE_URL` names a server on the same machine, for example the compose database of the quickstart in `README.md`. `bun run test` reads the variable from the `.env` file. The test needs no PostgreSQL installation on the machine. The variable has priority over the server binaries.
+  - PostgreSQL server binaries on the machine, for example in `/usr/lib/postgresql/16/bin`. The test selects the newest version. Set `SPIKE_PG_BIN` to select a directory.
+- The test refuses a server on another host, because it creates and drops a database there. It reads the host with `pg`, so the `host` parameter of the URL and `PGHOST` cannot point to another host.
+- No credential of a paid service. The test spends nothing.
+
+## Commands
+
+Run the commands from the repository root.
+
+1. Install: `bun install --frozen-lockfile`.
+2. Typecheck: `./node_modules/.bin/tsc --noEmit -p spikes/absurd-coordinator/tsconfig.json`. `bun run typecheck` at the root also checks the files of this directory.
+3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes 26 to 30 seconds. `bun run test` at the root also runs these files.
+4. Start one coordinator process by hand: `bun run spikes/absurd-coordinator/lib/process.ts --database URL --run RUN_ID --worker-id NAME`. The process stops with exit code 0 when its run is terminal.
+
+## Private database
+
+Each test file uses a database that only it uses. The database name starts with `LOOPER_RESOURCE_PREFIX`, or with `absurd_spike_<pid>` when that variable is not set.
+
+- Without `TEST_DATABASE_URL`, each test file starts a throwaway PostgreSQL cluster under `SPIKE_TMPDIR`, `TMPDIR` or the system temporary directory. The cluster listens on a free port of `127.0.0.1` and has no Unix socket, so its directory can have a long path. (A Unix socket path has a limit of 107 bytes.) The test stops the cluster with a fast shutdown and removes its directory at the end. When the cluster does not start, the test stops its processes and removes its directory. The error then has the last lines of the log of the postmaster. When a statement fails after the cluster started, the helper stops the cluster in the same way and removes its directory. The error is the error of the statement.
+- With `TEST_DATABASE_URL`, each test file creates its database on that server and drops it at the end. `absurd-coordinator.test.ts` uses `<prefix>_absurd`. `testing/pg.test.ts` uses `<prefix>_harness`, and its checks use `<prefix>_probe`.
+- PostgreSQL 15 and later create the database with the strategy `wal_log`. The server writes the template database to the write-ahead log, and it copies no file. A server before 15 has no strategy and copies the files.
+- Each `drop database` of a database that exists forces a checkpoint of the server, and the statement waits for the end of that checkpoint. A stall of the disk of the machine makes that wait long: one checkpoint took 32.019 seconds on 2026-11-28. So a test or a hook adds 60 seconds to its limit for each of its statements that create or drop a database (`STALL_MS` in `testing/pg.ts`). A long duration of one of these tests comes from the disk, and not from the coordinator.
+- The test applies `schema/absurd-0.5.1.sql` to the new database. That file is a copy of `sql/absurd.sql` at tag `0.5.1` of the Absurd repository, which uses the Apache-2.0 license. Apply it once to each database. A second application fails, because the file has plain `create function` statements.
+- Each session of the private database has `synchronous_commit` set to `off`. The throwaway cluster has the same setting. A commit then returns without a wait for the write-ahead log on the disk. The tests measure when a coordinator wakes, so a slow disk adds its latency to each commit. With the setting `on`, one deadline wake came 1.95 seconds late on a loaded machine, and the limit is 1 second. A crash of the server can lose the last commits of that database. The tests stop only the processes of the node, and each run starts with a new database.
+
+When `LOOPER_RESOURCE_CLEANUP_FILE` is set, the test adds one block to that file before it creates each resource. Each block checks ownership and passes when its resource is gone. The block for a database on a server that stays up runs `bun testing/drop-database.ts`. It needs Bun and no PostgreSQL client tool, so it also works on a machine that has only Docker. When that server stopped, the entry passes without output. When the server runs and the entry cannot drop the database, it prints the reason.
+
+## Protocol
+
+The tables with the prefix `spike_` hold the application state. `spike_runs` holds the status, the reconciliation cursor and the wake generation.
+
+A worker completion is one transaction:
+
+1. Lock the run row with `for share`.
+2. Allocate the result number. Read the wake generation.
+3. Insert the result. Call `absurd.emit_event` with the event name `wake:<run ID>:<generation>`.
+
+A coordinator round is one transaction:
+
+1. Lock the run row with `for update`. Stop without a write when the epoch, the segment or the status of the run changed.
+2. Apply each result with a number above the cursor. `spike_applied` has a primary key. `spike_effects` has no unique constraint, so only the transaction gives the exactly-once behavior.
+3. Store the next wake generation and the new cursor in the same transaction. Then commit.
+4. Wait for the event of the new generation with `ctx.awaitEvent`. The timeout is the time to the deadline.
+
+Each invocation of the coordinator takes a new epoch before its first round. It changes the epoch and renews its Absurd lease in one transaction, with the row lock first. An invocation that lost its lease cannot commit an epoch change. A round writes only when the run row still has the epoch of its invocation.
+
+After `handover_every` waits, a round spawns the next coordinator task with `bindToConnection`. The task and the segment change commit together. The key of the task is `coord:<run ID>:<segment>`, so a repeated spawn returns the same task.
+
+The run uses two queues: `spike_c_<run ID>` for the coordinator and `spike_w_<run ID>` for the workers. A process cannot claim the task of another run. The product will use shared queues.
+
+## Tests
+
+`lib/invariants.ts` checks these rules after each kill and at the end of each run:
+
+- A result is applied only when it signaled while the run was active.
+- Each applied result has exactly one apply effect.
+- No completion is lost. The round of a generation reads each result that signaled that generation.
+- The cursor passes no result without an apply.
+- The generations form one chain.
+- The run is terminal exactly once.
+- A coordinator task waits at most `handover_every` times.
+
+| Group | What it shows |
+| --- | --- |
+| Crash and restart | The test kills the process with SIGKILL at each forced point, then starts a new process. Each committed result applies once, and each run reaches a terminal state. One scenario uses real worker tasks that sleep in Absurd. |
+| An invocation that lost its claim | A second process takes over the run in three states of the first process. The stopped invocation writes nothing after the take-over. |
+| Wake-up protocol | A completion in the read window of a round waits for the publish. A negative control without the row lock loses its signal and applies the result at the deadline. Five completions of one wait coalesce into one wake. The coordinator wakes on the deadline without an event. |
+| Replay history | The checkpoint rows that each wake loads, for three coordinator styles. |
+| Absurd primitives | A task spawn shares the transaction of an application write. A rollback leaves no task. A repeated key returns the first task and ignores the new parameters. An event keeps the payload of its first emit. |
+
+`testing/pg.test.ts` has thirteen tests: five for the private database and eight for the throwaway cluster. The root command `bun run test` runs them also.
+
+- `TEST_DATABASE_URL` names the server of the test. The test refuses a server on another host before it connects: in the URL, in the `host` parameter of the URL, and in `PGHOST`.
+- The test creates its database on the local server and drops it at the end. On PostgreSQL 15 and later, the helper sends `create database` with the strategy `wal_log`.
+- The test keeps a database of another operation. It replaces a database of the same name that belongs to this operation, which an interrupted run left.
+- The registered cleanup block drops the database of an interrupted test. It runs with Bun as its only tool, so it needs no `psql`. The entry of the block passes without output when the server stopped. It reports a database that it cannot drop on a running server.
+- The statement of the creation has the strategy `wal_log` from PostgreSQL 15 on, and no strategy before 15.
+
+The eight tests of the throwaway cluster:
+
+- A new cluster starts under a `SPIKE_TMPDIR` with a path of 250 characters or more. The connection goes through `127.0.0.1`, and the cluster has no Unix socket. At the end, each process of the cluster ended, and its directory is gone.
+- When a statement fails after the cluster started, the helper stops the cluster with a fast shutdown, removes its directory and reports the error of the statement. The real `initdb` and the real postmaster of the machine run behind a script that writes each signal that it gets.
+- When the helper cannot remove the directory of the cluster after that failure, the cluster stops and the error is still the error of the statement. The helper reports the directory that stays.
+- When `initdb` fails, the helper removes its directory. The error has the reason.
+- When the directory of the cluster has the marker of another operation and `initdb` fails, the helper keeps that directory.
+- When the postmaster stops at its start, the helper removes its directory. The error has the last lines of the log of the postmaster.
+- When the program of the postmaster is missing, the helper removes its directory. The error has the reason.
+- When the postmaster is not ready in time, the helper stops each process of the cluster and removes its directory. The error has the last lines of the log of the postmaster.
+
+The first three tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last five tests use fake `initdb` and `postgres` programs, so they need no binaries. The time limit of the start of a cluster is 20 seconds. The option `readyTimeoutMs` of `createPrivateDatabase` makes it shorter for a test.
+
+The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
+
+| Forced point | Where the process stops |
+| --- | --- |
+| `apply.before-commit` | Before the commit of a round that applies a result |
+| `apply.after-commit` | After that commit and before the wait |
+| `replay` | At the entry of the second and each later invocation of a process |
+| `round.before-publish` | After the round read the results, before it stores the next generation |
+| `finalize.before-commit`, `finalize.after-commit` | Before and after the commit of the terminal round |
+| `handover.before-commit`, `handover.after-commit` | Before and after the commit of the round that starts the next coordinator task |
+| `epoch.before-heartbeat` | After the epoch change of an invocation, before the invocation renews its lease |
+
+## Results of 2026-11-27
+
+The test prints these tables. The values are the ranges of 6 runs on a local PostgreSQL 16 cluster and of 12 runs on the compose database of the quickstart (PostgreSQL 17 in Docker). Each run started with a new database.
+
+Replay history. The run has 25 results, so the coordinator waits 24 times after its start round. Both servers gave these rows.
+
+| Style | Waits in one task | Coordinator tasks | Rows that the last wake loads | Rows loaded in total |
+| --- | --- | ---: | ---: | ---: |
+| `loop`: one task, each round and each wait in `ctx.step` | Not limited | 1 | 74 | 950 |
+| `single`: one task, a plain wait after each round | Not limited | 1 | 25 | 325 |
+| `bounded`: a new task after 4 waits | 4 | 7 | 4 | 61 |
+
+Timing. The claim timeout is 2 seconds and the poll interval is 0.1 second.
+
+| Measurement | Local cluster | Compose database |
+| --- | --- | --- |
+| Kill of the process to the first entry of the restarted process | 2.09 to 2.20 seconds | 2.10 to 2.22 seconds |
+| Same, when the next coordinator task is pending after a continuation | 0.05 to 0.08 seconds | 0.07 to 0.10 seconds |
+| Commit of a completion to the round that applies it, mean | 0.10 seconds | 0.10 seconds |
+| Deadline to the terminal round | 0.07 seconds | 0.01 to 0.11 seconds |
+
+With `synchronous_commit` on, a synchronous commit that meets a stall of the disk delays the terminal round. One run on a loaded machine had a terminal round 1.95 seconds after the deadline.
+
+## What the spike does not cover
+
+- Shared queues with runs of other coordinators.
+- More than two processes for one run.
+- A long run with many results, and the removal of old event rows.
+- The cancellation of a coordinator task.

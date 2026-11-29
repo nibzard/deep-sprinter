@@ -1,0 +1,52 @@
+{
+  "name": "t004-relation",
+  "source": "Recorded by T004 on 2026-11-27: sample 0 of the group \"relation, sequential\" in `jev.groups` of eval/reports/data/pre-m1-provider-throughput.json. The request is the shape of that name in eval/spikes/lib/workloads.ts for that sample. The raw record states the two counts of tokens and no member `usage`: the fixture builds that member from the two counts.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "claim": "Cerebras lists qwen-3.8-27b at $0.99 per million input tokens and $1.49 per million output tokens.",
+        "passage": "Model ID: qwen-3.8-27b. Pricing: $0.99 per million input tokens and $1.49 per million output tokens. Context window: 64K tokens for Free Trial."
+      },
+      "questions": {
+        "relation": {
+          "type": "choice",
+          "instructions": "How does `state.passage` relate to `state.claim`?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a21da8f5ca777cba4a8c4435b5209c"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "relation": {
+          "type": "choice",
+          "choice": "supports",
+          "confidence": 0.58,
+          "probabilities": {
+            "supports": 0.72,
+            "contradicts": 0.01,
+            "insufficient": 0.27
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 464,
+        "output_tokens": 43
+      }
+    }
+  }
+}

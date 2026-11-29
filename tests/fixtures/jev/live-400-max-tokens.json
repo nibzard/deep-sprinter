@@ -1,0 +1,20 @@
+{
+  "name": "live-400-max-tokens",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"over-context\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a2280692ab7f918841890cf4a137f1 and took 207.9 ms on the wire. The request had a state of about 429,000 characters, so the fixture states no request body.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 400,
+    "headers": {
+      "x-typesafe-request-id": "req_01a2280692ab7f918841890cf4a137f1"
+    },
+    "body": {
+      "detail": {
+        "error_type": "max_tokens_exceeded"
+      }
+    }
+  }
+}

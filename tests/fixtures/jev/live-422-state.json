@@ -1,0 +1,59 @@
+{
+  "name": "live-422-state",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"state-number\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228068d287fe696b12695a55b5e44 and took 141.6 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": 42,
+      "questions": {
+        "q": {
+          "type": "noul",
+          "instructions": "Is the state a number?"
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 422,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228068d287fe696b12695a55b5e44"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "string_type",
+          "loc": [
+            "body",
+            "state",
+            "str"
+          ],
+          "msg": "Input should be a valid string",
+          "input": "42"
+        },
+        {
+          "type": "dict_type",
+          "loc": [
+            "body",
+            "state",
+            "dict[any,any]"
+          ],
+          "msg": "Input should be a valid dictionary",
+          "input": "42"
+        },
+        {
+          "type": "list_type",
+          "loc": [
+            "body",
+            "state",
+            "list[any]"
+          ],
+          "msg": "Input should be a valid list",
+          "input": "42"
+        }
+      ]
+    }
+  }
+}

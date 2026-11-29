@@ -1,0 +1,1687 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Deep Sprinter API",
+    "summary": "Durable web research runs with streamed findings and one verified Markdown report.",
+    "version": "1.0.0",
+    "description": "Deep Sprinter runs durable web research. A client creates a run, follows the progress by polling or by a stream, and reads one verified Markdown report. The web client, a command-line client and other services use this same contract.\n\n## Authentication\n\nEach operation except `GET /healthz` and `GET /v1/openapi.json` requires the API key of the deployment.\n\n- Send the key in the header `Authorization: Bearer <key>`. The deployment sets the key in the variable `DEEP_SPRINTER_API_KEY`.\n- With a configured key, a missing or wrong key gives `401 unauthorized`.\n- Without a configured key, the API is open and each caller is the owner `default`. In production (`NODE_ENV=production`) a key is mandatory. Without a key, each request gives `401 unauthorized`.\n- A caller reads only its own runs. The run of another owner gives `404 not_found`.\n\n## Errors\n\nEach error response is an RFC 9457 problem details document with the media type `application/problem+json`. The body has the members `type`, `title`, `status`, `detail` and `instance`. `instance` is the path of the request. The `type` URI is stable for each error class. The tables below name a class by the last part of its `type` URI.\n\n| Status | `type` | Cause |\n| --- | --- | --- |\n| 400 | `https://durable-researcher.local/problems/bad_request` | Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, unknown route, unknown API version |\n| 400 | `https://durable-researcher.local/problems/harness_unavailable` | The request names a harness, or a `reportWriterMode`, that this deployment cannot run |\n| 401 | `https://durable-researcher.local/problems/unauthorized` | Missing or wrong API key |\n| 404 | `https://durable-researcher.local/problems/not_found` | Unknown run, or run of another owner |\n| 405 | `https://durable-researcher.local/problems/method_not_allowed` | The path exists, but the method is not supported. The header `Allow` lists the supported methods |\n| 409 | `https://durable-researcher.local/problems/conflict` | The `Idempotency-Key` was used with a different request body |\n| 415 | `https://durable-researcher.local/problems/unsupported_media_type` | `Content-Type` is not `application/json` |\n| 500 | `https://durable-researcher.local/problems/internal_error` | Unexpected server failure |\n\n## Harness selection\n\nThis deployment runs the `massively_parallel` harness only. Set `harness.type` to `massively_parallel` in each create request.\n\n- An omitted `harness` selects `campaign_pulses` for every `depth`. With `optimizeFor` `latency` or `quality`, it selects `fixed_team` or `redundant_fanout`. This is the rule of the API that this contract continues. This deployment cannot run these harnesses, so the request gives `400 harness_unavailable`.\n- A harness type that this deployment cannot run also gives `400 harness_unavailable`. The members `harness` and `supportedHarnesses` name the requested type and the types that run here.\n- An unknown `harness.type` gives `400 bad_request`.\n\n## Idempotent creation\n\n`POST /v1/research-runs` requires the header `Idempotency-Key`. The key must have at least 8 characters.\n\n- The key is scoped to the owner and to the request body.\n- The same key with the same body returns the original run. It does not start the run again.\n- The same key with a different body gives `409 conflict`.\n- A replayed create request never restarts an inactive run. To run the research again, send a new key.\n\n## Event cursor\n\nEvent identifiers are per-run sequence numbers. They start at 1 and increase in commit order.\n\n- `after` is an exclusive lower bound on the event `id`. The response has the events with an `id` greater than `after`, in ascending order, up to `limit`.\n- `after` is a non-negative integer. An omitted or empty value means 0.\n- `limit` is an integer from 1 to 100. The default is 20.\n- The response has no next cursor. Pass the `id` of the last event as the next `after`.\n\n## Stream\n\n`GET /v1/research-runs/{id}/stream` returns `text/event-stream`.\n\n- Each event is one frame with the lines `id: <event id>` and `data: <JSON ResearchEvent>`. The `data` value is the same `ResearchEvent` object that the events operation returns. A frame has no `event` line. Read the type from `data.type`.\n- A comment line (`: heartbeat`) keeps the connection open when the run sends no event.\n- To replay, send the identifier of the last applied event in the header `Last-Event-ID` or in the query parameter `after`. Both have the `after` semantics. `after` wins when the request has both. Without a cursor, the stream replays from the first event.\n- The stream sends `run.terminal` as its last event and then closes.\n- Send the API key in the `Authorization` header of a fetch-based client. Never put the key in the query string.\n"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "The origin that serves this document. Each path is relative to that origin."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Check that the API process is alive",
+        "operationId": "getHealth",
+        "description": "Needs no API key. The response does not report the state of the database or of the workers.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The API process is alive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok", "service"],
+                  "properties": {
+                    "ok": { "const": true },
+                    "service": { "const": "deep-sprinter" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "summary": "Get this OpenAPI document",
+        "operationId": "getOpenApiDocument",
+        "description": "Needs no API key.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI 3.1 document of this API.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "summary": "Get the capabilities of the deployment",
+        "operationId": "getCapabilities",
+        "description": "Returns the enabled report writer modes, the display label of the default model, the availability of the state of the art (SOTA) writer and the ceiling limits of the Fast and Deep presets. A run cannot exceed these limits.",
+        "responses": {
+          "200": {
+            "description": "Capabilities of the deployment.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RunCapabilities" },
+                "example": {
+                  "defaultWriterLabel": "qwen-3.8-27b",
+                  "writerModes": ["default"],
+                  "sotaAvailable": false,
+                  "limits": {
+                    "fast": { "maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000 },
+                    "deep": { "maxCostUsd": 1.5, "maxWallClockMs": 120000, "evidenceDeadlineMs": 20000 }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs": {
+      "post": {
+        "summary": "Create a research run",
+        "operationId": "createRun",
+        "description": "Creates a durable run and returns before the research ends. The run does not depend on the connection of the client. A limit in `harness` that cannot cover the minimum work and the finalization reserve gives `400 bad_request`.",
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateResearchRunRequest" },
+              "example": {
+                "topic": "How do fast inference providers change the economics of deep research?",
+                "depth": "deep",
+                "optimizeFor": "latency",
+                "harness": { "type": "massively_parallel", "reportWriterMode": "sota" }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The run is accepted. A replay with the same `Idempotency-Key` and the same body returns the original run.",
+            "headers": {
+              "Location": { "$ref": "#/components/headers/Location" },
+              "Retry-After": { "$ref": "#/components/headers/RetryAfter" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRun" },
+                "examples": {
+                  "runInProgress": { "$ref": "#/components/examples/ResearchRun" }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequestOrHarnessUnavailable" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "get": {
+        "summary": "List research runs",
+        "operationId": "listRuns",
+        "description": "Returns the runs of the caller, newest first. Each page has at most `limit` runs. Pass `nextCursor` as `cursor` to get the next page.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Limit" },
+          { "$ref": "#/components/parameters/ListCursor" }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of research runs.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRunList" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "get": {
+        "summary": "Get a research run",
+        "operationId": "getRun",
+        "description": "Returns the state, the stats, the finding cards and the event watermark of the run. The snapshot and `eventWatermark` are consistent. A stream that starts with `after=eventWatermark` sends each later event.",
+        "responses": {
+          "200": {
+            "description": "The snapshot of the run.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRun" },
+                "examples": {
+                  "runInProgress": { "$ref": "#/components/examples/ResearchRun" }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a research run",
+        "operationId": "deleteRun",
+        "description": "Deletes the run with its events, sources and artifacts. A second request for the same run gives `404 not_found`.",
+        "responses": {
+          "204": { "description": "The run is deleted." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/sources": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "get": {
+        "summary": "List the captured sources of a research run",
+        "operationId": "listSources",
+        "description": "Returns the metadata of each captured source. Clients use it to resolve citations and the `sources` of finding cards. The response has no source content.",
+        "responses": {
+          "200": {
+            "description": "The captured sources of the run.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SourceList" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/events": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "get": {
+        "summary": "List the events of a research run",
+        "operationId": "listEvents",
+        "description": "Returns the events with an `id` greater than `after`, in ascending order, up to `limit`.",
+        "parameters": [
+          { "$ref": "#/components/parameters/After" },
+          { "$ref": "#/components/parameters/Limit" }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of events. The examples show one event of each type.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchEvents" },
+                "examples": {
+                  "runStarted": { "$ref": "#/components/examples/RunStartedPage" },
+                  "runPhase": { "$ref": "#/components/examples/RunPhasePage" },
+                  "runStats": { "$ref": "#/components/examples/RunStatsPage" },
+                  "findingUpserted": { "$ref": "#/components/examples/FindingUpsertedPage" },
+                  "findingRemoved": { "$ref": "#/components/examples/FindingRemovedPage" },
+                  "reportStarted": { "$ref": "#/components/examples/ReportStartedPage" },
+                  "reportDelta": { "$ref": "#/components/examples/ReportDeltaPage" },
+                  "reportCompleted": { "$ref": "#/components/examples/ReportCompletedPage" },
+                  "runTerminal": { "$ref": "#/components/examples/RunTerminalPage" }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/stream": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "get": {
+        "summary": "Stream the events of a research run",
+        "operationId": "streamRunEvents",
+        "description": "Server-Sent Events stream of the run. The stream replays the persisted events after the cursor and then sends each new event. Each frame has the line `id:` with the event `id` and the line `data:` with the `ResearchEvent` as JSON. The last event is `run.terminal`. Then the stream closes.\n\nThe replay cursor is the `id` of the last event that the client applied. Send it in the header `Last-Event-ID` or in the query parameter `after`. `after` wins when the request has both. A closed connection does not stop the run.\n\nProxy buffering is off (`X-Accel-Buffering: no`). A comment line keeps the connection open when the run sends no event.",
+        "parameters": [
+          { "$ref": "#/components/parameters/After" },
+          { "$ref": "#/components/parameters/LastEventId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event stream.",
+            "headers": {
+              "Cache-Control": {
+                "description": "The client and proxies must not cache the stream.",
+                "required": true,
+                "schema": { "const": "no-cache" }
+              },
+              "X-Accel-Buffering": {
+                "description": "Tells a reverse proxy that uses NGINX to send each event at once.",
+                "required": true,
+                "schema": { "const": "no" }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": { "$ref": "#/components/schemas/ResearchEvent" },
+                "example": "id: 3\ndata: {\"id\":3,\"runId\":\"run_4f6c2a10\",\"type\":\"run.stats\",\"payload\":{\"activeBranches\":12,\"sourcesExamined\":23,\"findings\":0},\"createdAt\":\"2026-11-27T18:42:11.000Z\"}\n\n: heartbeat\n\nid: 4\ndata: {\"id\":4,\"runId\":\"run_4f6c2a10\",\"type\":\"finding.upserted\",\"payload\":{\"finding\":{\"id\":\"finding_01\",\"version\":1,\"rank\":1,\"title\":\"Fast providers cut the cost of a Deep run\",\"summary\":\"A Deep run with the research model has a smaller cost.\",\"claimIds\":[\"claim_01\"],\"sourceIds\":[\"src_01\",\"src_02\"],\"sources\":[{\"id\":\"src_01\",\"title\":\"Provider pricing\",\"url\":\"https://example.com/pricing\"}],\"status\":\"supported\",\"visual\":{\"kind\":\"finding\"}}},\"createdAt\":\"2026-11-27T18:42:12.000Z\"}\n\n"
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/report": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "get": {
+        "summary": "Get the report of a research run",
+        "operationId": "getReport",
+        "description": "Returns the persisted report and its verification status. `report` is `null` until a report is persisted.",
+        "responses": {
+          "200": {
+            "description": "The persisted report of the run.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRunReport" },
+                "example": {
+                  "id": "run_4f6c2a10",
+                  "status": "completed",
+                  "report": "# Fast inference providers and deep research\n\nThe report text is Markdown.",
+                  "verificationStatus": "verified",
+                  "links": {
+                    "self": "/v1/research-runs/run_4f6c2a10",
+                    "report": "/v1/research-runs/run_4f6c2a10/report",
+                    "sources": "/v1/research-runs/run_4f6c2a10/sources",
+                    "events": "/v1/research-runs/run_4f6c2a10/events",
+                    "stream": "/v1/research-runs/run_4f6c2a10/stream"
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/actions/finalize": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "post": {
+        "summary": "Stop the research of a run and synthesize its committed evidence",
+        "operationId": "finalizeRun",
+        "description": "Stops new research work and starts the report from the committed evidence. The action is idempotent: a repeated request gives the state of the run and does not change it. `report` is `null` until the report is persisted. The stream sends `report.completed`.",
+        "responses": {
+          "200": {
+            "description": "The state of the run after the request.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRunReport" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/v1/research-runs/{id}/actions/cancel": {
+      "parameters": [{ "$ref": "#/components/parameters/RunId" }],
+      "post": {
+        "summary": "Cancel a research run",
+        "operationId": "cancelRun",
+        "description": "Stops the whole run, including synthesis. The action is idempotent: a repeated request returns the cancelled run. Calls that a provider already accepted can finish or cause a charge.",
+        "responses": {
+          "200": {
+            "description": "The cancelled run.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResearchRun" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The API key of the deployment. Send it as `Authorization: Bearer <key>`. Never send it in a query string."
+      }
+    },
+    "headers": {
+      "Location": {
+        "description": "Path of the run, relative to the origin that serves the API.",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "examples": ["/v1/research-runs/run_4f6c2a10"]
+        }
+      },
+      "RetryAfter": {
+        "description": "Minimum time in seconds before the client polls the run again.",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "examples": ["5"]
+        }
+      }
+    },
+    "parameters": {
+      "RunId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Identifier of the run.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "examples": ["run_4f6c2a10"]
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Key that makes the create request idempotent. The key is scoped to the owner and to the request body. The same key with the same body returns the original run. The same key with a different body gives `409 conflict`. Use a new key for each new run.",
+        "schema": {
+          "type": "string",
+          "minLength": 8,
+          "examples": ["4f0c9f3f-run-042"]
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Maximum number of items in the page. An omitted or empty value means 20.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      },
+      "After": {
+        "name": "after",
+        "in": "query",
+        "description": "Replay cursor. It is an exclusive lower bound on the event `id`. The response has the events with an `id` greater than this value. An omitted or empty value means 0.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "examples": [14]
+        }
+      },
+      "LastEventId": {
+        "name": "Last-Event-ID",
+        "in": "header",
+        "description": "Replay cursor of a reconnecting stream client. It is the `id` of the last event that the client applied. It has the `after` semantics. The query parameter `after` wins when the request has both.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "examples": ["14"]
+        }
+      },
+      "ListCursor": {
+        "name": "cursor",
+        "in": "query",
+        "description": "Cursor of the next page. It is the `nextCursor` of the previous page. The value is opaque: pass it without a change. An invalid cursor gives `400 bad_request`.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "examples": ["eyJrIjo5fQ"]
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid request. `type` is `https://durable-researcher.local/problems/bad_request`.",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/BadRequestProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/bad_request",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "limit must be an integer between 1 and 100",
+              "instance": "/v1/research-runs"
+            }
+          }
+        }
+      },
+      "BadRequestOrHarnessUnavailable": {
+        "description": "Invalid request. `type` is `https://durable-researcher.local/problems/bad_request` or `https://durable-researcher.local/problems/harness_unavailable`.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/BadRequestProblem" },
+                { "$ref": "#/components/schemas/HarnessUnavailableProblem" }
+              ]
+            },
+            "examples": {
+              "invalidField": {
+                "summary": "An unknown field",
+                "value": {
+                  "type": "https://durable-researcher.local/problems/bad_request",
+                  "title": "Bad Request",
+                  "status": 400,
+                  "detail": "Unknown field budgets",
+                  "instance": "/v1/research-runs"
+                }
+              },
+              "harnessUnavailable": {
+                "summary": "The harness cannot run here",
+                "value": {
+                  "type": "https://durable-researcher.local/problems/harness_unavailable",
+                  "title": "Harness Unavailable",
+                  "status": 400,
+                  "detail": "This deployment cannot run the fixed_team harness. Set harness.type to massively_parallel.",
+                  "instance": "/v1/research-runs",
+                  "harness": "fixed_team",
+                  "supportedHarnesses": ["massively_parallel"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "The API key is missing or wrong. `type` is `https://durable-researcher.local/problems/unauthorized`.",
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "The authentication scheme.",
+            "required": true,
+            "schema": { "const": "Bearer" }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/UnauthorizedProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/unauthorized",
+              "title": "Unauthorized",
+              "status": 401,
+              "detail": "Missing or invalid bearer key",
+              "instance": "/v1/capabilities"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The run does not exist for this caller. `type` is `https://durable-researcher.local/problems/not_found`.",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/NotFoundProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/not_found",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Research run not found: run_missing",
+              "instance": "/v1/research-runs/run_missing"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The `Idempotency-Key` was used with a different request body. `type` is `https://durable-researcher.local/problems/conflict`.",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/ConflictProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/conflict",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Idempotency-Key was already used with a different request body",
+              "instance": "/v1/research-runs"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The `Content-Type` of the request body is not `application/json`. `type` is `https://durable-researcher.local/problems/unsupported_media_type`.",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/UnsupportedMediaTypeProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/unsupported_media_type",
+              "title": "Unsupported Media Type",
+              "status": 415,
+              "detail": "Content-Type must be application/json",
+              "instance": "/v1/research-runs"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "An unexpected failure stopped the request. `type` is `https://durable-researcher.local/problems/internal_error`.",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/InternalErrorProblem" },
+            "example": {
+              "type": "https://durable-researcher.local/problems/internal_error",
+              "title": "Internal Error",
+              "status": 500,
+              "detail": "Unexpected error",
+              "instance": "/v1/capabilities"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ProblemDetails": {
+        "type": "object",
+        "description": "RFC 9457 problem details.",
+        "required": ["type", "title", "status", "detail"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri",
+            "description": "Stable URI of the error class."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short name of the error class. It is the same for each `type`."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code of the response."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Path of the request."
+          }
+        }
+      },
+      "BadRequestProblem": {
+        "description": "Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, unknown route, or unknown API version.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/bad_request" },
+              "title": { "const": "Bad Request" },
+              "status": { "const": 400 }
+            }
+          }
+        ]
+      },
+      "HarnessUnavailableProblem": {
+        "description": "The request names a harness, or a `reportWriterMode`, that this deployment cannot run.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "required": ["harness", "supportedHarnesses"],
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/harness_unavailable" },
+              "title": { "const": "Harness Unavailable" },
+              "status": { "const": 400 },
+              "harness": {
+                "type": ["string", "null"],
+                "description": "The harness type that the request named. It is `null` when the request omitted the harness."
+              },
+              "supportedHarnesses": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The harness types that this deployment runs."
+              }
+            }
+          }
+        ]
+      },
+      "UnauthorizedProblem": {
+        "description": "The API key is missing or wrong.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/unauthorized" },
+              "title": { "const": "Unauthorized" },
+              "status": { "const": 401 }
+            }
+          }
+        ]
+      },
+      "NotFoundProblem": {
+        "description": "The run does not exist for this caller.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/not_found" },
+              "title": { "const": "Not Found" },
+              "status": { "const": 404 }
+            }
+          }
+        ]
+      },
+      "MethodNotAllowedProblem": {
+        "description": "The path exists, but the method is not supported. The response has the header `Allow` with the supported methods. A request with an unsupported method gets this problem. The operations in this document do not list it as a response.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/method_not_allowed" },
+              "title": { "const": "Method Not Allowed" },
+              "status": { "const": 405 }
+            }
+          }
+        ]
+      },
+      "ConflictProblem": {
+        "description": "The `Idempotency-Key` was used with a different request body.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/conflict" },
+              "title": { "const": "Conflict" },
+              "status": { "const": 409 }
+            }
+          }
+        ]
+      },
+      "UnsupportedMediaTypeProblem": {
+        "description": "The `Content-Type` of the request body is not `application/json`.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/unsupported_media_type" },
+              "title": { "const": "Unsupported Media Type" },
+              "status": { "const": 415 }
+            }
+          }
+        ]
+      },
+      "InternalErrorProblem": {
+        "description": "An unexpected failure stopped the request.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ProblemDetails" },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "https://durable-researcher.local/problems/internal_error" },
+              "title": { "const": "Internal Error" },
+              "status": { "const": 500 }
+            }
+          }
+        ]
+      },
+      "RunCapabilities": {
+        "type": "object",
+        "required": ["defaultWriterLabel", "writerModes", "sotaAvailable", "limits"],
+        "properties": {
+          "defaultWriterLabel": {
+            "type": "string",
+            "description": "Display label of the model that writes the report in the `default` mode."
+          },
+          "writerModes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReportWriterMode" },
+            "description": "Report writer modes that a create request can select."
+          },
+          "sotaAvailable": {
+            "type": "boolean",
+            "description": "True when the deployment has a state of the art (SOTA) writer, so `reportWriterMode` `sota` is available."
+          },
+          "limits": {
+            "type": "object",
+            "required": ["fast", "deep"],
+            "properties": {
+              "fast": { "$ref": "#/components/schemas/PresetLimits" },
+              "deep": { "$ref": "#/components/schemas/PresetLimits" }
+            },
+            "description": "Ceiling limits of the presets. `fast` is the `quick` depth and `deep` is the `deep` depth."
+          }
+        }
+      },
+      "PresetLimits": {
+        "type": "object",
+        "required": ["maxCostUsd", "maxWallClockMs", "evidenceDeadlineMs"],
+        "properties": {
+          "maxCostUsd": {
+            "type": "number",
+            "description": "Maximum spend of a run, in United States dollars (USD)."
+          },
+          "maxWallClockMs": {
+            "type": "integer",
+            "description": "Hard time limit of a run, in milliseconds."
+          },
+          "evidenceDeadlineMs": {
+            "type": "integer",
+            "description": "Time limit for evidence collection, in milliseconds."
+          }
+        }
+      },
+      "ReportWriterMode": {
+        "type": "string",
+        "enum": ["default", "sota"],
+        "description": "`default` selects the configured research model. `sota` selects the configured state of the art (SOTA) writer."
+      },
+      "CreateResearchRunRequest": {
+        "type": "object",
+        "required": ["topic"],
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The research question. Leading and trailing whitespace is removed. The value must have a character that is not whitespace."
+          },
+          "depth": { "$ref": "#/components/schemas/ApiDepth" },
+          "optimizeFor": { "$ref": "#/components/schemas/OptimizeFor" },
+          "harness": {
+            "allOf": [{ "$ref": "#/components/schemas/MassivelyParallelHarness" }],
+            "description": "Optional in the schema, as in the API that this contract continues. An omitted `harness` selects `campaign_pulses` for every `depth`. With `optimizeFor` `latency` or `quality`, it selects `fixed_team` or `redundant_fanout`. This deployment cannot run these harnesses, so the request gives `400 harness_unavailable`. Set `harness.type` to `massively_parallel`."
+          }
+        }
+      },
+      "ApiDepth": {
+        "type": "string",
+        "enum": ["quick", "deep"],
+        "default": "quick",
+        "description": "`quick` runs the Fast preset and `deep` runs the Deep preset. The Fast mode of the web client is `quick`. The default is `quick`."
+      },
+      "OptimizeFor": {
+        "type": "string",
+        "enum": ["latency", "balanced", "quality"],
+        "default": "balanced",
+        "description": "Tunes the scheduler. `latency` prefers a short wait, `quality` prefers coverage and `balanced` is between them. The default is `balanced`."
+      },
+      "MassivelyParallelHarness": {
+        "type": "object",
+        "required": ["type"],
+        "additionalProperties": false,
+        "description": "The harness that this deployment runs. Select it explicitly.",
+        "properties": {
+          "type": { "const": "massively_parallel" },
+          "reportWriterMode": {
+            "allOf": [{ "$ref": "#/components/schemas/ReportWriterMode" }],
+            "description": "Writer of the report. An omitted value selects the configured research model. `sota` needs `sotaAvailable` in `/v1/capabilities`, else the request gives `400 harness_unavailable`."
+          },
+          "maxBranches": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum number of research branches, with follow-ups."
+          },
+          "maxSearchRequests": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum number of search API requests."
+          },
+          "researchDeadlineMs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Time limit for evidence collection, in milliseconds."
+          },
+          "maxCostUsd": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Maximum spend of the run, in United States dollars (USD)."
+          },
+          "maxWallClockMs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hard time limit of the run, in milliseconds."
+          }
+        }
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": ["queued", "running", "finalizing", "completed", "partial", "failed", "cancelled"],
+        "description": "State of the run. `queued`, `running` and `finalizing` are active. `completed`, `partial`, `failed` and `cancelled` are terminal and do not change."
+      },
+      "RunPhase": {
+        "type": "string",
+        "enum": ["discovering", "investigating", "checking", "writing"],
+        "description": "Research phase that the run is in: it discovers sources, investigates them, checks the evidence or writes the report."
+      },
+      "StopReason": {
+        "type": "string",
+        "enum": ["sufficient", "deadline", "budget", "user_finalize", "degraded"],
+        "description": "Why the research stopped. `sufficient`: the coverage is adequate. `deadline`: the time limit ended. `budget`: the spend limit ended. `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result."
+      },
+      "RunLimits": {
+        "type": "object",
+        "description": "Limits in force for the run: the preset limits, lowered by the values of the request.",
+        "required": ["maxBranches", "maxSearchRequests", "researchDeadlineMs", "maxCostUsd", "maxWallClockMs"],
+        "properties": {
+          "maxBranches": { "type": "integer", "minimum": 1 },
+          "maxSearchRequests": { "type": "integer", "minimum": 1 },
+          "researchDeadlineMs": { "type": "integer", "minimum": 1 },
+          "maxCostUsd": { "type": "number", "exclusiveMinimum": 0 },
+          "maxWallClockMs": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "RunTimings": {
+        "type": "object",
+        "description": "Elapsed time of each lifecycle stage, in milliseconds. A key is present after the stage starts. The keys are `queued`, `researching`, `synthesizing` and `verifying`.",
+        "additionalProperties": { "type": "integer", "minimum": 0 }
+      },
+      "RunCoverage": {
+        "type": "object",
+        "description": "Coverage of the required questions of the research plan.",
+        "required": ["requiredQuestions", "covered", "partial", "missing"],
+        "properties": {
+          "requiredQuestions": { "type": "integer", "minimum": 0 },
+          "covered": { "type": "integer", "minimum": 0 },
+          "partial": { "type": "integer", "minimum": 0 },
+          "missing": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "RunUsage": {
+        "type": "object",
+        "description": "Usage summary of the run. `estimatedCostUsd` is the sum of `reportedCostUsd` and the charges that are only estimated. `pendingReservationCostUsd` is not a part of that sum.",
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
+          "estimatedCostUsd",
+          "reportedCostUsd",
+          "pendingReservationCostUsd",
+          "sources",
+          "models"
+        ],
+        "properties": {
+          "inputTokens": { "type": "integer", "minimum": 0 },
+          "outputTokens": { "type": "integer", "minimum": 0 },
+          "cacheReadTokens": { "type": "integer", "minimum": 0 },
+          "estimatedCostUsd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Known charge of the run, in United States dollars (USD)."
+          },
+          "reportedCostUsd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Charge that the providers report, in USD."
+          },
+          "pendingReservationCostUsd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Cost reserved for calls in flight, in USD. It is not charged."
+          },
+          "sources": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of distinct sources examined."
+          },
+          "models": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Usage for each model. The keys are model identifiers."
+          }
+        }
+      },
+      "RunStats": {
+        "type": "object",
+        "required": ["activeBranches", "sourcesExamined", "findings"],
+        "properties": {
+          "activeBranches": { "type": "integer", "minimum": 0, "description": "Research branches in flight." },
+          "sourcesExamined": { "type": "integer", "minimum": 0, "description": "Distinct sources examined." },
+          "findings": { "type": "integer", "minimum": 0, "description": "Finding cards published." }
+        }
+      },
+      "ResearchRunLinks": {
+        "type": "object",
+        "required": ["self", "report", "sources", "events", "stream"],
+        "properties": {
+          "self": { "type": "string", "description": "Path of the run." },
+          "report": { "type": "string", "description": "Path of the report of the run." },
+          "sources": { "type": "string", "description": "Path of the sources of the run." },
+          "events": { "type": "string", "description": "Path of the events of the run." },
+          "stream": { "type": "string", "description": "Path of the event stream of the run." }
+        },
+        "description": "Paths of the resources of the run, relative to the origin that serves the API."
+      },
+      "ResearchRunParams": {
+        "type": "object",
+        "required": ["topic", "depth", "optimizeFor", "harness"],
+        "description": "Configuration of the run. Each omitted request value is the default.",
+        "properties": {
+          "topic": { "type": "string" },
+          "depth": { "$ref": "#/components/schemas/ApiDepth" },
+          "optimizeFor": { "$ref": "#/components/schemas/OptimizeFor" },
+          "harness": { "$ref": "#/components/schemas/MassivelyParallelHarness" }
+        }
+      },
+      "ResearchRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "phase",
+          "topic",
+          "params",
+          "createdAt",
+          "updatedAt",
+          "stopReason",
+          "eventWatermark",
+          "findings",
+          "stats",
+          "links"
+        ],
+        "properties": {
+          "id": { "type": "string", "description": "Identifier of the run." },
+          "kind": {
+            "type": "string",
+            "enum": ["massively_parallel"],
+            "description": "Harness type that runs the research."
+          },
+          "status": { "$ref": "#/components/schemas/RunStatus" },
+          "phase": {
+            "type": ["string", "null"],
+            "enum": ["discovering", "investigating", "checking", "writing", null],
+            "description": "Current research phase. It is `null` before the first `run.phase` event and after a terminal status."
+          },
+          "topic": { "type": "string", "description": "The research question." },
+          "params": { "$ref": "#/components/schemas/ResearchRunParams" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "deadlineAt": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "End of the time limit of the run. It is `null` before the run starts. The member is absent until the service sets a time limit for the run."
+          },
+          "stopReason": {
+            "anyOf": [{ "$ref": "#/components/schemas/StopReason" }, { "type": "null" }],
+            "description": "Why the research stopped. It is `null` while the run is active and until a stop reason is set."
+          },
+          "eventWatermark": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Event `id` of the last event that this snapshot includes. Start a stream or an events request at `after=eventWatermark`."
+          },
+          "findings": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FindingCard" },
+            "description": "Snapshot of the current finding cards, in rank order."
+          },
+          "stats": { "$ref": "#/components/schemas/RunStats" },
+          "limits": {
+            "allOf": [{ "$ref": "#/components/schemas/RunLimits" }],
+            "description": "Limits in force for the run. The member is absent until the service computes the effective limits."
+          },
+          "timings": {
+            "allOf": [{ "$ref": "#/components/schemas/RunTimings" }],
+            "description": "Elapsed time of each lifecycle stage. The member is absent until the service records stage times."
+          },
+          "coverage": {
+            "allOf": [{ "$ref": "#/components/schemas/RunCoverage" }],
+            "description": "Coverage of the required questions of the research plan. The member is absent until the run has a research plan."
+          },
+          "usage": {
+            "allOf": [{ "$ref": "#/components/schemas/RunUsage" }],
+            "description": "Usage summary of the run. The member is absent until the service records the usage of the run."
+          },
+          "links": { "$ref": "#/components/schemas/ResearchRunLinks" }
+        }
+      },
+      "ResearchRunList": {
+        "type": "object",
+        "required": ["data", "nextCursor"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ResearchRun" },
+            "description": "Runs of the caller, newest first."
+          },
+          "nextCursor": {
+            "type": ["string", "null"],
+            "description": "Cursor for the next page. Pass it as `cursor`. It is `null` on the last page."
+          }
+        }
+      },
+      "SourceList": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Source" }
+          }
+        }
+      },
+      "Source": {
+        "type": "object",
+        "required": ["id", "runId", "url", "canonicalUrl", "title", "retrievedAt", "provider", "captureType", "contentHash"],
+        "properties": {
+          "id": { "type": "string", "description": "Identifier of the source in the run." },
+          "runId": { "type": "string" },
+          "url": { "type": "string", "format": "uri", "description": "Address that the provider returned." },
+          "canonicalUrl": { "type": "string", "format": "uri", "description": "Normalized address of the source." },
+          "title": { "type": "string" },
+          "retrievedAt": { "type": "string", "format": "date-time" },
+          "publishedAt": { "type": "string", "format": "date-time" },
+          "provider": {
+            "type": "string",
+            "enum": ["parallel", "exa", "steel", "direct", "fixture", "local_corpus"]
+          },
+          "captureType": {
+            "type": "string",
+            "enum": ["search_excerpt", "full_content"],
+            "description": "`search_excerpt` is a short excerpt from a search result. `full_content` is the full content of the page."
+          },
+          "contentHash": { "type": "string", "description": "SHA-256 digest of the captured content." },
+          "independenceGroup": {
+            "type": "string",
+            "description": "Group of sources that share an origin. Set when the source is not independent."
+          }
+        }
+      },
+      "VerificationStatus": {
+        "type": "string",
+        "enum": ["verified", "partial"],
+        "description": "`verified`: the claim and citation checks passed. `partial`: the checks found a limit, for example unsupported claims or a missing coverage."
+      },
+      "ResearchRunReport": {
+        "type": "object",
+        "required": ["id", "status", "report", "verificationStatus", "links"],
+        "properties": {
+          "id": { "type": "string", "description": "Identifier of the run." },
+          "status": { "$ref": "#/components/schemas/RunStatus" },
+          "report": {
+            "type": ["string", "null"],
+            "description": "The persisted Markdown report. It is `null` until a report is persisted."
+          },
+          "verificationStatus": {
+            "type": ["string", "null"],
+            "enum": ["verified", "partial", null],
+            "description": "Verification status of the persisted report. It is `null` when `report` is `null`."
+          },
+          "links": { "$ref": "#/components/schemas/ResearchRunLinks" }
+        }
+      },
+      "RunEventType": {
+        "type": "string",
+        "enum": [
+          "run.started",
+          "run.phase",
+          "run.stats",
+          "finding.upserted",
+          "finding.removed",
+          "report.started",
+          "report.delta",
+          "report.completed",
+          "run.terminal"
+        ]
+      },
+      "ResearchEvents": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ResearchEvent" }
+          }
+        }
+      },
+      "ResearchEvent": {
+        "type": "object",
+        "description": "One public event of a run. `payload` has the members of the event `type`.",
+        "required": ["id", "runId", "type", "payload", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Sequence number of the event in its run. It increases in commit order. It is the value of `after` and of the `id:` line in the stream."
+          },
+          "runId": { "type": "string" },
+          "type": { "$ref": "#/components/schemas/RunEventType" },
+          "payload": { "type": "object" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "run.started" },
+              "payload": { "$ref": "#/components/schemas/RunStartedPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "run.phase" },
+              "payload": { "$ref": "#/components/schemas/RunPhasePayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "run.stats" },
+              "payload": { "$ref": "#/components/schemas/RunStats" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "finding.upserted" },
+              "payload": { "$ref": "#/components/schemas/FindingUpsertedPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "finding.removed" },
+              "payload": { "$ref": "#/components/schemas/FindingRemovedPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "report.started" },
+              "payload": { "$ref": "#/components/schemas/ReportStartedPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "report.delta" },
+              "payload": { "$ref": "#/components/schemas/ReportDeltaPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "report.completed" },
+              "payload": { "$ref": "#/components/schemas/ReportCompletedPayload" }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "const": "run.terminal" },
+              "payload": { "$ref": "#/components/schemas/RunTerminalPayload" }
+            }
+          }
+        ]
+      },
+      "RunStartedPayload": {
+        "type": "object",
+        "required": ["startedAt"],
+        "properties": {
+          "startedAt": { "type": "string", "format": "date-time", "description": "Time at which the run started its research." }
+        }
+      },
+      "RunPhasePayload": {
+        "type": "object",
+        "required": ["phase"],
+        "properties": {
+          "phase": { "$ref": "#/components/schemas/RunPhase" }
+        }
+      },
+      "FindingUpsertedPayload": {
+        "type": "object",
+        "required": ["finding"],
+        "description": "Creates a finding card or changes it in place. `finding.version` increases. A client rejects a version that is older than the version that it has.",
+        "properties": {
+          "finding": { "$ref": "#/components/schemas/FindingCard" }
+        }
+      },
+      "FindingRemovedPayload": {
+        "type": "object",
+        "required": ["findingId", "version"],
+        "description": "Removes a finding card. `version` is the version of the removal. A client applies the removal when the `findingId` matches and `version` is not older than the version that it has.",
+        "properties": {
+          "findingId": { "type": "string" },
+          "version": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "ReportStartedPayload": {
+        "type": "object",
+        "required": ["version"],
+        "description": "The writer starts report draft `version`. A client discards the text of an older draft.",
+        "properties": {
+          "version": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "ReportDeltaPayload": {
+        "type": "object",
+        "required": ["version", "offset", "text"],
+        "description": "A chunk of the draft text. `offset` is the character position of `text` in the draft. A client ignores a chunk that it already has.",
+        "properties": {
+          "version": { "type": "integer", "minimum": 1 },
+          "offset": { "type": "integer", "minimum": 0 },
+          "text": { "type": "string" }
+        }
+      },
+      "ReportCompletedPayload": {
+        "type": "object",
+        "required": ["artifactId", "version", "revised", "verificationStatus"],
+        "description": "A report is persisted and verified. When `revised` is `true` or `verificationStatus` is `partial`, the client gets the authoritative text from the report operation.",
+        "properties": {
+          "artifactId": { "type": "string", "description": "Identifier of the persisted report." },
+          "version": { "type": "integer", "minimum": 1 },
+          "revised": {
+            "type": "boolean",
+            "description": "True when verification changed the draft."
+          },
+          "verificationStatus": { "$ref": "#/components/schemas/VerificationStatus" }
+        }
+      },
+      "RunTerminalPayload": {
+        "type": "object",
+        "required": ["status"],
+        "description": "The run reached a terminal status. No later event changes the run.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["completed", "partial", "failed", "cancelled"]
+          },
+          "reason": { "type": "string", "description": "Explanation of the terminal status, for example the cause of a failure." }
+        }
+      },
+      "ClaimStatus": {
+        "type": "string",
+        "enum": ["open", "supported", "contested", "refuted"]
+      },
+      "ValueProvenance": {
+        "type": "object",
+        "properties": {
+          "claimId": { "type": "string" },
+          "sourceIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "FindingCardSource": {
+        "type": "object",
+        "required": ["id", "title", "url"],
+        "properties": {
+          "id": { "type": "string", "description": "Identifier of the source in the run. It matches a source of the sources operation." },
+          "title": { "type": "string" },
+          "url": { "type": "string", "format": "uri" }
+        }
+      },
+      "FindingCard": {
+        "type": "object",
+        "description": "A finding as data for a card. A client renders it with its fixed set of components. It never renders the card as code.",
+        "required": ["id", "version", "rank", "title", "summary", "claimIds", "sourceIds", "sources", "status", "visual"],
+        "properties": {
+          "id": { "type": "string" },
+          "version": { "type": "integer", "minimum": 1, "description": "Increases with each change of the card." },
+          "rank": { "type": "integer", "description": "Position of the card. A lower rank comes first." },
+          "title": { "type": "string" },
+          "summary": { "type": "string" },
+          "claimIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "sourceIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "sources": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FindingCardSource" },
+            "description": "Citations of the card. A client can show them without another request."
+          },
+          "status": { "$ref": "#/components/schemas/ClaimStatus" },
+          "visual": { "$ref": "#/components/schemas/Visual" }
+        }
+      },
+      "Visual": {
+        "description": "The content and type of a card. The `kind` selects the component.",
+        "oneOf": [
+          { "$ref": "#/components/schemas/FindingVisual" },
+          { "$ref": "#/components/schemas/MetricVisual" },
+          { "$ref": "#/components/schemas/ComparisonVisual" },
+          { "$ref": "#/components/schemas/ChartVisual" },
+          { "$ref": "#/components/schemas/TableVisual" },
+          { "$ref": "#/components/schemas/UncertaintyVisual" }
+        ]
+      },
+      "FindingVisual": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "const": "finding" }
+        }
+      },
+      "MetricVisual": {
+        "type": "object",
+        "required": ["kind", "value", "unit", "label"],
+        "properties": {
+          "kind": { "const": "metric" },
+          "value": { "type": "number" },
+          "unit": { "type": "string" },
+          "label": { "type": "string" },
+          "asOf": { "type": "string", "description": "Date or scope of the value." }
+        }
+      },
+      "ComparisonEntry": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "string" },
+          "claimId": { "type": "string" },
+          "sourceIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "ComparisonVisual": {
+        "type": "object",
+        "required": ["kind", "entries"],
+        "properties": {
+          "kind": { "const": "comparison" },
+          "entries": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ComparisonEntry" }
+          }
+        }
+      },
+      "ChartPoint": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "number" },
+          "claimId": { "type": "string" },
+          "sourceIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "ChartVisual": {
+        "type": "object",
+        "required": ["kind", "chart", "unit", "points"],
+        "description": "A chart of evidence-backed values only.",
+        "properties": {
+          "kind": { "const": "chart" },
+          "chart": { "type": "string", "enum": ["bar", "line"] },
+          "unit": { "type": "string" },
+          "points": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ChartPoint" }
+          }
+        }
+      },
+      "TableVisual": {
+        "type": "object",
+        "required": ["kind", "columns", "rows"],
+        "description": "A small table. Each row has one value for each column.",
+        "properties": {
+          "kind": { "const": "table" },
+          "columns": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "cellProvenance": {
+            "type": "array",
+            "description": "Provenance of each cell, in the order of `rows` and `columns`. A cell is `null` when it has no provenance.",
+            "items": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "$ref": "#/components/schemas/ValueProvenance" },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "UncertaintyVisual": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "const": "uncertainty" }
+        }
+      }
+    },
+    "examples": {
+      "ResearchRun": {
+        "summary": "A run in progress",
+        "value": {
+          "id": "run_4f6c2a10",
+          "kind": "massively_parallel",
+          "status": "running",
+          "phase": "investigating",
+          "topic": "How do fast inference providers change the economics of deep research?",
+          "params": {
+            "topic": "How do fast inference providers change the economics of deep research?",
+            "depth": "deep",
+            "optimizeFor": "latency",
+            "harness": { "type": "massively_parallel", "reportWriterMode": "sota" }
+          },
+          "createdAt": "2026-11-27T18:42:03.000Z",
+          "updatedAt": "2026-11-27T18:42:12.000Z",
+          "deadlineAt": "2026-11-27T18:44:03.000Z",
+          "stopReason": null,
+          "eventWatermark": 4,
+          "findings": [
+            {
+              "id": "finding_01",
+              "version": 1,
+              "rank": 1,
+              "title": "Fast providers cut the cost of a Deep run",
+              "summary": "A Deep run with the research model has a smaller cost.",
+              "claimIds": ["claim_01"],
+              "sourceIds": ["src_01", "src_02"],
+              "sources": [
+                { "id": "src_01", "title": "Provider pricing", "url": "https://example.com/pricing" },
+                { "id": "src_02", "title": "Cost model", "url": "https://example.com/cost-model" }
+              ],
+              "status": "supported",
+              "visual": {
+                "kind": "metric",
+                "value": 0.42,
+                "unit": "USD",
+                "label": "Estimated cost of a Deep run",
+                "asOf": "2026-11-27"
+              }
+            }
+          ],
+          "stats": { "activeBranches": 12, "sourcesExamined": 23, "findings": 1 },
+          "usage": {
+            "inputTokens": 48210,
+            "outputTokens": 5120,
+            "cacheReadTokens": 0,
+            "estimatedCostUsd": 0.1071,
+            "reportedCostUsd": 0.0921,
+            "pendingReservationCostUsd": 0.015,
+            "sources": 23,
+            "models": {
+              "qwen-3.8-27b": { "inputTokens": 48210, "outputTokens": 5120 }
+            }
+          },
+          "links": {
+            "self": "/v1/research-runs/run_4f6c2a10",
+            "report": "/v1/research-runs/run_4f6c2a10/report",
+            "sources": "/v1/research-runs/run_4f6c2a10/sources",
+            "events": "/v1/research-runs/run_4f6c2a10/events",
+            "stream": "/v1/research-runs/run_4f6c2a10/stream"
+          }
+        }
+      },
+      "RunStartedPage": {
+        "value": {
+          "data": [
+            {
+              "id": 1,
+              "runId": "run_4f6c2a10",
+              "type": "run.started",
+              "payload": { "startedAt": "2026-11-27T18:42:03.000Z" },
+              "createdAt": "2026-11-27T18:42:03.000Z"
+            }
+          ]
+        }
+      },
+      "RunPhasePage": {
+        "value": {
+          "data": [
+            {
+              "id": 2,
+              "runId": "run_4f6c2a10",
+              "type": "run.phase",
+              "payload": { "phase": "investigating" },
+              "createdAt": "2026-11-27T18:42:05.000Z"
+            }
+          ]
+        }
+      },
+      "RunStatsPage": {
+        "value": {
+          "data": [
+            {
+              "id": 3,
+              "runId": "run_4f6c2a10",
+              "type": "run.stats",
+              "payload": { "activeBranches": 12, "sourcesExamined": 23, "findings": 1 },
+              "createdAt": "2026-11-27T18:42:11.000Z"
+            }
+          ]
+        }
+      },
+      "FindingUpsertedPage": {
+        "value": {
+          "data": [
+            {
+              "id": 4,
+              "runId": "run_4f6c2a10",
+              "type": "finding.upserted",
+              "payload": {
+                "finding": {
+                  "id": "finding_01",
+                  "version": 1,
+                  "rank": 1,
+                  "title": "Fast providers cut the cost of a Deep run",
+                  "summary": "A Deep run with the research model has a smaller cost.",
+                  "claimIds": ["claim_01"],
+                  "sourceIds": ["src_01", "src_02"],
+                  "sources": [{ "id": "src_01", "title": "Provider pricing", "url": "https://example.com/pricing" }],
+                  "status": "supported",
+                  "visual": { "kind": "finding" }
+                }
+              },
+              "createdAt": "2026-11-27T18:42:12.000Z"
+            }
+          ]
+        }
+      },
+      "FindingRemovedPage": {
+        "value": {
+          "data": [
+            {
+              "id": 5,
+              "runId": "run_4f6c2a10",
+              "type": "finding.removed",
+              "payload": { "findingId": "finding_02", "version": 2 },
+              "createdAt": "2026-11-27T18:42:14.000Z"
+            }
+          ]
+        }
+      },
+      "ReportStartedPage": {
+        "value": {
+          "data": [
+            {
+              "id": 6,
+              "runId": "run_4f6c2a10",
+              "type": "report.started",
+              "payload": { "version": 1 },
+              "createdAt": "2026-11-27T18:42:24.000Z"
+            }
+          ]
+        }
+      },
+      "ReportDeltaPage": {
+        "value": {
+          "data": [
+            {
+              "id": 7,
+              "runId": "run_4f6c2a10",
+              "type": "report.delta",
+              "payload": {
+                "version": 1,
+                "offset": 0,
+                "text": "# Fast inference providers and deep research\n\n"
+              },
+              "createdAt": "2026-11-27T18:42:26.000Z"
+            }
+          ]
+        }
+      },
+      "ReportCompletedPage": {
+        "value": {
+          "data": [
+            {
+              "id": 8,
+              "runId": "run_4f6c2a10",
+              "type": "report.completed",
+              "payload": {
+                "artifactId": "report_01",
+                "version": 1,
+                "revised": true,
+                "verificationStatus": "verified"
+              },
+              "createdAt": "2026-11-27T18:42:41.000Z"
+            }
+          ]
+        }
+      },
+      "RunTerminalPage": {
+        "value": {
+          "data": [
+            {
+              "id": 9,
+              "runId": "run_4f6c2a10",
+              "type": "run.terminal",
+              "payload": { "status": "completed" },
+              "createdAt": "2026-11-27T18:42:41.000Z"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

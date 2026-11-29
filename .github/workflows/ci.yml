@@ -9,9 +9,33 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      # The tests of spikes/absurd-coordinator create and drop a private database on this server.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deep_sprinter
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d deep_sprinter"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Without this variable, the same tests need PostgreSQL server binaries on the runner.
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
+      - name: Install root dependencies
+        run: bun install --frozen-lockfile
+      - name: Install web client dependencies
+        run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Typecheck root package and web client
+        run: bun run typecheck
+      - name: Test root package and web client
+        run: bun run test

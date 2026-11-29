@@ -1,0 +1,196 @@
+import type { QueryResultRow } from 'pg';
+import type { Id } from '../../research/runs/index';
+import type {
+  AttemptOutcome,
+  AttemptStart,
+  ProviderAttempt,
+  ProviderAttemptLedger,
+  ProviderOperation,
+  UsageSummary,
+} from '../../providers/attempt-ledger';
+import { usageSummaryOf } from '../../providers/attempt-ledger';
+import type { Charge, ReservationAmounts, TokenUsage } from '../../providers/usage';
+import { isCount } from '../../providers/usage';
+import type { ProviderErrorInfo } from '../../providers/errors';
+import { PersistenceError } from '../errors';
+import { OWNED, OWNED_RUN } from './internal';
+import type { PostgresStore } from './store';
+
+interface AttemptRow extends QueryResultRow {
+  id: Id;
+  run_id: Id;
+  task_id: Id;
+  trace_id: Id;
+  reservation_id: Id;
+  provider: string;
+  model: string | null;
+  operation: ProviderOperation;
+  status: ProviderAttempt['status'];
+  start_seq: string;
+  started_at_ms: string;
+  deadline_ms: string;
+  timeout_ms: string;
+  ended_at_ms: string | null;
+  duration_ms: string | null;
+  reservation: ReservationAmounts;
+  usage: TokenUsage | null;
+  charge: Charge | null;
+  error: ProviderErrorInfo | null;
+}
+
+const COLUMNS = `id, run_id, task_id, trace_id, reservation_id, provider, model, operation, status, start_seq, started_at_ms,
+  deadline_ms, timeout_ms, ended_at_ms, duration_ms, reservation, usage, charge, error`;
+
+const RESERVATION_MEMBERS = ['costMicroUsd', 'requests', 'inputTokens', 'outputTokens'] as const;
+const USAGE_MEMBERS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'reasoningTokens'] as const;
+
+// The same check and the same messages as `InMemoryProviderAttemptLedger`. The two ledgers refuse the same input.
+function requireCounts(amounts: object, where: string, members: readonly string[]): void {
+  if (Array.isArray(amounts)) throw new TypeError(`${where} must be an object that has counts of zero or more.`);
+  for (const member of members) {
+    const value = (amounts as Record<string, unknown>)[member];
+    if (value !== undefined && !isCount(value)) {
+      throw new TypeError(`${where}.${member} must be a count of zero or more, not ${String(value)}.`);
+    }
+  }
+}
+
+function attemptOf(row: AttemptRow): ProviderAttempt {
+  const ended = row.ended_at_ms === null ? {} : { endedAtMs: Number(row.ended_at_ms), durationMs: Number(row.duration_ms) };
+  return {
+    id: row.id,
+    runId: row.run_id,
+    taskId: row.task_id,
+    traceId: row.trace_id,
+    reservationId: row.reservation_id,
+    provider: row.provider,
+    ...(row.model === null ? {} : { model: row.model }),
+    operation: row.operation,
+    startedAtMs: Number(row.started_at_ms),
+    deadlineMs: Number(row.deadline_ms),
+    timeoutMs: Number(row.timeout_ms),
+    reservation: row.reservation,
+    status: row.status,
+    ...ended,
+    ...(row.usage === null ? {} : { usage: row.usage }),
+    ...(row.charge === null ? {} : { charge: row.charge }),
+    ...(row.error === null ? {} : { error: row.error }),
+  };
+}
+
+/**
+ * The provider-attempt ledger on PostgreSQL (spec.md §7.2, §8.1). It has the operations and the records of
+ * `InMemoryProviderAttemptLedger`, and its records survive a restart of the process.
+ *
+ * - `startAttempt` commits the attempt with its reservation before it returns. An adapter sends a request only after
+ *   that, so a call without a record spends nothing. The attempt stays `pending` between `startAttempt` and
+ *   `finishAttempt`.
+ * - An attempt settles once: a second `finishAttempt` refuses and changes nothing.
+ * - After a restart, an attempt that is still `pending` stays `pending` with its reservation. The ledger changes an
+ *   attempt only through `startAttempt` and `finishAttempt`. So the budget stays conservative: `summarize` counts the
+ *   reservation of the attempt in `pendingReservationMicroUsd`, and it counts no charge for it. An attempt whose
+ *   process ended can still settle with `finishAttempt`.
+ */
+export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
+  constructor(private readonly store: PostgresStore) {}
+
+  async startAttempt(input: AttemptStart): Promise<ProviderAttempt> {
+    requireCounts(input.reservation as object, 'reservation', RESERVATION_MEMBERS);
+    const { reservation, model } = input;
+    return this.store.transaction(async (tx) => {
+      // The identifier has the number of the attempt in the order of all attempts. `start_seq` of a run gives that order.
+      const inserted = await tx.query<AttemptRow>(
+        `with slot as (select nextval('provider_attempt_seq') as n)
+         insert into provider_attempts (id, start_seq, run_id, owner_id, task_id, trace_id, reservation_id, provider, model,
+           operation, status, started_at_ms, deadline_ms, timeout_ms, reservation)
+         select 'att_' || slot.n::text, slot.n, r.id, r.owner_id, $3, $4, $5, $6, $7, $8, 'pending', $9::bigint, $10::bigint,
+           $11::bigint, $12::jsonb
+         from slot
+         cross join research_runs r
+         where r.id = $2 and ${OWNED_RUN}
+         returning ${COLUMNS}`,
+        [
+          tx.owner,
+          input.runId,
+          input.taskId,
+          input.traceId,
+          input.reservationId,
+          input.provider,
+          model ?? null,
+          input.operation,
+          input.startedAtMs,
+          input.deadlineMs,
+          input.timeoutMs,
+          JSON.stringify({ ...reservation }),
+        ],
+      );
+      const row = inserted.rows[0];
+      // The run does not exist, or it belongs to another owner than the store. Nothing was recorded.
+      if (row === undefined) {
+        throw new PersistenceError(
+          'not_found',
+          `The attempt ledger did not record the call, because run "${input.runId}" does not exist for this store.`,
+        );
+      }
+      return attemptOf(row);
+    });
+  }
+
+  async finishAttempt(id: Id, outcome: AttemptOutcome): Promise<ProviderAttempt> {
+    return this.store.transaction(async (tx) => {
+      // The row lock makes two callers settle an attempt once: the second caller reads the status that the first wrote.
+      const locked = await tx.query<AttemptRow>(
+        `select ${COLUMNS} from provider_attempts where id = $2 and ${OWNED} for update`,
+        [tx.owner, id],
+      );
+      const current = locked.rows[0];
+      if (current === undefined) throw new PersistenceError('not_found', `No provider attempt has the id "${id}".`);
+      if (current.status !== 'pending') {
+        throw new PersistenceError('conflict', `Provider attempt "${id}" is already ${current.status}. An attempt settles once.`);
+      }
+      if (outcome.usage !== undefined) requireCounts(outcome.usage as object, 'usage', USAGE_MEMBERS);
+      if (!isCount(outcome.charge.costMicroUsd)) {
+        throw new TypeError(`charge.costMicroUsd must be a count of zero or more, not ${String(outcome.charge.costMicroUsd)}.`);
+      }
+      const durationMs = Math.max(0, outcome.endedAtMs - Number(current.started_at_ms));
+      const updated = await tx.query<AttemptRow>(
+        `update provider_attempts
+         set status = $3, ended_at_ms = $4::bigint, duration_ms = $5::bigint, usage = $6::jsonb, charge = $7::jsonb,
+           error = $8::jsonb
+         where id = $2 and ${OWNED}
+         returning ${COLUMNS}`,
+        [
+          tx.owner,
+          id,
+          outcome.status,
+          outcome.endedAtMs,
+          durationMs,
+          outcome.usage === undefined ? null : JSON.stringify(outcome.usage),
+          JSON.stringify(outcome.charge),
+          'error' in outcome ? JSON.stringify(outcome.error) : null,
+        ],
+      );
+      return attemptOf(updated.rows[0]);
+    });
+  }
+
+  async getAttempt(id: Id): Promise<ProviderAttempt | null> {
+    const result = await this.store.query<AttemptRow>(
+      `select ${COLUMNS} from provider_attempts where id = $2 and ${OWNED}`,
+      [this.store.owner, id],
+    );
+    return result.rows[0] === undefined ? null : attemptOf(result.rows[0]);
+  }
+
+  async listAttempts(runId: Id): Promise<ProviderAttempt[]> {
+    const result = await this.store.query<AttemptRow>(
+      `select ${COLUMNS} from provider_attempts where run_id = $2 and ${OWNED} order by start_seq`,
+      [this.store.owner, runId],
+    );
+    return result.rows.map(attemptOf);
+  }
+
+  async summarize(runId: Id): Promise<UsageSummary> {
+    return usageSummaryOf(await this.listAttempts(runId));
+  }
+}

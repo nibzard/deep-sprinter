@@ -1,0 +1,233 @@
+import type { Pool } from 'pg';
+import type { FindingCard } from '../../research/evidence/index';
+import type { Id, ResearchRun } from '../../research/runs/index';
+import type {
+  CreateRunOutcome,
+  EventRecords,
+  EvidenceRecords,
+  NewRunRecord,
+  ReportRecords,
+  RunCursor,
+  RunRecords,
+  RunStore,
+  RunView,
+  StoredTask,
+  TaskIntent,
+  TaskRecords,
+} from '../../service/index';
+import { PersistenceError } from '../errors';
+import { OWNED } from './internal';
+import type { CoordinatorPatch, CoordinatorRecords, CoordinatorState, StoredRun } from './runs';
+import { PostgresStore } from './store';
+
+function viewOf(stored: StoredRun, cards: readonly FindingCard[]): RunView {
+  return {
+    run: stored.run,
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+    eventWatermark: stored.eventWatermark,
+    cards,
+  };
+}
+
+/** The text of the event that wakes the coordinator of a run. The first event of a name wins, so each wake generation has its own name. */
+export function wakeEventName(runId: string, generation: number): string {
+  return `wake:${runId}:${generation}`;
+}
+
+const OPEN_RUNS_PAGE_SIZE = 50;
+
+/** The statement of Absurd 0.5.1 that emits an event, as the migration `0002` defines it. */
+const EMIT_EVENT = `select absurd.emit_event($1::text, $2::text, $3::jsonb)`;
+
+/** `true` when the database ended a statement because the lock timeout passed (SQLSTATE `55P03`). */
+export function isLockTimeout(error: unknown): boolean {
+  if (!(error instanceof PersistenceError) || error.code !== 'unavailable') return false;
+  return (error.cause as { code?: unknown } | undefined)?.code === '55P03';
+}
+
+export interface PostgresRunStoreOptions {
+  /**
+   * The name of the queue of the coordinator. When it is set, the store emits the wake event of the run in the
+   * transaction that records the outcome of a task (spec.md §7.1). The coordinator waits for that event between its
+   * rounds.
+   */
+  signalQueue?: string;
+}
+
+/**
+ * The adapter of the port `RunStore` of the service on PostgreSQL (spec.md §3.2: "PostgreSQL ... implement those
+ * interfaces"). The adapter has no rule of its own: it gives the use cases the records of `PostgresStore`.
+ *
+ * - A view reads the run row before the cards. The watermark of the view is then not above its cards (spec.md §8.2).
+ * - `forOwner` gives the store of one owner. Each statement of that store reads and writes the runs of that owner only.
+ * - `transaction` runs its work on one connection and in one transaction of `PostgresStore`.
+ */
+export class PostgresRunStore implements RunStore {
+  readonly runs: RunRecords;
+  readonly events: EventRecords;
+  readonly evidence: EvidenceRecords;
+  readonly reports: ReportRecords;
+  readonly tasks: TaskRecords;
+  /**
+   * The cursor of the coordinator on the run row. It is not a part of the port `RunStore`: only the kernel and the
+   * reconciler of the worker (`src/worker`) use it.
+   */
+  readonly coordinator: CoordinatorRecords;
+
+  private constructor(
+    private readonly store: PostgresStore,
+    private readonly signalQueue: string | null,
+  ) {
+    this.runs = {
+      create: async (input: NewRunRecord): Promise<CreateRunOutcome> => {
+        const created = await this.store.runs.create(input);
+        if (created.outcome === 'conflict') return { outcome: 'conflict' };
+        return { outcome: created.outcome, stored: await this.viewOf(created.stored) };
+      },
+      find: async (runId: Id): Promise<RunView | null> => {
+        const stored = await this.store.runs.find(runId);
+        return stored === null ? null : this.viewOf(stored);
+      },
+      list: async ({ limit, before }: { limit: number; before?: RunCursor }) => {
+        const page = await this.store.runs.list({ limit, before });
+        // One statement reads the cards of the page.
+        const cards = await this.store.evidence.cardsOf(page.runs.map((stored) => stored.run.id));
+        return {
+          runs: page.runs.map((stored) => viewOf(stored, cards.get(stored.run.id) ?? [])),
+          nextBefore: page.nextBefore,
+        };
+      },
+      lock: async (runId: Id): Promise<RunView> => this.viewOf(await this.store.runs.lock(runId)),
+      update: async (runId: Id, mutate: (run: ResearchRun) => ResearchRun) => {
+        const { before, after } = await this.store.runs.revise(runId, mutate);
+        const cards = (await this.store.evidence.cardsOf([runId])).get(runId) ?? [];
+        return { before: viewOf(before, cards), after: viewOf(after, cards) };
+      },
+      delete: async (runId: Id): Promise<void> => {
+        await this.store.runs.delete(runId);
+      },
+    };
+    this.events = {
+      append: (runId, payloads, { at }) => this.store.events.append(runId, payloads, { at }),
+      listAfter: (runId, afterSeq, limit) => this.store.events.listAfter(runId, afterSeq, limit),
+    };
+    this.evidence = {
+      loadLedger: (runId) => this.store.evidence.loadLedger(runId),
+      saveLedger: async (ledger) => {
+        await this.store.evidence.saveLedger(ledger);
+      },
+      saveCaptures: async (runId, captures) => {
+        await this.store.evidence.saveCaptures(runId, captures);
+      },
+      listSources: (runId) => this.store.evidence.listSources(runId),
+      findContent: (runId, sourceId) => this.store.evidence.findContent(runId, sourceId),
+    };
+    this.reports = {
+      saveReport: (artifact) => this.store.artifacts.saveReport(artifact),
+      findLatestReport: (runId) => this.store.artifacts.findLatestReport(runId),
+      saveReportDraft: (draft) => this.store.artifacts.saveDraft(draft),
+      findLatestDraft: (runId) => this.store.artifacts.findLatestDraft(runId),
+    };
+    this.tasks = {
+      admit: (intent: TaskIntent) => this.store.tasks.admit(intent),
+      get: (runId, taskKey) => this.store.tasks.get(runId, taskKey),
+      list: (runId, options) => this.store.tasks.list(runId, options),
+      listOpen: (options) => this.store.tasks.listOpen(options),
+      listSucceededAfter: (runId, afterSeq, limit) => this.store.tasks.listSucceededAfter(runId, afterSeq, limit),
+      markDispatched: (runId, taskKey, dispatch) => this.store.tasks.markDispatched(runId, taskKey, dispatch),
+      start: (runId, taskKey) => this.store.tasks.start(runId, taskKey),
+      // The outcome of a task and its wake event commit together. The coordinator reads the outcomes above its cursor
+      // before it waits for the event of a generation, so no completion is lost between the two.
+      complete: (runId, taskKey, result) => this.endTask(runId, taskKey, (tx) => tx.tasks.complete(runId, taskKey, result)),
+      fail: (runId, taskKey, error) => this.endTask(runId, taskKey, (tx) => tx.tasks.fail(runId, taskKey, error)),
+      cancel: (runId, taskKey) => this.store.tasks.cancel(runId, taskKey),
+    };
+    this.coordinator = {
+      get: async (runId) => (await this.store.runs.find(runId))?.coordinator ?? null,
+      set: async (runId: Id, patch: CoordinatorPatch): Promise<CoordinatorState> => {
+        // A member that the patch does not name keeps its value.
+        const named = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+        return this.store.runs.setCoordinator(runId, named);
+      },
+      take: async (runId, beforeCommit): Promise<CoordinatorState | null> => {
+        try {
+          return await this.store.runs.takeCoordinatorEpoch(runId, beforeCommit);
+        } catch (error) {
+          // Another writer holds the lock of the run row for longer than the wait. Nothing changed.
+          if (isLockTimeout(error)) return null;
+          throw error;
+        }
+      },
+      withoutCoordinator: async (options) =>
+        (await this.store.runs.listWithoutCoordinator(options?.limit ?? OPEN_RUNS_PAGE_SIZE)).map((stored) => stored.run.id),
+    };
+  }
+
+  static open(pool: Pool, options: PostgresRunStoreOptions = {}): PostgresRunStore {
+    return new PostgresRunStore(PostgresStore.open(pool), options.signalQueue ?? null);
+  }
+
+  /** The work receives a store of this class, bound to the transaction. The work can then use `coordinator` in it. */
+  transaction<T>(work: (tx: PostgresRunStore) => Promise<T>): Promise<T> {
+    return this.store.transaction((tx) => work(new PostgresRunStore(tx, this.signalQueue)));
+  }
+
+  /**
+   * Runs the work in one transaction that holds the write lock of the run row from its first statement. What the work
+   * reads in that transaction includes each change that a writer before it committed. The worker uses it to decide and
+   * to write in one step (spec.md §7.1).
+   *
+   * The lock waits a short time for another writer. When that time ends, the result is `null` and the store changed
+   * nothing: the caller repeats its step later.
+   */
+  locked<T>(runId: Id, work: (tx: PostgresRunStore) => Promise<T>): Promise<T | null> {
+    return this.store
+      .transaction(async (bound) => {
+        // The statement of the lock timeout and the lock run on the connection of the transaction.
+        await bound.runs.lockWithWait(runId);
+        return work(new PostgresRunStore(bound, this.signalQueue));
+      })
+      .catch((error: unknown) => {
+        // Another writer holds the lock of the run row for longer than the wait. Nothing changed.
+        if (isLockTimeout(error)) return null;
+        throw error;
+      });
+  }
+
+  forOwner(ownerId: Id): RunStore {
+    return new PostgresRunStore(this.store.forOwner(ownerId), this.signalQueue);
+  }
+
+  /**
+   * Records the outcome of a task in one transaction with the event that wakes the coordinator. The run row gives the
+   * completion its sequence, and the statement that takes the row also reads the wake generation: the event has the
+   * name of the generation that the coordinator waits for.
+   */
+  private async endTask(
+    runId: Id,
+    taskKey: string,
+    write: (tx: PostgresStore) => Promise<StoredTask>,
+  ): Promise<StoredTask> {
+    return this.store.transaction(async (tx) => {
+      const task = await write(tx);
+      if (this.signalQueue !== null) await this.signal(tx, runId, taskKey);
+      return task;
+    });
+  }
+
+  private async signal(tx: PostgresStore, runId: Id, taskKey: string): Promise<void> {
+    // The column has an alias, because the name of the field of the row is the name of the column.
+    const result = await tx.query<{ wake_generation: number }>(
+      `select coordinator_wake_generation as wake_generation from research_runs where id = $2 and ${OWNED}`,
+      [tx.owner, runId],
+    );
+    const generation = result.rows[0]?.wake_generation;
+    if (generation === undefined) return;
+    await tx.query(EMIT_EVENT, [this.signalQueue, wakeEventName(runId, generation), JSON.stringify({ taskKey })]);
+  }
+
+  private async viewOf(stored: StoredRun): Promise<RunView> {
+    return viewOf(stored, (await this.store.evidence.cardsOf([stored.run.id])).get(stored.run.id) ?? []);
+  }
+}

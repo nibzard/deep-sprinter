@@ -1,0 +1,81 @@
+{
+  "name": "live-citations",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"checkCitations-3\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a2280685d878ceaf20004ea2af05dd and took 193.7 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "items": [
+          {
+            "statement": "The agency counts a line as reliable at 90 percent or above.",
+            "passage": "On-time performance is the share of trips that arrive within five minutes of the schedule. The agency counts a line as reliable at 90 percent or above."
+          },
+          {
+            "statement": "The agency weights on-time performance at 70 percent.",
+            "passage": "The agency weights on-time performance at 60 percent and headway reliability at 40 percent in its quarterly scorecard."
+          },
+          {
+            "statement": "The bridge opened in 1937.",
+            "passage": "The weather in Lisbon is mild in November, with daytime temperatures near 18 degrees."
+          }
+        ]
+      },
+      "questions": {
+        "item_0_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[0].passage entail state.items[0].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        },
+        "item_1_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[1].passage entail state.items[1].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        },
+        "item_2_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[2].passage entail state.items[2].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "x-typesafe-request-id": "req_01a2280685d878ceaf20004ea2af05dd"
+    },
+    "body": {
+      "model": "jev-1.14.0",
+      "answers": {
+        "item_0_entailed": {
+          "type": "noul",
+          "noul": 0.98
+        },
+        "item_1_entailed": {
+          "type": "noul",
+          "noul": 0.02
+        },
+        "item_2_entailed": {
+          "type": "noul",
+          "noul": 0.01
+        }
+      },
+      "usage": {
+        "input_tokens": 655,
+        "output_tokens": 67
+      }
+    }
+  }
+}

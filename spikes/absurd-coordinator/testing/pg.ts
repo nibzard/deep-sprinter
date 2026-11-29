@@ -1,0 +1,489 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { registerCleanup, resourcePrefix, sh } from "./resources";
+
+/** A database that only this test process uses. `url` connects to it. */
+export interface PrivateDatabase {
+  name: string;
+  url: string;
+  /** The URL of the server. Its connections create and drop `name`. */
+  adminUrl: string;
+  /** True when the test started the PostgreSQL server. */
+  ownsServer: boolean;
+  close(): Promise<void>;
+}
+
+export interface PrivateDatabaseOptions {
+  /** A local test server to use instead of a new throwaway cluster. `TEST_DATABASE_URL` is the default. */
+  serverUrl?: string;
+  /** A suffix that tells databases of parallel test files apart. */
+  suffix?: string;
+  /** The time that a new cluster gets to accept its first connection. The default is 20 seconds. */
+  readyTimeoutMs?: number;
+}
+
+const MARKER = "looper-resource-prefix";
+const OWNER = "looper-resource";
+
+/** A connection URL of a local test server. With it, the test needs no PostgreSQL server binaries. */
+const SERVER_VARIABLE = "TEST_DATABASE_URL";
+const SERVER_READY_MS = 20_000;
+const CLUSTER_READY_MS = 20_000;
+/** The lines at the end of the log of the postmaster that the error of a cluster that does not start has. */
+const LOG_TAIL_LINES = 20;
+/** A fast shutdown of a postmaster: it stops each child process at once, and it does not wait for its clients. */
+const FAST_SHUTDOWN = "SIGINT";
+// The Looper cleanup has a limit of 30 seconds, so a connection must not wait longer.
+export const ADMIN_CONNECT_MS = 5_000;
+/**
+ * The time that one statement which creates or drops a database can wait in a stall of the disk.
+ *
+ * Each `drop database` of a database that exists forces a checkpoint of PostgreSQL, and the statement waits for
+ * the end of that checkpoint. A stall of the disk of the worker machine makes that wait long: one checkpoint took
+ * 32.019 seconds on 2026-11-28. A test or a hook gives this time to each of its statements which create or drop
+ * a database.
+ */
+export const STALL_MS = 60_000;
+/** The first version of PostgreSQL that has the strategy `wal_log` for `create database`. */
+const WAL_LOG_VERSION = 150_000;
+/** Drops a private database for the Looper cleanup script. */
+const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
+/** Hosts of this machine: a socket directory, a loopback address, or `localhost`. */
+const LOCAL_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function freePort(): Promise<number> {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = server.port ?? 0;
+  await server.stop(true);
+  if (port === 0) throw new Error("the system gave no free port");
+  return port;
+}
+
+/** The directory of the PostgreSQL server binaries of this machine. Null when the machine has none. */
+export function postgresBinDir(): string | null {
+  const override = process.env.SPIKE_PG_BIN;
+  if (override) return override;
+  const root = "/usr/lib/postgresql";
+  if (!existsSync(root)) return null;
+  const versions = readdirSync(root).sort((a, b) => Number(a) - Number(b));
+  for (const version of versions.reverse()) {
+    const dir = join(root, version, "bin");
+    if (existsSync(join(dir, "initdb")) && existsSync(join(dir, "postgres"))) return dir;
+  }
+  return null;
+}
+
+/** The connection URL of the test server in `TEST_DATABASE_URL`. Empty when the variable is empty. */
+function serverFromEnvironment(): string {
+  return process.env.TEST_DATABASE_URL?.trim() ?? "";
+}
+
+/** The URL for an error message. The password is not shown. */
+function displayUrl(url: URL): string {
+  if (url.password) url.password = "***";
+  return url.toString();
+}
+
+/**
+ * Checks the URL of the test server and returns it.
+ *
+ * The server must be on this machine, because the test creates and drops a database on it. `pg`
+ * takes the host from the URL, from the `host` parameter of the URL, or from `PGHOST`. The check
+ * reads the host from `pg`, so none of the three can point to another host.
+ */
+function checkServerUrl(connectionString: string): URL {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    throw new Error(`${SERVER_VARIABLE} is not a connection URL. Use postgresql://USER:PASSWORD@127.0.0.1:PORT/DATABASE`);
+  }
+  if (url.protocol !== "postgresql:" && url.protocol !== "postgres:") {
+    throw new Error(`${SERVER_VARIABLE} must start with postgresql://`);
+  }
+  const { host } = new pg.Client({ connectionString });
+  const local = String(host).split(",").every((entry) => LOCAL_HOSTS.has(entry.trim()) || entry.trim().startsWith("/"));
+  if (!local) {
+    throw new Error(`The spike creates and drops a private database, so the test server must be local: ${displayUrl(url)}`);
+  }
+  return url;
+}
+
+/**
+ * Waits until the server accepts a connection. `stopped` returns the reason why the server ended. A postmaster
+ * that ended cannot accept a connection later, so the wait stops at once.
+ */
+async function waitForServer(connectionString: string, timeoutMs: number, stopped?: () => string | undefined): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = new Error(`PostgreSQL did not accept a connection in ${timeoutMs} ms`);
+  while (Date.now() < deadline) {
+    const client = new pg.Client({ connectionString, connectionTimeoutMillis: 2_000 });
+    try {
+      await client.connect();
+      await client.end();
+      return;
+    } catch (error) {
+      lastError = error;
+      await client.end().catch(() => {});
+      const reason = stopped?.();
+      if (reason) throw new Error(reason, { cause: error });
+      await sleep(100);
+    }
+  }
+  throw new Error(`PostgreSQL is not ready: ${String(lastError)}`, { cause: lastError });
+}
+
+/** The last lines of the log of a postmaster. */
+function logTail(path: string): string {
+  const text = existsSync(path) ? readFileSync(path, "utf8").trimEnd() : "";
+  return text ? text.split("\n").slice(-LOG_TAIL_LINES).join("\n") : "(the log is empty)";
+}
+
+interface OwnCluster {
+  dir: string;
+  dataDir: string;
+  port: number;
+  adminUrl: string;
+  child: ChildProcess;
+  pid: number;
+}
+
+/** Stops a server that runs from `dataDir` and removes the directory, when the marker matches. */
+function stopClusterAtPath(dir: string, dataDir: string, prefix: string): void {
+  const marker = join(dir, MARKER);
+  if (!existsSync(marker) || readFileSync(marker, "utf8").trim() !== prefix) return;
+  const pidFile = join(dataDir, "postmaster.pid");
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, "utf8").split("\n")[0]);
+    const cmdline = `/proc/${pid}/cmdline`;
+    if (Number.isInteger(pid) && pid > 1 && existsSync(cmdline) && readFileSync(cmdline).includes(dataDir)) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // The server already stopped.
+      }
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && existsSync(`/proc/${pid}`)) {
+        sleepSync(50);
+      }
+      try {
+        if (existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
+      } catch {
+        // The server already stopped.
+      }
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Starts a throwaway cluster under its own directory. `name` tells the clusters of test files apart. The cluster
+ * listens on `127.0.0.1` only. When it does not start, its processes stop, its directory goes, and the error has
+ * the last lines of the log of the postmaster.
+ */
+async function startOwnCluster(prefix: string, logDir: string, name: string, readyTimeoutMs: number): Promise<OwnCluster> {
+  const bin = postgresBinDir();
+  if (!bin) {
+    throw new Error(
+      "The Absurd coordinator spike needs PostgreSQL. Set TEST_DATABASE_URL to a local test server, " +
+        "or install the PostgreSQL server binaries (for example /usr/lib/postgresql/16/bin).",
+    );
+  }
+  const dir = join(logDir, `${name}-pg`);
+  const dataDir = join(dir, "data");
+  stopClusterAtPath(dir, dataDir, prefix);
+  // `stopClusterAtPath` removed the directory of an earlier run of this operation. A directory that is still there
+  // has no marker of this operation, so the helper must leave it there.
+  const directoryToKeep = existsSync(dir);
+
+  registerCleanup(
+    `${name}-pg`,
+    `
+_absurd_pg_dir=${sh(dir)}
+_absurd_pg_data=${sh(dataDir)}
+_absurd_pg_prefix=${sh(prefix)}
+_absurd_pg_marker="$_absurd_pg_dir/${MARKER}"
+# The directory belongs to this operation only when its marker has the resource prefix.
+if [ -f "$_absurd_pg_marker" ] && [ "$(cat "$_absurd_pg_marker")" = "$_absurd_pg_prefix" ]; then
+  if [ -f "$_absurd_pg_data/postmaster.pid" ]; then
+    _absurd_pg_pid="$(head -n 1 "$_absurd_pg_data/postmaster.pid")"
+    if [ -n "$_absurd_pg_pid" ] && [ -e "/proc/$_absurd_pg_pid/cmdline" ] && grep -q -a -F -- "$_absurd_pg_data" "/proc/$_absurd_pg_pid/cmdline"; then
+      kill "$_absurd_pg_pid" 2>/dev/null || true
+      _absurd_pg_wait=0
+      while [ "$_absurd_pg_wait" -lt 50 ] && [ -e "/proc/$_absurd_pg_pid" ]; do
+        sleep 0.2
+        _absurd_pg_wait=$((_absurd_pg_wait + 1))
+      done
+      kill -9 "$_absurd_pg_pid" 2>/dev/null || true
+    fi
+  fi
+  rm -rf -- "$_absurd_pg_dir"
+fi
+`,
+  );
+
+  mkdirSync(dir, { recursive: true });
+  const init = spawnSync(
+    join(bin, "initdb"),
+    ["-D", dataDir, "-U", "postgres", "--auth=trust", "--no-sync", "--no-locale", "-E", "UTF8"],
+    { encoding: "utf8" },
+  );
+  if (init.status !== 0) {
+    if (!directoryToKeep) rmSync(dir, { recursive: true, force: true });
+    // The status is null when the program could not start. `error` then has the reason.
+    const reason = `${init.stderr ?? ""}${init.error?.message ?? ""}`;
+    throw new Error(`initdb failed with status ${init.status}: ${reason}`.slice(0, 2_000));
+  }
+  writeFileSync(join(dir, "initdb.log"), `${init.stdout ?? ""}${init.stderr ?? ""}`);
+  writeFileSync(join(dir, MARKER), `${prefix}\n`);
+
+  const port = await freePort();
+  const log = join(dir, "postgres.log");
+  const logFd = openSync(log, "a");
+  const child = spawn(
+    join(bin, "postgres"),
+    [
+      "-D",
+      dataDir,
+      "-p",
+      String(port),
+      "-c",
+      "listen_addresses=127.0.0.1",
+      // The cluster has no Unix socket, so its directory can have a long path.
+      "-c",
+      "unix_socket_directories=",
+      "-c",
+      "fsync=off",
+      "-c",
+      "synchronous_commit=off",
+      "-c",
+      `max_connections=120`,
+    ],
+    { stdio: ["ignore", logFd, logFd] },
+  );
+  closeSync(logFd);
+  const cluster: OwnCluster = {
+    dir,
+    dataDir,
+    port,
+    adminUrl: `postgresql://postgres@127.0.0.1:${port}/postgres`,
+    child,
+    pid: child.pid ?? 0,
+  };
+  let stopped: string | undefined;
+  child.once("exit", (code, signal) => {
+    stopped = `PostgreSQL stopped at its start with ${signal ? `signal ${signal}` : `exit status ${code}`}.`;
+  });
+  child.once("error", (error) => {
+    stopped = `PostgreSQL did not start: ${error.message}`;
+  });
+  try {
+    await waitForServer(cluster.adminUrl, readyTimeoutMs, () => stopped);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const tail = logTail(log);
+    await stopOwnCluster(cluster);
+    throw new Error(`The throwaway PostgreSQL cluster does not start. ${reason}\nLast lines of the log of the postmaster:\n${tail}`, {
+      cause: error,
+    });
+  }
+  return cluster;
+}
+
+/** Stops a cluster of this test and removes its directory. */
+async function stopOwnCluster(cluster: OwnCluster): Promise<void> {
+  const { child, pid } = cluster;
+  if (pid && existsSync(`/proc/${pid}`)) {
+    try {
+      child.kill(FAST_SHUTDOWN);
+    } catch {
+      // The server already stopped.
+    }
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && existsSync(`/proc/${pid}`)) await sleep(25);
+    try {
+      if (existsSync(`/proc/${pid}`)) child.kill("SIGKILL");
+    } catch {
+      // The server already stopped.
+    }
+  }
+  rmSync(cluster.dir, { recursive: true, force: true });
+}
+
+async function withAdmin<T>(adminUrl: string, run: (client: pg.Client) => Promise<T>): Promise<T> {
+  // The timeout stops a wait on a server that stopped. The cleanup of an interrupted test uses it.
+  const client = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: ADMIN_CONNECT_MS });
+  await client.connect();
+  try {
+    return await run(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ownerOf(client: pg.Client, name: string): Promise<string | null> {
+  const result = await client.query<{ owner: string | null }>(
+    `select shobj_description(oid, 'pg_database') as owner from pg_database where datname = $1`,
+    [name],
+  );
+  return result.rows[0]?.owner ?? null;
+}
+
+/** Drops the private database `name` on a connection to its server, when the owner comment is `owner`. */
+export async function dropPrivateDatabase(client: pg.Client, name: string, owner: string): Promise<void> {
+  if ((await ownerOf(client, name)) === owner) await client.query(`drop database if exists "${name}" with (force)`);
+}
+
+/**
+ * True when no PostgreSQL server answers at the address, so a private database there is out of
+ * reach. A server that answers refuses with a code of five characters, for example `28P01`.
+ */
+export function isServerGone(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code);
+}
+
+/**
+ * The cleanup block for a database on a server that stays up. An interrupted test leaves that
+ * database. The block runs the drop entry, which needs Bun and no PostgreSQL client tool.
+ */
+function databaseCleanupBlock(adminUrl: string, name: string, owner: string): string {
+  return `
+# The database ${name} stays on the test server when a test stops before its end.
+# The entry drops it only when the owner comment of the database names this operation.
+_absurd_drop=${sh(DROP_ENTRY)}
+if [ -f "$_absurd_drop" ]; then
+  command -v bun >/dev/null 2>&1 || export PATH="\${HOME:-}/.bun/bin:$PATH"
+  bun "$_absurd_drop" --server ${sh(adminUrl)} --database ${sh(name)} --owner ${sh(owner)} || true
+fi
+`;
+}
+
+/**
+ * The statement that creates the database `name`. `serverVersion` is the number of `server_version_num`.
+ *
+ * PostgreSQL 15 and later write the template database to the write-ahead log with the strategy `wal_log`, so
+ * they copy no file. The copy of the files forces checkpoints, and the statement waits for their end. A stall
+ * of the disk makes that wait long. An older server has no strategy and copies the files.
+ */
+export function createDatabaseStatement(name: string, serverVersion: number): string {
+  return serverVersion >= WAL_LOG_VERSION ? `create database "${name}" with strategy = wal_log` : `create database "${name}"`;
+}
+
+/** The number of the version of the server, for example 160015 for PostgreSQL 16.15. */
+async function serverVersion(client: pg.Client): Promise<number> {
+  const result = await client.query<{ version: number }>("select current_setting('server_version_num')::int as version");
+  return result.rows[0].version;
+}
+
+/**
+ * Creates a database with a name that starts with the resource prefix.
+ *
+ * The server is `options.serverUrl`, or else the server in `TEST_DATABASE_URL`. That server must be
+ * on this machine. With a server, only the database is private, and `close` drops it. Without a
+ * server, a throwaway PostgreSQL cluster starts under the temporary directory. Cleanup is
+ * registered before each resource is created.
+ *
+ * When a statement fails after the cluster started, the helper stops the cluster and removes its
+ * directory. The error is the error of the statement.
+ */
+export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}): Promise<PrivateDatabase> {
+  const prefix = resourcePrefix();
+  const name = `${prefix}_${options.suffix ?? "absurd"}`.slice(0, 63);
+  const owner = `${OWNER}:${prefix}`;
+
+  let cluster: OwnCluster | null = null;
+  let adminUrl = options.serverUrl ?? serverFromEnvironment();
+  if (!adminUrl) {
+    cluster = await startOwnCluster(
+      prefix,
+      process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir(),
+      name,
+      options.readyTimeoutMs ?? CLUSTER_READY_MS,
+    );
+    adminUrl = cluster.adminUrl;
+  } else {
+    const server = checkServerUrl(adminUrl);
+    registerCleanup(`${name}-db`, databaseCleanupBlock(adminUrl, name, owner));
+    // The server can be a database container that started a moment ago.
+    try {
+      await waitForServer(adminUrl, SERVER_READY_MS);
+    } catch (error) {
+      throw new Error(
+        `The test server ${displayUrl(server)} did not accept a connection in ${SERVER_READY_MS} ms. ` +
+          `Start it, or unset ${SERVER_VARIABLE} so that the test starts a throwaway cluster from the PostgreSQL server binaries.`,
+        { cause: error },
+      );
+    }
+  }
+
+  const url = new URL(adminUrl);
+  url.pathname = `/${name}`;
+  try {
+    await withAdmin(adminUrl, async (client) => {
+      const previous = await ownerOf(client, name);
+      if (previous !== null) {
+        if (previous !== owner) throw new Error(`database ${name} exists and belongs to another operation`);
+        await client.query(`drop database "${name}" with (force)`);
+      }
+      await client.query(createDatabaseStatement(name, await serverVersion(client)));
+      await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
+      // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
+      // makes each wake as slow as the disk. The setting ends with the database.
+      await client.query(`alter database "${name}" set synchronous_commit = off`);
+    });
+  } catch (error) {
+    // No test receives this cluster, so its `close` cannot stop it. When the stop fails, the error of the
+    // statement must stay the error of the helper. The cleanup block removes what stays.
+    if (cluster) {
+      await stopOwnCluster(cluster).catch((reason: unknown) => console.error(`cannot stop the cluster of ${name}: ${String(reason)}`));
+    }
+    throw error;
+  }
+
+  return {
+    name,
+    url: url.toString(),
+    adminUrl,
+    ownsServer: cluster !== null,
+    async close() {
+      await withAdmin(adminUrl, (client) => dropPrivateDatabase(client, name, owner)).catch((error: unknown) => {
+        if (!cluster) console.error(`cannot drop ${name}: ${String(error)}`);
+      });
+      if (cluster) await stopOwnCluster(cluster);
+    },
+  };
+}
+
+/** Applies the pinned Absurd schema to `database`. */
+export async function applyAbsurdSchema(database: PrivateDatabase, schemaPath: string): Promise<void> {
+  const client = new pg.Client({ connectionString: database.url });
+  await client.connect();
+  try {
+    await client.query(readFileSync(schemaPath, "utf8"));
+    const version = await client.query<{ version: string }>("select absurd.get_schema_version() as version");
+    if (version.rows[0].version !== "0.5.1") {
+      throw new Error(`the schema reports version ${version.rows[0].version}, expected 0.5.1`);
+    }
+  } finally {
+    await client.end();
+  }
+}

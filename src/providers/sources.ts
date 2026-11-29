@@ -1,0 +1,144 @@
+import { createHash } from 'node:crypto';
+import type { SourceSnapshot } from '../research/evidence/index';
+import type { Id } from '../research/runs/index';
+import { ContractValidationError, parseContract, safeParseContract } from '../service/validation/errors';
+import { SourceUrlSchema } from '../service/validation/primitives';
+import { SourceSnapshotSchema } from '../service/validation/schemas';
+import { ProviderError, type ProviderCallSite } from './errors';
+import type { SearchResult } from './index';
+
+export type SourceProvider = SourceSnapshot['provider'];
+export type SourceCaptureType = SourceSnapshot['captureType'];
+
+/**
+ * The link that identifies a document: the parsed form of `url`, without an empty fragment. The URL parser keeps
+ * `?#` at the end of a link, so the empty fragment is removed before the parse. The path, the query and a fragment
+ * with content stay as they are, because they can select another version of the document.
+ */
+export function canonicalizeUrl(url: string): string {
+  return new URL(url.endsWith('#') ? url.slice(0, -1) : url).href;
+}
+
+/** `true` when the contract permits the link of a source: an absolute http or https link without credentials. */
+export function isSourceUrl(value: unknown): value is string {
+  return safeParseContract(SourceUrlSchema, value).success;
+}
+
+/** Why the contract rejects a link of a source. `undefined` when the contract permits the link. */
+export function sourceUrlProblem(value: unknown): string | undefined {
+  const result = safeParseContract(SourceUrlSchema, value);
+  if (result.success) return undefined;
+  return result.error.issues.map((issue) => `${issue.reason}: ${issue.message}`).join('; ');
+}
+
+/** The SHA-256 digest of the text that an adapter captured: 64 lower-case hexadecimal characters. */
+export function contentHashOf(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+export interface ExcerptCaptureInput {
+  readonly runId: Id;
+  /** When the adapter retrieved the excerpt, as an ISO 8601 date-time. */
+  readonly retrievedAt: string;
+  readonly provider: SourceProvider;
+  readonly independenceGroup?: string;
+}
+
+/** The snapshot of a search result: a `search_excerpt` capture whose content hash is the hash of the snippet. */
+export function excerptSnapshotOf(
+  result: SearchResult,
+  capture: ExcerptCaptureInput,
+  site: ProviderCallSite,
+): SourceSnapshot {
+  return createSourceSnapshot(
+    {
+      runId: capture.runId,
+      url: result.url,
+      title: result.title,
+      retrievedAt: capture.retrievedAt,
+      ...(result.publishedAt === undefined ? {} : { publishedAt: result.publishedAt }),
+      provider: capture.provider,
+      captureType: 'search_excerpt',
+      content: result.snippet,
+      ...(capture.independenceGroup === undefined ? {} : { independenceGroup: capture.independenceGroup }),
+    },
+    site,
+  );
+}
+
+/** The identifier of a source: a digest of the canonical link, the capture type and the content hash. */
+export function sourceIdOf(canonicalUrl: string, captureType: SourceCaptureType, contentHash: string): Id {
+  const digest = createHash('sha256').update(`${canonicalUrl}\n${captureType}\n${contentHash}`, 'utf8').digest('hex');
+  return `src_${digest.slice(0, 24)}`;
+}
+
+/** A UTC time in milliseconds as an ISO 8601 date-time, such as `2026-11-28T05:00:00.000Z`. */
+export function isoTimeOf(nowMs: number): string {
+  return new Date(nowMs).toISOString();
+}
+
+function rejectedLink(site: ProviderCallSite, link: unknown, problem: string): ProviderError {
+  return new ProviderError('invalid_response', {
+    ...site,
+    detail: 'source.url',
+    message: `The contract does not permit the source link "${String(link)}": ${problem}`,
+  });
+}
+
+export interface SourceSnapshotInput {
+  readonly runId: Id;
+  /** The link that the adapter retrieved. */
+  readonly url: string;
+  /** The canonical link, when the adapter knows it. Without it, the adapter derives it from `url`. */
+  readonly canonicalUrl?: string;
+  readonly title: string;
+  /** When the adapter captured the content, as an ISO 8601 date-time. */
+  readonly retrievedAt: string;
+  readonly publishedAt?: string;
+  readonly provider: SourceProvider;
+  readonly captureType: SourceCaptureType;
+  /** The text that the adapter captured. The content hash is the hash of this text. */
+  readonly content: string;
+  readonly independenceGroup?: string;
+}
+
+/**
+ * Makes a source snapshot that passes `SourceSnapshotSchema`. Each link must be an absolute http or https link
+ * without credentials. A snapshot is frozen. The content itself stays with the adapter. `contentRef` names where
+ * the adapter keeps it.
+ */
+export function createSourceSnapshot(input: SourceSnapshotInput, site: ProviderCallSite): SourceSnapshot {
+  const urlProblem = sourceUrlProblem(input.url);
+  if (urlProblem !== undefined) {
+    throw rejectedLink(site, input.url, urlProblem);
+  }
+  // The contract validation at the end refuses a `canonicalUrl` of the adapter that it does not permit.
+  const canonicalUrl = input.canonicalUrl ?? canonicalizeUrl(input.url);
+  const contentHash = contentHashOf(input.content);
+  const id = sourceIdOf(canonicalUrl, input.captureType, contentHash);
+  const snapshot = {
+    id,
+    runId: input.runId,
+    url: input.url,
+    canonicalUrl,
+    title: input.title,
+    retrievedAt: input.retrievedAt,
+    ...(input.publishedAt === undefined ? {} : { publishedAt: input.publishedAt }),
+    provider: input.provider,
+    captureType: input.captureType,
+    contentHash,
+    contentRef: `${input.provider}/${id}`,
+    ...(input.independenceGroup === undefined ? {} : { independenceGroup: input.independenceGroup }),
+  };
+  try {
+    return Object.freeze(parseContract(SourceSnapshotSchema, snapshot));
+  } catch (error) {
+    if (!(error instanceof ContractValidationError)) throw error;
+    throw new ProviderError('invalid_response', {
+      ...site,
+      detail: `source.${error.issues[0]?.path || 'id'}`,
+      message: `The contract does not permit the source snapshot: ${error.message}`,
+      cause: error,
+    });
+  }
+}

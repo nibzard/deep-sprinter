@@ -1,0 +1,32 @@
+[
+  {
+    "url": "https://corpus.example.org/guides/decoding-basics",
+    "title": "Decoding basics for small language models",
+    "publishedAt": "2026-10-02T09:00:00.000Z",
+    "independenceGroup": "corpus-guides",
+    "content": "Decoding makes the tokens of an answer one after another. A small language model decodes at an illustrative rate of 900 tokens per second on one stream. The latency of a 1,000-token answer is then at least 1.1 seconds. A batch of requests shares the capacity of the accelerator, so each stream decodes fewer tokens per second. Measure the decode rate under the load of a real run."
+  },
+  {
+    "url": "https://corpus.example.org/guides/latency-targets",
+    "title": "Latency targets for a research run",
+    "publishedAt": "2026-10-05T13:30:00.000Z",
+    "independenceGroup": "corpus-guides",
+    "content": "A research run has a latency target for its first finding and for its final report. The target for the first finding is 3 seconds at the median. Decoding is only one part of the latency of a run. Search, extraction and verification take time too. A run that reaches its target schedules its work so that no stage waits for another stage that is not necessary."
+  },
+  {
+    "url": "https://corpus.example.org/notes/pricing-notes",
+    "title": "Pricing notes for hosted models",
+    "publishedAt": "2026-10-18T08:15:00.000Z",
+    "content": "Pricing notes list the rates that a hosted model states for input tokens and for output tokens. The notes of this document are illustrative, and they are not the rates of a provider. Input tokens usually cost less than output tokens, because an output token needs a decoding step for each token of the answer. A price list applies from its effective date. A price for a future year is a forecast and not a rate. The notes end with a reminder to read the quota headers of each answer, because a quota can end before the budget of a run ends."
+  },
+  {
+    "url": "https://corpus.example.org/guides/decoding-scale",
+    "title": "Decoding at scale",
+    "content": "Decoding at scale needs more than the rate of one stream. A server that hosts a model serves many streams at the same time, and each stream gets a share of the memory bandwidth. An illustrative server decodes 900 tokens per second on one stream and 120 tokens per second on each of 64 streams. The throughput of the server is then 7,680 tokens per second. A scheduler that knows both rates can choose the number of concurrent requests. Too many concurrent requests make each answer slow. Too few requests leave the server idle. Measure the throughput of the server under the load of a real run before a limit is set."
+  },
+  {
+    "url": "https://corpus.example.org/reference/reticulated-python",
+    "title": "Reticulated python",
+    "content": "The reticulated python is a snake without venom. It is the longest snake in an illustrative reference of reptiles, and it grows to a length of more than 6 meters."
+  }
+]

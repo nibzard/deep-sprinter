@@ -3,13 +3,21 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "db:migrate": "bun run src/persistence/migrate.ts",
     "dev:api": "bun run src/api/index.ts",
     "dev:worker": "bun run src/worker/index.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
+    "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test",
+    "verify": "bash scripts/verify.sh"
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "@types/pg": "8.23.1",
+    "absurd-sdk": "0.5.1",
+    "pg": "8.23.1",
     "typescript": "^5.8.2"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
   }
 }

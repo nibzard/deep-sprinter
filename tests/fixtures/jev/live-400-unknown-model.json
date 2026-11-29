@@ -1,0 +1,34 @@
+{
+  "name": "live-400-unknown-model",
+  "source": "Recorded by the live smoke of T034 on 2026-11-29: the probe \"unknown-model-id\" of the script live_smoke.ts, one request with synthetic content. The answer states the request req_01a228068a00781ab6e001c786c6bab2 and took 134.6 ms on the wire.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-9.99.9",
+      "state": {
+        "claim": "Cerebras lists qwen-3.8-27b at $0.99 per million input tokens and $1.49 per million output tokens.",
+        "passage": "Model ID: qwen-3.8-27b. Pricing: $0.99 per million input tokens and $1.49 per million output tokens. Context window: 64K tokens for Free Trial."
+      },
+      "questions": {
+        "relation": {
+          "type": "noul",
+          "instructions": "Does the passage support the claim?"
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 400,
+    "headers": {
+      "x-typesafe-request-id": "req_01a228068a00781ab6e001c786c6bab2"
+    },
+    "body": {
+      "detail": {
+        "error_type": "api_usage_error",
+        "message": "Unknown model: jev-9.99.9"
+      }
+    }
+  }
+}

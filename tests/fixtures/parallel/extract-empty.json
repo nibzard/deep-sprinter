@@ -1,0 +1,43 @@
+{
+  "name": "extract-empty",
+  "source": "Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API: the schemas V1ExtractResponse and ExtractError of the OpenAPI document, with no result. The texts are of this file.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/extract",
+    "body": {
+      "urls": [
+        "https://www.example.com/oversized"
+      ],
+      "advanced_settings": {
+        "full_content": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "extract_id": "extract_3f6e9d2c5b8a4e7f1d0c9b6a3e5f8c2d",
+      "results": [],
+      "errors": [
+        {
+          "url": "https://www.example.com/oversized",
+          "error_type": "fetch_error",
+          "http_status_code": 200,
+          "content": "The file is larger than the limit of the service."
+        }
+      ],
+      "warnings": null,
+      "usage": [
+        {
+          "name": "sku_extract_excerpts",
+          "count": 1
+        }
+      ],
+      "session_id": "session_3f6e9d2c5b8a4e7f1d0c9b6a3e5f8c2d"
+    }
+  }
+}
