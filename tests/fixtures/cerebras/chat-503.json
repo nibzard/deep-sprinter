@@ -1,0 +1,18 @@
+{
+  "name": "chat-503",
+  "source": "Scripted on 2026-11-29. The report of T004 (eval/reports/pre-m1-provider-throughput.md) has no answer with a 5xx status. The body has the form of the error answers that the report quotes, with the status text of HTTP 503.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 503,
+    "body": {
+      "message": "Service temporarily unavailable. Try again later.",
+      "type": "service_unavailable_error",
+      "param": "service",
+      "code": "service_unavailable"
+    }
+  }
+}

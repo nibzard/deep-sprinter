@@ -1,0 +1,18 @@
+{
+  "name": "chat-400-effort",
+  "source": "Recorded by T004 on 2026-11-27: the row `reasoning_effort xhigh` of the table of the section \"Reasoning control\" in eval/reports/pre-m1-provider-throughput.md, section \"Options that the deployed model accepts\".",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "kind": "answer",
+    "status": 400,
+    "body": {
+      "message": "Please fix the api request format. Error due to unsupported reasoning_effort 'xhigh' for this model",
+      "type": "invalid_request_error",
+      "param": "reasoning_effort",
+      "code": "wrong_api_format"
+    }
+  }
+}
