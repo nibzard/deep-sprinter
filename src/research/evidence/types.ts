@@ -1,4 +1,4 @@
-import type { Id, ISODateTime, ResearchPlan, StopReason } from '../runs/index';
+import type { DossierStopReason, Id, ISODateTime, ResearchPlan } from '../runs/index';
 
 /**
  * The status of a claim (the rule `computeStatus` of the upstream ledger):
@@ -187,7 +187,7 @@ export interface ResearchDossier {
   coverage: readonly CoverageEntry[];
   /** The citation index: `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`. The freeze sets it on each dossier that it makes. */
   citations?: readonly Citation[];
-  stopReason: StopReason;
+  stopReason: DossierStopReason;
 }
 
 export type Visual =
@@ -470,7 +470,7 @@ export interface ConsolidationResult {
 
 export interface FreezeInput {
   frozenAt: ISODateTime;
-  stopReason: StopReason;
+  stopReason: DossierStopReason;
 }
 
 export type FreezeResult =

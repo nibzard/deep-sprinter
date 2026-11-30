@@ -1,5 +1,5 @@
 import { consolidate } from './consolidate';
-import type { ResearchPlan, StopReason } from '../runs/index';
+import type { DossierStopReason, ResearchPlan } from '../runs/index';
 import type {
   Citation,
   EvidenceLedger,
@@ -10,8 +10,8 @@ import type {
 import { NOTHING, frozenCopy } from './internal';
 import { isIsoDateTime } from './validate';
 
-/** The stop reasons that a frozen dossier publishes (spec.md §6). The run domain has one more value, `low_expected_value`. */
-export const DOSSIER_STOP_REASONS: readonly StopReason[] = ['sufficient', 'deadline', 'budget', 'user_finalize', 'degraded'];
+/** The stop reasons that a frozen dossier publishes (spec.md §6). */
+export const DOSSIER_STOP_REASONS: readonly DossierStopReason[] = ['sufficient', 'deadline', 'budget', 'user_finalize', 'degraded'];
 
 function invalid(path: string, message: string): FreezeResult {
   return {
@@ -50,7 +50,7 @@ export function freezeDossier(ledger: EvidenceLedger, input: FreezeInput): Freez
   if (!isIsoDateTime(input?.frozenAt)) {
     return invalid('frozenAt', 'The freeze time is not an ISO 8601 date-time with a time zone.');
   }
-  if (!DOSSIER_STOP_REASONS.includes(input.stopReason as StopReason)) {
+  if (!DOSSIER_STOP_REASONS.includes(input.stopReason)) {
     return invalid('stopReason', 'The stop reason is not a stop reason of a dossier.');
   }
   const frozen = ledger.dossier;

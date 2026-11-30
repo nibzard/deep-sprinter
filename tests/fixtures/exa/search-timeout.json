@@ -1,0 +1,19 @@
+{
+  "name": "search-timeout",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the case of a call that the limit of the adapter ends. The provider sent nothing, so the file keeps no body. The quickstart of the Search API states about one second for the type `auto`, and the page of pricing states 4 to 15 seconds for the type `deep`.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "recent techniques for improving retrieval in RAG systems",
+      "type": "auto",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "no-answer",
+    "cause": "The provider gave no answer before the limit of the adapter ended the call."
+  }
+}

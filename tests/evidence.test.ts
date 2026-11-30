@@ -62,7 +62,7 @@ import {
   type SourceTier,
   type SupportLevel,
 } from '../src/research/evidence/index';
-import type { ResearchPlan, StopReason } from '../src/research/runs/index';
+import type { DossierStopReason, ResearchPlan, StopReason } from '../src/research/runs/index';
 
 // `bun run typecheck` fails when a type of the evidence domain drifts apart from a type of this file.
 type ExpectTrue<Check extends true> = Check;
@@ -70,7 +70,10 @@ type SameType<Left, Right> = [Left] extends [Right] ? ([Right] extends [Left] ? 
 type _ClaimStatusParity = ExpectTrue<SameType<ClaimStatus, (typeof CLAIM_STATUSES)[number]>>;
 type _StopReasonParity = ExpectTrue<SameType<StopReason, (typeof STOP_REASONS)[number]>>;
 type _CardEventIsRunEvent = ExpectTrue<CardEvent extends RunEventPayload ? true : false>;
-type _DossierStopReason = ExpectTrue<SameType<ResearchDossier['stopReason'], StopReason>>;
+type _DossierStopReason = ExpectTrue<SameType<ResearchDossier['stopReason'], DossierStopReason>>;
+type _FreezeInputStopReason = ExpectTrue<SameType<FreezeInput['stopReason'], DossierStopReason>>;
+// A dossier publishes each stop reason of a run except `low_expected_value` (spec.md §6).
+type _DossierStopReasons = ExpectTrue<SameType<DossierStopReason, Exclude<StopReason, 'low_expected_value'>>>;
 
 const RUN = 'run_bridge_toll';
 const QUESTION = 'What does it cost to cross the Golden Gate Bridge?';
@@ -2726,8 +2729,8 @@ describe('freeze: acceptance 8', () => {
   });
 
   test('each stop reason of a dossier is valid, and a ledger without a plan freezes with an empty plan', () => {
-    // The dossier publishes each stop reason of the service contract, and not the reason that stops a run for its low value.
-    expect([...DOSSIER_STOP_REASONS]).toEqual([...STOP_REASONS]);
+    // The dossier publishes each stop reason of the contract except the one that stops a run for its low value (spec.md §6).
+    expect([...DOSSIER_STOP_REASONS]).toEqual([...STOP_REASONS].filter((reason) => reason !== 'low_expected_value'));
     expect(DOSSIER_STOP_REASONS).not.toContain('low_expected_value');
     for (const stopReason of DOSSIER_STOP_REASONS) {
       const result = freezeDossier(commit(newLedger(), TOLL_CONTRIBUTION).ledger, { frozenAt: FROZEN_AT, stopReason });

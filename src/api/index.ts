@@ -1,11 +1,16 @@
 import type { RunCapabilities } from '../research/runs/index';
+import type { ResearchService } from '../service/index';
 import { API_KEY_VARIABLE, type ApiAuth } from './auth';
 import { problemResponse } from './problems';
+import { problemOf } from './responses';
 import { dispatchRequest } from './router';
 import { createRouteHandlers } from './routes';
 
 export interface ApiHandlerOptions {
+  /** The capabilities of the deployment. The service is the source of them when it is present. */
   capabilities?: RunCapabilities;
+  /** The research service. Without it, each operation of the runs answers `501 not_implemented`. */
+  service?: ResearchService;
   /** The API key of the deployment. `null` serves an open API. Omit it to read `DEEP_SPRINTER_API_KEY`. */
   apiKey?: string | null;
   /** A value of `production` requires an API key. Default: `NODE_ENV`. */
@@ -38,7 +43,7 @@ function resolveAuth(options: ApiHandlerOptions): ApiAuth {
 }
 
 export function createApiHandler(options: ApiHandlerOptions = {}) {
-  const handlers = createRouteHandlers(options.capabilities ?? DEFAULT_CAPABILITIES);
+  const handlers = createRouteHandlers(options.capabilities ?? DEFAULT_CAPABILITIES, options.service);
   const auth = resolveAuth(options);
 
   return async function handleRequest(request: Request): Promise<Response> {
@@ -46,7 +51,7 @@ export function createApiHandler(options: ApiHandlerOptions = {}) {
     try {
       return await dispatchRequest(request, url, handlers, auth);
     } catch (error) {
-      return problemResponse(error, url.pathname);
+      return problemResponse(problemOf(error), url.pathname);
     }
   };
 }

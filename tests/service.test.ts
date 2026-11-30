@@ -1461,19 +1461,21 @@ describe('the research service', () => {
       }
     });
 
-    test('the service returns a stop reason of the run only when the contract publishes it', async () => {
+    test('each use case of a client returns a run that stopped for low expected value, and its stop reason', async () => {
       const r = rig();
-      const run = await create(r);
+      const input: CreateRunInput = { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY };
+      const run = await r.service.createRun(OWNER, input);
       await r.service.advanceRun(run.id, { to: 'researching' });
       await r.service.stopResearch(run.id, { reason: 'low_expected_value' });
-      if ((STOP_REASONS as readonly string[]).includes('low_expected_value')) {
-        await expect(r.service.getRun(OWNER, run.id)).resolves.toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
-        return;
-      }
-      // The contract has five stop reasons. The service refuses the snapshot until the contract has the sixth.
-      const refusal = await refusalOf(() => r.service.getRun(OWNER, run.id));
-      expect(refusal.code).toBe('internal_error');
-      expect(refusal.issues).toContainEqual(expect.objectContaining({ path: 'stopReason', reason: 'invalid_value' }));
+      const stopped = { id: run.id, status: 'synthesizing', stopReason: 'low_expected_value' };
+      expect(await r.service.getRun(OWNER, run.id)).toMatchObject(stopped);
+      // A repeated create request returns the run as it is now.
+      expect(await r.service.createRun(OWNER, input)).toMatchObject(stopped);
+      expect((await r.service.listRuns(OWNER)).runs).toEqual([expect.objectContaining(stopped)]);
+      expect(await r.service.finalizeRun(OWNER, run.id)).toMatchObject(stopped);
+      // A cancel ends the run, and the run keeps the reason why its research stopped.
+      expect(await r.service.cancelRun(OWNER, run.id)).toMatchObject({ id: run.id, status: 'cancelled', stopReason: 'low_expected_value' });
+      expect([...STOP_REASONS]).toEqual([...RUN_STOP_REASONS]);
     });
 
     test('illegal_transition is a typed error of the service', async () => {
@@ -2118,7 +2120,7 @@ describe('the research service', () => {
       const refusal = await refusalOf(() => r.service.freezeDossier(run.id, { stopReason: 'low_expected_value' as never }));
       expect([refusal.code, refusal.path]).toEqual(['invalid_freeze', 'stopReason']);
       expect((await storedLedger(r, run.id)).dossier).toBeUndefined();
-      // The dossier has the five stop reasons of the contract, and the run domain has one more.
+      // The dossier has the five stop reasons of spec.md §6. The contract of a run has six, and each one of a dossier is in it.
       expect(DOSSIER_STOP_REASONS).not.toContain('low_expected_value');
       expect(DOSSIER_STOP_REASONS).toHaveLength(5);
       for (const reason of DOSSIER_STOP_REASONS) expect(STOP_REASONS).toContain(reason);

@@ -1,0 +1,26 @@
+{
+  "name": "search-empty",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the schemas SearchResultsResponse and SearchResultOutput of the OpenAPI document (https://exa.ai/docs/exa-spec.yaml), with no result. Only `results` is a required member of an answer. The page of the quickstart states that a search can return fewer results than asked for. No call to the live API saw the body of an answer without a result, and the `requestId` is synthetic.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "PostgreSQL logical replication limitations",
+      "type": "auto",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "requestId": "5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c",
+      "results": []
+    }
+  }
+}

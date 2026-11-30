@@ -21,12 +21,6 @@ export function isTerminalStatus(status: RunLifecycleStatus): boolean {
 }
 
 /**
- * Why research stopped, as the `/v1` contract and a frozen dossier publish it (spec.md §6).
- * The run domain has one more value, `low_expected_value`. The contract has no value for it.
- */
-export type StopReason = 'sufficient' | 'deadline' | 'budget' | 'user_finalize' | 'degraded';
-
-/**
  * Why the research of a run stopped (spec.md §4.6, §8.3):
  * `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer.
  * `deadline`: the time limit for evidence collection ended. `budget`: the spend limit ended.
@@ -41,6 +35,10 @@ export const RUN_STOP_REASONS = [
   'degraded',
 ] as const;
 export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
+/** The stop reasons that the `/v1` contract publishes for a run. The service and the evidence domain use this name. */
+export type StopReason = RunStopReason;
+/** The stop reasons that a frozen dossier publishes (spec.md §6). A dossier has no `low_expected_value`. */
+export type DossierStopReason = Exclude<StopReason, 'low_expected_value'>;
 
 export function isRunStopReason(value: unknown): value is RunStopReason {
   return (RUN_STOP_REASONS as readonly unknown[]).includes(value);

@@ -1,15 +1,25 @@
+import { randomUUID } from 'node:crypto';
 import {
+  DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
+  DOCUMENTED_RETRIEVAL_CONFIGURATION,
   FixtureModeRefusedError,
   MEASURED_CEREBRAS_CONFIGURATION,
+  ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
   createCerebrasResearchModel,
+  createExaSearchProvider,
   createFixtureProviders,
   createLocalCorpusSearchProvider,
   createParallelSearchProvider,
+  createRetrievalPolicy,
   type CerebrasConfiguration,
+  type ExaConfiguration,
   type ParallelConfiguration,
+  type PolicyProvider,
   type ProviderAttemptLedger,
+  type RetrievalConfiguration,
+  type RetrievalPolicy,
 } from '../providers/index';
 import type { WorkerProviders } from './jobs';
 
@@ -59,12 +69,24 @@ export interface WorkerProviderOptions {
   readonly researchApiKey?: string;
   /** The key of the search provider (live mode): `PARALLEL_API_KEY`. It goes to no log and to no error. */
   readonly searchApiKey?: string;
+  /**
+   * The key of the complementary search provider (live mode): `EXA_API_KEY`. It goes to no log and to no error.
+   * Without a value the worker makes no adapter of Exa, and Parallel serves each purpose of a query.
+   */
+  readonly exaApiKey?: string;
   /** `RESEARCH_PROVIDER`. The worker makes only `cerebras`. */
   readonly researchProvider?: string;
   /** `RESEARCH_MODEL`. A value that differs from the model of the measured configuration replaces that model. */
   readonly researchModel?: string;
   /** A configuration of the search provider from the deployment settings. Without it: `DOCUMENTED_PARALLEL_CONFIGURATION`. */
   readonly parallelConfiguration?: ParallelConfiguration;
+  /** A configuration of the complementary search provider from the deployment settings. Without it: `DOCUMENTED_EXA_CONFIGURATION`. */
+  readonly exaConfiguration?: ExaConfiguration;
+  /**
+   * A configuration of the retrieval policy from the deployment settings. Without it: the documented configuration,
+   * which states the configuration for one provider when the worker has no adapter of Exa.
+   */
+  readonly retrievalConfiguration?: RetrievalConfiguration;
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
@@ -73,14 +95,38 @@ export interface WorkerProviderOptions {
 }
 
 /**
+ * The retrieval policy over the search adapters of the process (spec.md §4.4). Each call gets its own handle of
+ * reservation, because the ledger names an attempt by its handle.
+ *
+ * Without a configuration of the deployment, the policy has the documented configuration: Parallel and Exa share the
+ * purposes when both adapters exist, and the default adapter serves each purpose when it is alone.
+ */
+function retrievalOf(
+  primary: PolicyProvider,
+  complementary: PolicyProvider | undefined,
+  configuration: RetrievalConfiguration | undefined,
+  now: () => number,
+): RetrievalPolicy {
+  return createRetrievalPolicy({
+    default: primary,
+    ...(complementary === undefined ? {} : { complementary }),
+    configuration: configuration ?? (complementary === undefined ? ONE_PROVIDER_RETRIEVAL_CONFIGURATION : DOCUMENTED_RETRIEVAL_CONFIGURATION),
+    reserve: (): string => randomUUID(),
+    now,
+  });
+}
+
+/**
  * Makes the providers of one worker process. The process gives them one ledger and one clock (T017: "one clock and
  * one ledger per process").
  *
- * - The fixture mode makes the fixture adapters. It makes no adapter of Cerebras and no adapter of Parallel. The
- *   environment `production` refuses the mode.
+ * - The fixture mode makes the fixture adapters. It makes no adapter of a hosted provider. The environment
+ *   `production` refuses the mode.
  * - The live mode makes the research model of Cerebras and the search adapter of Parallel. Without a key, the
  *   composition throws `ProviderError` with the code `adapter_error`, the operation `configure` and `sent: false`.
  *   The error names the variable of the key and no value. The caller reports that error when the worker starts.
+ * - With `EXA_API_KEY`, the live mode makes the search adapter of Exa too. Exa is then the complementary provider
+ *   of the retrieval policy. Without that key, the policy has one provider and no call switches.
  */
 export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const { mode, ledger, now } = options;
@@ -94,8 +140,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     return {
       mode,
       label: fixture.label,
-      searchProvider: corpus === null ? 'fixture' : corpus.provider,
-      search: corpus ?? fixture.search,
+      retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now),
       research: fixture.research,
     };
   }
@@ -120,5 +165,15 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     now,
     ...fetch,
   });
-  return { mode, label: null, searchProvider: search.provider, search, research };
+  // The key of Exa is optional: a deployment can have the default provider only.
+  const exa =
+    options.exaApiKey === undefined || options.exaApiKey === ''
+      ? undefined
+      : createExaSearchProvider({ apiKey: options.exaApiKey, configuration: options.exaConfiguration ?? DOCUMENTED_EXA_CONFIGURATION, ledger, now, ...fetch });
+  return {
+    mode,
+    label: null,
+    retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now),
+    research,
+  };
 }

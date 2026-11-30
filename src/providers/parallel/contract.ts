@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { safeParseContract } from '../../service/validation/errors';
-import { CONTRACT_LIMITS } from '../../service/validation/limits';
+import { STORE_LIMITS } from '../../service/validation/limits';
 import { ruleIssue, SourceUrlSchema, text } from '../../service/validation/primitives';
 import { ProviderError, type ProviderCallSite } from '../errors';
-import type { SearchResult } from '../index';
+import type { SearchResult, UnreadLink } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
-import { isSourceUrl } from '../sources';
+import { BLANK, canonicalizeUrl, isSourceUrl, pageTitleOf, snippetOfParts, startOf } from '../sources';
 
 const MONEY = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const AT_LEAST_ONE = z.int().positive();
@@ -56,6 +56,12 @@ export const ParallelConfigurationSchema = z
       queryChars: AT_LEAST_ONE.max(PROVIDER_LIMITS.queryChars),
       maxResults: AT_LEAST_ONE.max(PROVIDER_LIMITS.maxResults),
       urlsPerExtract: AT_LEAST_ONE.max(PROVIDER_LIMITS.urlsPerExtract),
+      /**
+       * The code points of the content of a page that the adapter gives at most in an extraction. The request asks
+       * the provider for that bound on the full content. A code point needs at most four bytes, so the bound keeps
+       * each page below the limit of the store.
+       */
+      pageContentChars: AT_LEAST_ONE.max(Math.floor(STORE_LIMITS.sourceContentBytes / 4)),
     }),
     timeouts: z.strictObject({ searchMs: AT_LEAST_ONE, extractMs: AT_LEAST_ONE }),
     /** The names of the headers of an answer that state the rate limit and the quota. */
@@ -99,8 +105,11 @@ export const DOCUMENTED_PARALLEL_CONFIGURATION: ParallelConfiguration = deepFree
     extractPageMicroUsd: 1_000,
   },
   // The live API used the first 200 code points of a query and cut the rest with a warning. It returned at most 20
-  // results in a search. The documentation states at most 20 links in an extraction.
-  limits: { queryChars: 200, maxResults: 20, urlsPerExtract: 20 },
+  // results in a search. The documentation states at most 20 links in an extraction. For the full content of a page,
+  // it gives `{"max_chars_per_result": 50000}` as the form of the bound. The live API cut three pages at exactly
+  // 2,000 code points when a request of 2026-11-29 stated that other value (T021). A page of 50,000 code points has
+  // at most 200,000 bytes, and the store keeps 1,048,576.
+  limits: { queryChars: 200, maxResults: 20, urlsPerExtract: 20, pageContentChars: 50_000 },
   // The slowest answers of the live API took 3.8 seconds for a search and 6.6 seconds for an extraction. The
   // documentation states a timeout of typically 15 to 60 seconds for a live fetch of a page. So the limit of an
   // extraction leaves little room for a live fetch of a slow page.
@@ -130,8 +139,20 @@ const PAGE = {
 
 const ParallelExtractPageSchema = z.object({ ...PAGE, full_content: z.string().nullable().optional() });
 
+// An entry of `errors` of an extraction answer: a link of the request that the provider could not read.
+const ParallelExtractErrorSchema = z.object({
+  url: z.string(),
+  /** The kind of the failure, for example `http_error`, `connect_error` or `fetch_error`. */
+  error_type: z.string().nullable().optional(),
+  /** The status of the page, when the failure states one. */
+  http_status_code: z.int().nullable().optional(),
+});
+
 export const ParallelSearchAnswerSchema = z.object({ results: z.array(z.object(PAGE)) });
-export const ParallelExtractAnswerSchema = z.object({ results: z.array(ParallelExtractPageSchema) });
+export const ParallelExtractAnswerSchema = z.object({
+  results: z.array(ParallelExtractPageSchema),
+  errors: z.array(ParallelExtractErrorSchema).optional(),
+});
 export type ParallelSearchAnswer = z.output<typeof ParallelSearchAnswerSchema>;
 export type ParallelSearchPage = ParallelSearchAnswer['results'][number];
 export type ParallelExtractPage = z.output<typeof ParallelExtractPageSchema>;
@@ -163,51 +184,6 @@ export function extractAnswerOf(body: unknown, site: ProviderCallSite): Parallel
   return parseAnswer(ParallelExtractAnswerSchema, body, site);
 }
 
-/** The start of `value` with at most `maxChars` code points. Text lengths of the contract count code points. */
-function startOf(value: string, maxChars: number): string {
-  return Array.from(value).slice(0, maxChars).join('');
-}
-
-// Whitespace, control and format characters do not show. It is the rule of the required text of the contract.
-const BLANK = /^[\p{C}\p{Z}]*$/u;
-const SOURCE_TITLE = text(CONTRACT_LIMITS.sourceTitleChars);
-// A title of the live API can have whitespace at its ends and a run of whitespace inside. One space replaces each run.
-const WHITESPACE_RUN = /\s+/gu;
-
-function cutTitle(value: string | null | undefined): string | undefined {
-  if (value === null || value === undefined) return undefined;
-  const title = startOf(value.replace(WHITESPACE_RUN, ' ').trim(), CONTRACT_LIMITS.sourceTitleChars);
-  return safeParseContract(SOURCE_TITLE, title).success ? title : undefined;
-}
-
-/**
- * The title of a page for a source snapshot: the title of the provider, or the host of its link when the provider
- * states none that the contract permits.
- */
-export function pageTitleOf(
-  page: { url: string; title?: string | null },
-  detail: string,
-  site: ProviderCallSite,
-): string {
-  const title = cutTitle(page.title) ?? cutTitle(new URL(page.url).host);
-  if (title === undefined) {
-    throw invalidResponse(
-      site,
-      detail,
-      `The provider stated no title that the contract permits for the page "${page.url}".`,
-    );
-  }
-  return title;
-}
-
-/**
- * The excerpts of one page as one snippet. An excerpt that shows nothing is left out, and a blank line separates the
- * others.
- */
-function snippetOf(excerpts: readonly string[]): string {
-  return excerpts.filter((excerpt) => !BLANK.test(excerpt)).join('\n\n');
-}
-
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
@@ -237,7 +213,7 @@ export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCall
   const results: SearchResult[] = [];
   for (const [index, page] of answer.results.entries()) {
     if (!isSourceUrl(page.url)) continue;
-    const snippet = snippetOf(page.excerpts);
+    const snippet = snippetOfParts(page.excerpts);
     if (BLANK.test(snippet)) continue;
     const publishedAt = publicationDateOf(page.publish_date);
     results.push({
@@ -256,15 +232,18 @@ export interface PageContent {
 }
 
 /**
- * The content of one page of an extraction answer: its full content, or its excerpts when it has no full content.
- * `undefined` when the page has no text, for example because it is scanned or oversized. Another source must then
- * close the gap (spec.md §4.4).
+ * The content of one page of an extraction answer: its full content, or its excerpts when it has no full content. Each
+ * has at most `pageContentChars` code points: the request asks the provider for that bound, and the adapter cuts a
+ * page that the provider states above it. `undefined` when the page has no text, for example because it is scanned.
+ * Another source must then close the gap (spec.md §4.4).
  */
-export function pageContentOf(page: ParallelExtractPage): PageContent | undefined {
+export function pageContentOf(page: ParallelExtractPage, pageContentChars: number): PageContent | undefined {
   const full = page.full_content;
-  if (full !== null && full !== undefined && !BLANK.test(full)) return { captureType: 'full_content', content: full };
-  const snippet = snippetOf(page.excerpts);
-  return BLANK.test(snippet) ? undefined : { captureType: 'search_excerpt', content: snippet };
+  if (full !== null && full !== undefined && !BLANK.test(full)) {
+    return { captureType: 'full_content', content: startOf(full, pageContentChars) };
+  }
+  const snippet = snippetOfParts(page.excerpts);
+  return BLANK.test(snippet) ? undefined : { captureType: 'search_excerpt', content: startOf(snippet, pageContentChars) };
 }
 
 /**
@@ -286,9 +265,12 @@ export function searchBodyOf(
   };
 }
 
-/** The body of an extraction request. Full content is off by default, so the request asks for it. */
-export function extractBodyOf(urls: readonly string[]): Record<string, unknown> {
-  return { urls: [...urls], advanced_settings: { full_content: true } };
+/**
+ * The body of an extraction request. Full content is off by default, so the request asks for it, with the bound
+ * `max_chars_per_result` on the content of each page.
+ */
+export function extractBodyOf(urls: readonly string[], pageContentChars: number): Record<string, unknown> {
+  return { urls: [...urls], advanced_settings: { full_content: { max_chars_per_result: pageContentChars } } };
 }
 
 /**
@@ -310,4 +292,45 @@ export function jsonBodyOf(body: string, site: ProviderCallSite): unknown {
   } catch (cause) {
     throw invalidResponse(site, 'body', 'The answer of the provider is not JSON.', cause);
   }
+}
+
+/**
+ * The typed status of each link of an extraction request that gave no snapshot (spec.md §4.4). The snapshots are
+ * those of the same answer. Each link of the request is the link of a snapshot or is in the result, once.
+ */
+export function unreadLinksOf(
+  answer: ParallelExtractAnswer,
+  urls: readonly string[],
+  snapshots: readonly { readonly url: string; readonly canonicalUrl: string }[],
+): readonly UnreadLink[] {
+  const read = new Set(snapshots.map((snapshot) => snapshot.url));
+  const captured = new Set(snapshots.map((snapshot) => snapshot.canonicalUrl));
+  const errors = new Map((answer.errors ?? []).map((error) => [error.url, error]));
+  const pages = new Set(answer.results.map((page) => page.url));
+  const unread: UnreadLink[] = [];
+  for (const url of urls) {
+    if (read.has(url)) continue;
+    const error = errors.get(url);
+    if (error !== undefined) {
+      unread.push(
+        Object.freeze({
+          url,
+          status: 'provider_error',
+          ...(error.error_type === null || error.error_type === undefined ? {} : { errorType: error.error_type }),
+          ...(error.http_status_code === null || error.http_status_code === undefined
+            ? {}
+            : { httpStatus: error.http_status_code }),
+        }),
+      );
+      continue;
+    }
+    // The provider read a page for an earlier link whose canonical link is that of this link.
+    if (captured.has(canonicalizeUrl(url))) {
+      unread.push(Object.freeze({ url, status: 'repeated_link' }));
+      continue;
+    }
+    // The request admitted the link, and the answer states its page. Only a page without text gives no snapshot then.
+    unread.push(Object.freeze({ url, status: pages.has(url) ? 'no_text' : 'missing' }));
+  }
+  return Object.freeze(unread);
 }

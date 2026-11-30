@@ -26,7 +26,7 @@ export const RUN_LIFECYCLE_STATUSES = [
   'cancelled',
 ] as const;
 export const TERMINAL_RUN_STATUSES = ['completed', 'partial', 'failed', 'cancelled'] as const;
-export const STOP_REASONS = ['sufficient', 'deadline', 'budget', 'user_finalize', 'degraded'] as const;
+export const STOP_REASONS = ['sufficient', 'low_expected_value', 'deadline', 'budget', 'user_finalize', 'degraded'] as const;
 export const RUN_PHASES = ['discovering', 'investigating', 'checking', 'writing'] as const;
 export const CLAIM_STATUSES = ['open', 'supported', 'contested', 'refuted'] as const;
 export const VERIFICATION_STATUSES = ['verified', 'partial'] as const;
@@ -274,6 +274,9 @@ export const RunSnapshotSchema = z.strictObject({
   createdAt: ISODateTimeSchema,
   updatedAt: ISODateTimeSchema,
 });
+
+/** The position of a run in the list of the runs (`RunCursor` of a store): the time of creation and then the identifier. */
+export const RunCursorSchema = z.strictObject({ createdAt: ISODateTimeSchema, id: IdSchema });
 
 export const RunEventPayloadSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('run.started'), startedAt: ISODateTimeSchema }),

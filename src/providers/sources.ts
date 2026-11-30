@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { SourceSnapshot } from '../research/evidence/index';
 import type { Id } from '../research/runs/index';
 import { ContractValidationError, parseContract, safeParseContract } from '../service/validation/errors';
-import { SourceUrlSchema } from '../service/validation/primitives';
+import { CONTRACT_LIMITS } from '../service/validation/limits';
+import { SourceUrlSchema, text } from '../service/validation/primitives';
 import { SourceSnapshotSchema } from '../service/validation/schemas';
 import { ProviderError, type ProviderCallSite } from './errors';
 import type { SearchResult } from './index';
@@ -34,6 +35,51 @@ export function sourceUrlProblem(value: unknown): string | undefined {
 /** The SHA-256 digest of the text that an adapter captured: 64 lower-case hexadecimal characters. */
 export function contentHashOf(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+/** The start of `value` with at most `maxChars` code points. Text lengths of the contract count code points. */
+export function startOf(value: string, maxChars: number): string {
+  return Array.from(value).slice(0, maxChars).join('');
+}
+
+// Whitespace, control and format characters do not show. It is the rule of the required text of the contract.
+export const BLANK = /^[\p{C}\p{Z}]*$/u;
+const SOURCE_TITLE = text(CONTRACT_LIMITS.sourceTitleChars);
+// A title of a live API can have whitespace at its ends and a run of whitespace inside. One space replaces each run.
+const WHITESPACE_RUN = /\s+/gu;
+
+function cutTitle(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const title = startOf(value.replace(WHITESPACE_RUN, ' ').trim(), CONTRACT_LIMITS.sourceTitleChars);
+  return safeParseContract(SOURCE_TITLE, title).success ? title : undefined;
+}
+
+/**
+ * The title of a page for a source snapshot: the title of the provider, or the host of its link when the provider
+ * states none that the contract permits.
+ */
+export function pageTitleOf(
+  page: { url: string; title?: string | null },
+  detail: string,
+  site: ProviderCallSite,
+): string {
+  const title = cutTitle(page.title) ?? cutTitle(new URL(page.url).host);
+  if (title === undefined) {
+    throw new ProviderError('invalid_response', {
+      ...site,
+      detail,
+      message: `The provider stated no title that the contract permits for the page "${page.url}".`,
+    });
+  }
+  return title;
+}
+
+/**
+ * The parts of the snippet of one page, its excerpts or its highlights, as one snippet. A part that shows nothing is
+ * left out, and a blank line separates the others.
+ */
+export function snippetOfParts(parts: readonly string[]): string {
+  return parts.filter((part) => !BLANK.test(part)).join('\n\n');
 }
 
 export interface ExcerptCaptureInput {

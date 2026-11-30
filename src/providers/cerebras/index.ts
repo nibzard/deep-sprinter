@@ -17,7 +17,8 @@ import {
   type GenerationRequest,
   type RefusedAnswer,
 } from '../generation';
-import { errorTextOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../parallel/http';
+import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import { errorTextOf } from '../parallel/http';
 import { parseTextRequest } from '../requests';
 import type { ReservationAmounts, TokenUsage } from '../usage';
 import { WRITER_BUDGETS } from '../writing/limits';

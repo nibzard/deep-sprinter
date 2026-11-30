@@ -1,10 +1,24 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import openapiDocument from '../src/api/openapi.json';
+import {
+  API_RUN_STATUSES,
+  CURSOR_MAX_CHARS,
+  ResearchEventSchema,
+  ResearchEventsSchema,
+  ResearchRunLinksSchema,
+  ResearchRunListSchema,
+  ResearchRunReportSchema,
+  ResearchRunSchema,
+  RunStatsSchema,
+  SourceListSchema,
+  SourceSchema,
+  type ApiResearchEvent,
+} from '../src/api/responses';
 import type { FindingCard, SourceSnapshot, Visual } from '../src/research/evidence/index';
 import type { ReportArtifact } from '../src/research/reports/index';
 import type { RunCapabilities, RunLimits } from '../src/research/runs/index';
-import type { CreateRunInput, RunEvent, RunEventPayload, RunParams, RunSnapshot } from '../src/service/index';
+import type { CreateRunInput, RunCursor, RunEvent, RunEventPayload, RunParams, RunSnapshot } from '../src/service/index';
 import {
   CONTRACT_ISSUE_REASONS,
   ContractValidationError,
@@ -32,6 +46,7 @@ import {
   FindingCardSchema,
   ReportArtifactSchema,
   RunCapabilitiesSchema,
+  RunCursorSchema,
   RunEventPayloadSchema,
   RunEventSchema,
   RunLimitsSchema,
@@ -42,6 +57,14 @@ import {
 } from '../src/service/validation/schemas';
 import {
   TIMESTAMP,
+  apiEventFixtures,
+  apiEventsFixture,
+  apiReportFixture,
+  apiRunFixture,
+  apiRunListFixture,
+  apiRunningRunFixture,
+  apiSourceFixture,
+  apiSourceListFixture,
   capabilitiesFixture,
   createRunInputFixture,
   createRunPayloadFixture,
@@ -82,13 +105,24 @@ type RunLimitsParity = ExpectTrue<Parity<z.output<typeof RunLimitsSchema>, RunLi
 type RunSnapshotParity = ExpectTrue<Parity<z.output<typeof RunSnapshotSchema>, RunSnapshot>>;
 type RunEventPayloadParity = ExpectTrue<Parity<z.output<typeof RunEventPayloadSchema>, RunEventPayload>>;
 type RunEventParity = ExpectTrue<Parity<z.output<typeof RunEventSchema>, RunEvent>>;
+// The cursor of a page is the input of the list of the service, and the adapter of the HTTP boundary encodes it.
+type RunCursorParity = ExpectTrue<Parity<z.output<typeof RunCursorSchema>, RunCursor>>;
+/** The event of the HTTP boundary: `payload` has the members of one event type of the service, and the envelope has its `type`. */
+type PublicEventOf<P extends RunEventPayload> = P extends unknown
+  ? { id: number; runId: string; type: P['type']; payload: Omit<P, 'type'>; createdAt: string }
+  : never;
+// `ResearchEvent` in the document has the payload of each event type of the service inside an envelope.
+type ApiResearchEventParity = ExpectTrue<Parity<ApiResearchEvent, PublicEventOf<RunEventPayload>>>;
 
 const L = CONTRACT_LIMITS;
 const SOURCE_LINK = 'https://example.org/pricing-index';
 const SOURCE_TITLE = 'Inference provider pricing index';
 const VISUAL_KINDS = VisualSchema.options.map((option) => option.shape.kind.value);
 const RUN_EVENT_TYPES = RunEventPayloadSchema.options.map((option) => option.shape.type.value);
-
+const publicEventOf = (type: RunEventPayload['type']): z.ZodObject =>
+  ResearchEventSchema.options.find((option) => option.shape.type.value === type)!;
+/** A cursor of a page: the position of a run of the snapshot fixture in the list of the runs. */
+const runCursor = { createdAt: runSnapshotFixture.createdAt, id: runSnapshotFixture.id };
 const CONTRACT_OBJECTS: [string, z.ZodType, object][] = [
   ['create-run payload', CreateRunPayloadSchema, createRunPayloadFixture],
   ['create-run input', CreateRunInputSchema, createRunInputFixture],
@@ -97,6 +131,12 @@ const CONTRACT_OBJECTS: [string, z.ZodType, object][] = [
   ['finding card', FindingCardSchema, findingCardFixtures.finding],
   ['source snapshot', SourceSnapshotSchema, sourceSnapshotFixture],
   ['report artifact', ReportArtifactSchema, reportArtifactFixture],
+  ['run cursor', RunCursorSchema, runCursor],
+  ['public run', ResearchRunSchema, apiRunFixture],
+  ['public run list', ResearchRunListSchema, apiRunListFixture],
+  ['public source', SourceSchema, apiSourceFixture],
+  ['public source list', SourceListSchema, apiSourceListFixture],
+  ['public report', ResearchRunReportSchema, apiReportFixture],
 ];
 const ALL_CASES: [string, z.ZodType, object][] = [
   ...CONTRACT_OBJECTS,
@@ -110,6 +150,7 @@ const ALL_CASES: [string, z.ZodType, object][] = [
     RunEventSchema,
     runEventFixtures[type],
   ]),
+  ['public events page', ResearchEventsSchema, apiEventsFixture],
 ];
 
 function rejectionOf(schema: z.ZodType, input: unknown, label = 'a value'): ContractValidationError {
@@ -192,6 +233,14 @@ const fastLimits = (patch: Record<string, unknown>): Record<string, unknown> =>
   capabilities({ limits: { ...clone(capabilitiesFixture.limits), fast: { ...capabilitiesFixture.limits.fast, ...patch } } });
 const deepLimits = (patch: Record<string, unknown>): Record<string, unknown> =>
   capabilities({ limits: { ...clone(capabilitiesFixture.limits), deep: { ...capabilitiesFixture.limits.deep, ...patch } } });
+const apiRun = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({ ...clone(apiRunFixture), ...patch });
+const apiRunningRun = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({ ...clone(apiRunningRunFixture), ...patch });
+const apiSource = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({ ...clone(apiSourceFixture), ...patch });
+const apiReport = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({ ...clone(apiReportFixture), ...patch });
+const apiEvent = (type: RunEventPayload['type'], patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ...clone(apiEventFixtures[type]),
+  ...patch,
+});
 
 interface Rejection {
   name: string;
@@ -396,6 +445,28 @@ const REJECTIONS: Rejection[] = [
   // Fields that contradict each other.
   { name: 'capabilities that list sota but report it unavailable', schema: RunCapabilitiesSchema, input: capabilities({ sotaAvailable: false }), path: '', reason: 'inconsistent_fields' },
   { name: 'capabilities that report sota available but do not list it', schema: RunCapabilitiesSchema, input: capabilities({ writerModes: ['default'] }), path: '', reason: 'inconsistent_fields' },
+
+  // Public responses of the HTTP boundary (`src/api/responses.ts`).
+  { name: 'a public source with the reference to its captured content', schema: SourceSchema, input: clone(sourceSnapshotFixture), path: '', reason: 'unrecognized_keys' },
+  { name: 'a public run without its links', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'links'), path: 'links', reason: 'invalid_type' },
+  // Zod reports a missing enum as an unknown value, and a missing key of another type as a wrong type.
+  { name: 'a public run without the member for its stop reason', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'stopReason'), path: 'stopReason', reason: 'invalid_value' },
+  { name: 'a public run with a status of the lifecycle of the service', schema: ResearchRunSchema, input: apiRun({ status: 'researching' }), path: 'status', reason: 'invalid_value' },
+  { name: 'a public run without the limits in force', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'limits'), path: 'limits', reason: 'invalid_type' },
+  { name: 'a link of a public run that is not a path of the run', schema: ResearchRunSchema, input: apiRun({ links: { ...apiRunFixture.links, self: 'https://example.org/run' } }), path: 'links.self', reason: 'invalid_format' },
+  { name: 'a public run list without the member for the next cursor', schema: ResearchRunListSchema, input: withoutKey(apiRunListFixture, 'nextCursor'), path: 'nextCursor', reason: 'invalid_type' },
+  { name: 'a cursor of a page over the length limit', schema: ResearchRunListSchema, input: { data: [], nextCursor: 'x'.repeat(CURSOR_MAX_CHARS + 1) }, path: 'nextCursor', reason: 'too_big' },
+  { name: 'a public report with a blank report', schema: ResearchRunReportSchema, input: apiReport({ report: ' \n' }), path: 'report', reason: 'blank_text' },
+  { name: 'a public event in the flat form of the service', schema: ResearchEventSchema, input: { ...clone(runEventFixtures['run.phase']), id: 2 }, path: 'payload', reason: 'invalid_type' },
+  { name: 'a public event whose payload has its type again', schema: ResearchEventSchema, input: apiEvent('run.phase', { payload: { phase: 'investigating', type: 'run.phase' } }), path: 'payload', reason: 'unrecognized_keys' },
+  { name: 'a public event without its sequence number', schema: ResearchEventSchema, input: withoutKey(apiEventFixtures['run.started'], 'id'), path: 'id', reason: 'invalid_type' },
+  { name: 'a public event page with an event of an unknown type', schema: ResearchEventsSchema, input: { data: [apiEvent('run.phase', { type: 'run.progress' })] }, path: 'data[0].type', reason: 'invalid_discriminator' },
+
+  // The cursor of a page: the adapter checks it before it encodes it, and the service reads it as the input of the list.
+  { name: 'a cursor with a member that is not of a cursor', schema: RunCursorSchema, input: { ...runCursor, k: 9 }, path: '', reason: 'unrecognized_keys' },
+  { name: 'a cursor without its identifier', schema: RunCursorSchema, input: withoutKey(runCursor, 'id'), path: 'id', reason: 'invalid_type' },
+  { name: 'a cursor whose identifier is not text', schema: RunCursorSchema, input: { ...runCursor, id: 7 }, path: 'id', reason: 'invalid_type' },
+  { name: 'a cursor with a time that is not a date and a time', schema: RunCursorSchema, input: { ...runCursor, createdAt: 'yesterday' }, path: 'createdAt', reason: 'invalid_format' },
 ];
 
 describe('public contract schemas', () => {
@@ -603,8 +674,8 @@ describe('public contract schemas', () => {
     });
 
     test('rejects text without a visible character in every text field, except in a report delta and a table cell', () => {
-      // A report delta is a part of a stream, and an empty table cell is valid.
-      const BLANK_ACCEPTED: (string | RegExp)[] = ['text', /^visual\.rows\[\d+\]\[\d+\]$/];
+      // A report delta is a part of a stream, and an empty table cell is valid. A public event has the delta in `payload`.
+      const BLANK_ACCEPTED: (string | RegExp)[] = ['text', /^visual\.rows\[\d+\]\[\d+\]$/, /^(data\[\d+\]\.)?payload\.text$/];
       let accepted = 0;
       for (const [path, schema, , withMember] of membersWhere((member) => typeof member === 'string')) {
         const isException = BLANK_ACCEPTED.some((allowed) =>
@@ -663,7 +734,7 @@ describe('public contract schemas', () => {
     });
 
     test('rejects null in every member, except in a cell of the provenance grid', () => {
-      // A `null` cell is a cell without provenance.
+      // A `null` cell is a cell without provenance. The nullable members of a public response are `null` in their fixtures.
       const NULL_ACCEPTED = /^visual\.cellProvenance\[\d+\]\[\d+\]$/;
       let accepted = 0;
       for (const [path, schema, , withMember] of membersWhere((member) => member !== null)) {
@@ -781,6 +852,7 @@ describe('public contract schemas', () => {
       ['report.completed', RunEventPayloadSchema, (value) => ({ type: 'report.completed', artifactId: 'report_1', version: value, revised: false, verificationStatus: 'verified' }), 'version'],
       ['a report artifact', ReportArtifactSchema, (value) => ({ ...clone(reportArtifactFixture), version: value }), 'version'],
       ['a run event', RunEventSchema, (value) => ({ ...clone(runEventFixtures['run.started']), seq: value }), 'seq'],
+      ['a public event', ResearchEventSchema, (value) => apiEvent('run.started', { id: value }), 'id'],
     ];
     const COUNTED: [string, z.ZodType, (value: unknown) => unknown, string][] = [
       ['a card rank', FindingCardSchema, (value) => card({ rank: value }), 'rank'],
@@ -789,6 +861,8 @@ describe('public contract schemas', () => {
       ['findings', RunEventPayloadSchema, (value) => stats({ findings: value }), 'findings'],
       ['a report delta offset', RunEventPayloadSchema, (value) => ({ type: 'report.delta', version: 1, offset: value, text: 'text' }), 'offset'],
       ['an event watermark', RunSnapshotSchema, (value) => ({ ...clone(runSnapshotFixture), eventWatermark: value }), 'eventWatermark'],
+      ['an event watermark of a public run', ResearchRunSchema, (value) => apiRun({ eventWatermark: value }), 'eventWatermark'],
+      ['sourcesExamined in a public run', ResearchRunSchema, (value) => apiRun({ stats: { ...apiRunFixture.stats, sourcesExamined: value } }), 'stats.sourcesExamined'],
     ];
 
     for (const [name, schema, build, path] of VERSIONED) {
@@ -880,6 +954,39 @@ describe('public contract schemas', () => {
     });
   });
 
+  describe('public responses of the HTTP boundary', () => {
+    test('each public event fixture is the event of the service in the envelope of the document', () => {
+      expect(Object.keys(apiEventFixtures).sort()).toEqual([...RUN_EVENT_TYPES].sort());
+      for (const type of RUN_EVENT_TYPES) {
+        // The members of the event of the service, without its envelope and its `type`, are the payload of the public event.
+        const { seq, runId, createdAt, ...members } = runEventFixtures[type];
+        expect<unknown>(apiEventFixtures[type], type).toEqual({ id: seq, runId, type, payload: withoutKey(members, 'type'), createdAt });
+        expect<unknown>(parseContract(ResearchEventSchema, apiEventFixtures[type])).toEqual(apiEventFixtures[type]);
+      }
+    });
+
+    test('a public source is the source snapshot of the service without the reference to the captured content', () => {
+      expect<unknown>(parseContract(SourceSchema, apiSourceFixture)).toEqual(withoutKey(sourceSnapshotFixture, 'contentRef'));
+      accepts(SourceSchema, apiSource({ publishedAt: undefined, independenceGroup: undefined }));
+    });
+
+    test('a public report has the text of the report artifact and its verification status', () => {
+      const withReport = apiReport({
+        status: 'completed',
+        report: reportArtifactFixture.markdown,
+        verificationStatus: reportArtifactFixture.verificationStatus,
+      });
+      expect<unknown>(parseContract(ResearchRunReportSchema, withReport)).toEqual(withReport);
+      accepts(ResearchRunReportSchema, apiReport({ report: 'x'.repeat(L.reportChars) }));
+    });
+
+    test('a public run list accepts a cursor, also one at the length limit', () => {
+      for (const nextCursor of ['eyJrIjo5fQ', 'k'.repeat(CURSOR_MAX_CHARS)]) {
+        accepts(ResearchRunListSchema, { data: [], nextCursor });
+      }
+    });
+  });
+
   describe('enumerations', () => {
     const ENUM_FIELDS: [string, z.ZodType, (value: unknown) => unknown, string, readonly unknown[]][] = [
       ['run phase', RunEventPayloadSchema, (value) => ({ type: 'run.phase', phase: value }), 'phase', RUN_PHASES],
@@ -897,6 +1004,11 @@ describe('public contract schemas', () => {
       ['source provider', SourceSnapshotSchema, (value) => sourceLink({ provider: value }), 'provider', SOURCE_PROVIDERS],
       ['source capture type', SourceSnapshotSchema, (value) => sourceLink({ captureType: value }), 'captureType', SOURCE_CAPTURE_TYPES],
       ['chart type', FindingCardSchema, (value) => chart({ chart: value }), 'visual.chart', CHART_TYPES],
+      ['public run status', ResearchRunSchema, (value) => apiRun({ status: value }), 'status', API_RUN_STATUSES],
+      ['public run phase', ResearchRunSchema, (value) => apiRun({ phase: value }), 'phase', RUN_PHASES],
+      ['public stop reason', ResearchRunSchema, (value) => apiRun({ stopReason: value }), 'stopReason', STOP_REASONS],
+      ['verification status of a public report', ResearchRunReportSchema, (value) => apiReport({ verificationStatus: value }), 'verificationStatus', VERIFICATION_STATUSES],
+      ['source provider in a public source', SourceSchema, (value) => apiSource({ provider: value }), 'provider', SOURCE_PROVIDERS],
     ];
 
     for (const [name, schema, build, path, values] of ENUM_FIELDS) {
@@ -905,6 +1017,16 @@ describe('public contract schemas', () => {
         expectIssue(rejectionOf(schema, build('unknown')), path, 'invalid_value');
       });
     }
+
+    test('a public run accepts each state of a run that the document lists, with and without a phase and a stop reason', () => {
+      // `phase` is null before the first `run.phase` event and after a terminal status. `stopReason` is null while the run is active.
+      expect<unknown>(parseContract(ResearchRunSchema, apiRunningRunFixture)).toEqual(apiRunningRunFixture);
+      accepts(ResearchRunSchema, apiRun({ status: 'completed', phase: null, stopReason: 'low_expected_value' }));
+      expect<unknown>(parseContract(ResearchRunSchema, apiRun({ stopReason: 'low_expected_value' }))).toEqual(apiRun({ stopReason: 'low_expected_value' }));
+      for (const phase of [' \n', 'investigating ', 'Investigating']) {
+        expectIssue(rejectionOf(ResearchRunSchema, apiRunningRun({ phase })), 'phase', 'invalid_value');
+      }
+    });
 
     test('capabilities accept a deployment with and without sota', () => {
       accepts(RunCapabilitiesSchema, capabilities({ writerModes: ['default'], sotaAvailable: false }));
@@ -1046,6 +1168,49 @@ describe('public contract schemas', () => {
       expect(RunSnapshotSchema.shape.limits.isOptional()).toBe(false);
     });
 
+    /** The members of `ResearchRun` in the document, as required members, without the members that the HTTP adapter does not send. */
+    function publicRunMembersOfDocument(): string[] {
+      // `deadlineAt`, `timings`, `coverage` and `usage` are optional in the document until the service returns their data.
+      // The adapter sends `limits`, because admission computes them.
+      const waiting = new Set(['coverage?', 'deadlineAt?', 'timings?', 'usage?']);
+      return membersOf(published.ResearchRun)
+        .filter((member) => !waiting.has(member))
+        .map((member) => member.replace(/\?$/, ''));
+    }
+
+    test('the public run agrees with the document, and its objects are the schemas of the service', () => {
+      expect(schemaMembers(ResearchRunSchema)).toEqual(publicRunMembersOfDocument());
+      expect(schemaMembers(RunStatsSchema)).toEqual(membersOf(published.RunStats));
+      expect(schemaMembers(ResearchRunLinksSchema)).toEqual(membersOf(published.ResearchRunLinks));
+      // The tests above compare each of these schemas with the document.
+      expect(ResearchRunSchema.shape.params).toBe(RunParamsSchema);
+      expect(ResearchRunSchema.shape.limits).toBe(RunLimitsSchema);
+      expect(ResearchRunSchema.shape.findings.element).toBe(FindingCardSchema);
+      expect(publicEventOf('run.stats').shape.payload).toBe(RunStatsSchema);
+    });
+
+    test('the public list, report, source and event page agree with the document', () => {
+      expect(schemaMembers(ResearchRunListSchema)).toEqual(membersOf(published.ResearchRunList));
+      expect(schemaMembers(innerOf(ResearchRunListSchema.shape.data))).toEqual(publicRunMembersOfDocument());
+      expect(schemaMembers(ResearchRunReportSchema)).toEqual(membersOf(published.ResearchRunReport));
+      expect(schemaMembers(SourceSchema)).toEqual(membersOf(published.Source));
+      expect(schemaMembers(SourceListSchema)).toEqual(membersOf(published.SourceList));
+      expect(innerOf(SourceListSchema.shape.data)).toBe(SourceSchema);
+      expect(schemaMembers(ResearchEventsSchema)).toEqual(membersOf(published.ResearchEvents));
+    });
+
+    test('each public event has the envelope of the document, and the payload of its event type', () => {
+      const envelope = ['createdAt', 'id', 'payload', 'runId', 'type'];
+      expect([...resolve(published.ResearchEvent).required].sort()).toEqual(envelope);
+      expect(Object.keys(documentVariants(published.ResearchEvent, 'type')).sort()).toEqual([...RUN_EVENT_TYPES].sort());
+      for (const type of RUN_EVENT_TYPES) {
+        const variant = publicEventOf(type);
+        expect(schemaMembers(variant), type).toEqual(envelope);
+        // The payload of the public event has the members of the event type of the service, without `type`.
+        expect(schemaMembers(variant.shape.payload), type).toEqual(schemaMembers(eventOf(type)).filter((member) => member !== 'type'));
+      }
+    });
+
     test('every closed set that the two share is the same', () => {
       const CLOSED_SETS: [string, readonly string[], readonly string[]][] = [
         ['visual kind', VISUAL_KINDS, Object.keys(documentVariants(published.Visual, 'kind'))],
@@ -1064,6 +1229,25 @@ describe('public contract schemas', () => {
         ['source provider', SourceSnapshotSchema.shape.provider.options, resolve(published.Source).properties.provider.enum],
         ['source capture type', SourceSnapshotSchema.shape.captureType.options, resolve(published.Source).properties.captureType.enum],
         ['chart type', visualOf('chart').shape.chart.options, resolve(published.ChartVisual).properties.chart.enum],
+        ['public run status', API_RUN_STATUSES, published.RunStatus.enum],
+        ['public run phase', ResearchRunSchema.shape.phase.unwrap().options, published.RunPhase.enum],
+        ['public run kind', ResearchRunSchema.shape.kind.values, resolve(published.ResearchRun).properties.kind.enum],
+        ['public stop reason', ResearchRunSchema.shape.stopReason.unwrap().options, published.StopReason.enum],
+        ['verification status of a public report', ResearchRunReportSchema.shape.verificationStatus.unwrap().options, published.VerificationStatus.enum],
+        ['source provider in a public source', SourceSchema.shape.provider.options, resolve(published.Source).properties.provider.enum],
+        ['source capture type in a public source', SourceSchema.shape.captureType.options, resolve(published.Source).properties.captureType.enum],
+        ['public event type', ResearchEventSchema.options.map((option) => option.shape.type.value), published.RunEventType.enum],
+        ['run phase in a public event', publicEventOf('run.phase').shape.payload.shape.phase.options, published.RunPhase.enum],
+        [
+          'terminal run status in a public event',
+          publicEventOf('run.terminal').shape.payload.shape.status.options,
+          resolve(published.RunTerminalPayload).properties.status.enum,
+        ],
+        [
+          'verification status in a public report.completed',
+          publicEventOf('report.completed').shape.payload.shape.verificationStatus.options,
+          published.VerificationStatus.enum,
+        ],
       ];
       for (const [name, inSchemas, inDocument] of CLOSED_SETS) {
         expect([...inSchemas].sort(), `${name} in the schemas and in the document`).toEqual([...inDocument].sort());
