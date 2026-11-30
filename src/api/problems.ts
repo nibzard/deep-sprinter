@@ -9,7 +9,6 @@ export const PROBLEM_STATUS = {
   conflict: 409,
   unsupported_media_type: 415,
   internal_error: 500,
-  not_implemented: 501,
 } as const;
 
 export type ProblemCode = keyof typeof PROBLEM_STATUS;
@@ -39,11 +38,6 @@ export class ProblemError extends Error {
       .map((word) => word[0].toUpperCase() + word.slice(1))
       .join(' ');
   }
-}
-
-// Pending operations use this until they are connected to the research service.
-export function notImplemented(operationId: string): ProblemError {
-  return new ProblemError('not_implemented', `This deployment does not implement the operation ${operationId} yet.`);
 }
 
 export function problemResponse(error: unknown, instance: string): Response {
