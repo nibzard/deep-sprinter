@@ -290,29 +290,36 @@ describe("Cerebras client", () => {
   });
 
   test("429, 5xx, a timeout and a rejected key are recorded, not thrown", async () => {
-    const fake = track(startFakeCerebras({ bucketCapacity: 3_000, chunkDelayMs: 0 }));
-    const client = cerebras(fake.baseUrl, 80);
+    // Each large request reserves 2,904 of the 3,000 tokens in the account. The server holds the reservation of the first request, so the second request gets 429. No time of the machine is part of this order.
+    const fake = track(startFakeCerebras({ bucketCapacity: 3_000, chunkDelayMs: 0, holdMs: Infinity }));
+    const client = cerebras(fake.baseUrl);
     const large = (prompt: string): ChatBody => ({ ...streamingBody(prompt), max_completion_tokens: 2_900 });
-    const accepted = await client.chat(large("Extract claims."));
-    expect(accepted.status).toBe(200);
-    const rejected = await Promise.all([client.chat(large("Extract claims.")), client.chat(large("Extract claims."))]);
-    expect(rejected.map((r) => r.status).sort()).toEqual([200, 429]);
-    const rateLimited = rejected.find((r) => r.status === 429)!;
+    const held = client.chat(large("Extract claims."));
+    while (fake.state.held === 0) await Bun.sleep(1);
+    const rateLimited = await client.chat(large("Extract claims."));
+    expect(rateLimited.status).toBe(429);
     expect(rateLimited.retryAfterSec).toBe(60);
     expect(rateLimited.errorBody).toContain("token_quota_exceeded");
     expect(rateLimited.valid).toBe(false);
-    expect(rateLimited.totalMs).toBeLessThan(80);
+    expect(rateLimited.error).toBeUndefined();
+    fake.stopHolding();
+    const accepted = await held;
+    expect(accepted.status).toBe(200);
+    expect(accepted.error).toBeUndefined();
 
     const error = await client.chat(streamingBody(`Extract claims. ${FAKE_MARKERS.serverError}`));
     expect(error.status).toBe(500);
     expect(error.errorBody).toContain("Internal server error");
+    expect(error.error).toBeUndefined();
 
-    const slow = await client.chat(streamingBody(`Extract claims. ${FAKE_MARKERS.slow}`));
+    // The server delays the slow answer by 400 ms. Only this request has a limit. The limit is far below that delay, so the request ends before the answer at each speed of the machine.
+    const slow = await cerebras(fake.baseUrl, 80).chat(streamingBody(`Extract claims. ${FAKE_MARKERS.slow}`));
     expect(slow.status).toBeUndefined();
     expect(slow.error).toContain("TimeoutError");
 
     const wrongKey = await new CerebrasClient({ baseUrl: fake.baseUrl, apiKey: "wrong" }).chat(streamingBody("Extract claims."));
     expect(wrongKey.status).toBe(401);
+    expect(wrongKey.error).toBeUndefined();
   });
 
   test("a response without streaming is measured too", async () => {
