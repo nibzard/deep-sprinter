@@ -2,7 +2,10 @@ import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createApiHandler, type ApiHandlerOptions } from '../src/api/index';
 import openapiFile from '../src/api/openapi.json';
 import { PROBLEM_STATUS, ProblemError, problemResponse } from '../src/api/problems';
+import { encodeCursor } from '../src/api/responses';
 import { API_OPERATIONS } from '../src/api/router';
+import { parseEventCursor } from '../src/api/schemas';
+import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 
 const ORIGIN = 'http://api.local';
 const RUN_ID = 'run_4f6c2a10';
@@ -75,7 +78,7 @@ interface OpenApiDocument {
   };
 }
 
-/** Error classes of the published contract. `not_implemented` is transitional. The contract does not publish it. */
+/** Error classes of the published contract. */
 const PROBLEM_CLASSES = {
   bad_request: { status: 400, title: 'Bad Request' },
   harness_unavailable: { status: 400, title: 'Harness Unavailable' },
@@ -87,7 +90,6 @@ const PROBLEM_CLASSES = {
   internal_error: { status: 500, title: 'Internal Error' },
 } as const;
 type ProblemClass = keyof typeof PROBLEM_CLASSES;
-const TRANSITIONAL_PROBLEM_CODE = 'not_implemented';
 
 /** The endpoints of the table in `spec.md` §8.3. The spec writes `{id}` as `:id`. */
 const SPEC_ENDPOINTS: [method: string, path: string][] = [
@@ -435,7 +437,7 @@ describe('GET /v1/openapi.json', () => {
     const schema = schemaOf(mediaOf('GET', '/v1/research-runs/{id}/events', '200', 'application/json'));
 
     expect(parameters.map((parameter) => `${parameter.in} ${parameter.name}`)).toEqual(['path id', 'query after', 'query limit']);
-    expect(after?.schema).toEqual({ type: 'integer', minimum: 0, examples: [14] });
+    expect(after?.schema).toEqual({ type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, examples: [14] });
     expect(limit?.schema).toEqual({ type: 'integer', minimum: 1, maximum: 100, default: 20 });
     expect(after?.description).toContain('exclusive lower bound');
     expect([schema.required, schema.properties.data.items]).toEqual([['data'], { $ref: '#/components/schemas/ResearchEvent' }]);
@@ -456,18 +458,40 @@ describe('GET /v1/openapi.json', () => {
       'query after',
       'header Last-Event-ID',
     ]);
-    for (const text of ['`id:`', '`data:`', '`Last-Event-ID`', '`after`', '`run.terminal`']) {
+    for (const text of ['`id:`', '`data:`', '`Last-Event-ID`', '`after`', '`run.terminal`', '`run.stats`', '`eventWatermark`', '`404 not_found`']) {
       expect(operation.description).toContain(text);
     }
     expect((stream.headers?.['Cache-Control'] as Schema).schema.const).toBe('no-cache');
     expect((stream.headers?.['X-Accel-Buffering'] as Schema).schema.const).toBe('no');
-    expect(String(media.example)).toContain(': heartbeat\n\n');
+    // A stream opens with a heartbeat, so the client sees the headers and the first bytes at once.
+    expect(String(media.example).startsWith(': heartbeat\n\n')).toBe(true);
     expect(frames.length).toBeGreaterThan(1);
     for (const frame of frames) {
       const [idLine, dataLine] = frame.split('\n');
       const event = JSON.parse(dataLine.slice('data: '.length));
       expect([idLine, Object.keys(event).sort()]).toEqual([`id: ${event.id}`, schemaOf(media).required.slice().sort()]);
     }
+
+    // The stream has the problem responses of a request that its checks refuse, before the service answers.
+    expect(Object.keys(operation.responses)).toEqual(['200', '400', '401', '404', '500']);
+  });
+
+  test('documents the unit of the offset of a report.delta chunk and the rule of a replay', () => {
+    const description = String(document.components.schemas.ReportDeltaPayload.description);
+
+    for (const text of ['Unicode code points from the start of the draft', 'the new text only', 'merges no chunks', 'changes no offset']) {
+      expect(description).toContain(text);
+    }
+    for (const text of ['replay', '`Last-Event-ID`', 'A closed connection does not stop the run']) {
+      expect(operationOf('GET', '/v1/research-runs/{id}/stream').description).toContain(text);
+    }
+  });
+
+  test('documents a list cursor that the API gives', () => {
+    const example: string = dereference<Parameter>(document.components.parameters.ListCursor).schema!.examples[0];
+    const run = { createdAt: '2026-11-27T18:42:03.000Z', id: RUN_ID };
+
+    expect(example).toBe(encodeCursor(run));
   });
 
   test('documents authentication', () => {
@@ -635,7 +659,7 @@ describe('each documented path has a handler', () => {
 
 describe('RFC 9457 problem details', () => {
   test('each error class has one status, type and title in the runtime and in the document', async () => {
-    const runtimeClasses = Object.keys(PROBLEM_STATUS).filter((code) => code !== TRANSITIONAL_PROBLEM_CODE);
+    const runtimeClasses = Object.keys(PROBLEM_STATUS);
     expect(runtimeClasses.sort()).toEqual(Object.keys(PROBLEM_CLASSES).sort());
 
     for (const [code, expected] of Object.entries(PROBLEM_CLASSES)) {
@@ -978,7 +1002,49 @@ describe('event cursor and page limit', () => {
     expect(schemas.Source.required).not.toContain('contentRef');
     expect(schemaOf(mediaOf('POST', '/v1/research-runs/{id}/actions/finalize', '200', 'application/json'))).toBe(schemas.ResearchRunReport);
     expect(schemaOf(mediaOf('POST', '/v1/research-runs/{id}/actions/cancel', '200', 'application/json'))).toBe(schemas.ResearchRun);
-    expect(Object.keys(operationOf('DELETE', '/v1/research-runs/{id}').responses)).toEqual(['204', '401', '404', '500']);
+    expect(Object.keys(operationOf('DELETE', '/v1/research-runs/{id}').responses)).toEqual(['204', '400', '401', '404', '500']);
+  });
+
+  test('documents the limits of a request with the limits of the contract of the service, and each cursor with the limit of the parser', () => {
+    const { schemas } = document.components;
+    const parameterOf = (name: string): Parameter => dereference<Parameter>(document.components.parameters[name]);
+    const topic = schemas.CreateResearchRunRequest.properties.topic;
+    const key = parameterOf('IdempotencyKey').schema!;
+    const runId = parameterOf('RunId').schema!;
+
+    // JSON Schema `maxLength` counts Unicode code points, as the contract does.
+    expect([topic.maxLength, key.minLength, key.maxLength, runId.maxLength]).toEqual([
+      CONTRACT_LIMITS.topicChars,
+      CONTRACT_LIMITS.idempotencyKeyMinChars,
+      CONTRACT_LIMITS.idempotencyKeyMaxChars,
+      CONTRACT_LIMITS.idChars,
+    ]);
+    for (const text of ['counts Unicode code points', '400 bad_request']) {
+      expect(topic.description).toContain(text);
+    }
+    expect(parameterOf('RunId').description).toContain('`runId`');
+
+    // The event cursor is a safe integer. A larger value is not exact in JavaScript, so the parser refuses it.
+    const largest = '9007199254740991';
+    for (const name of ['After', 'LastEventId']) {
+      const { schema, description } = parameterOf(name);
+      if (name === 'After') expect(schema?.maximum).toBe(Number.MAX_SAFE_INTEGER);
+      expect([name, description?.includes(largest)]).toEqual([name, true]);
+    }
+    expect(parseEventCursor(largest, 'after', 'Last-Event-ID')).toBe(Number.MAX_SAFE_INTEGER);
+    for (const value of ['9007199254740992', '-1', '1.5', 'x']) {
+      expect(() => parseEventCursor(value, 'after', 'Last-Event-ID')).toThrow('must be a non-negative integer');
+    }
+  });
+
+  test('documents 400 bad_request at each operation that has the run in its path', () => {
+    // A path parameter `id` that is too long is a bad request at the member `runId`.
+    const withRun = SPEC_ENDPOINTS.filter(([, path]) => path.includes('{id}'));
+    expect(withRun.length).toBe(8);
+
+    for (const [method, path] of withRun) {
+      expect([path, operationOf(method, path).responses[400]], path).toEqual([path, { $ref: '#/components/responses/BadRequest' }]);
+    }
   });
 
   test('five members of the run are optional until the service returns their data', () => {
@@ -1051,7 +1117,12 @@ describe('the member path of a bad request', () => {
     const path = document.components.schemas.BadRequestProblem.allOf[1].properties.path;
 
     expect(path.type).toBe('string');
-    for (const text of ['The member is absent when the error is not about one value', '`idempotencyKey` for `Idempotency-Key`', '`lastEventId` for `Last-Event-ID`']) {
+    for (const text of [
+      'The member is absent when the error is not about one value',
+      '`idempotencyKey` for `Idempotency-Key`',
+      '`lastEventId` for `Last-Event-ID`',
+      'A path parameter `id` that is too long gives `runId`',
+    ]) {
       expect(path.description).toContain(text);
     }
   });

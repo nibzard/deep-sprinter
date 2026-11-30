@@ -291,6 +291,8 @@ export const RunEventPayloadSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('finding.removed'), findingId: IdSchema, version: PositiveIntSchema }),
   z.strictObject({ type: z.literal('report.started'), version: PositiveIntSchema }),
   // A chunk can be empty or only whitespace: it is a part of a stream, not a required text.
+  // `offset` is the position of `text` in the draft, in Unicode code points from the start of the draft. `text` is the
+  // new text only: the stream sends each chunk as the writer made it, and it changes no offset.
   z.strictObject({
     type: z.literal('report.delta'),
     version: PositiveIntSchema,

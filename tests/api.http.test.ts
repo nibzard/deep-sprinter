@@ -13,6 +13,7 @@ import {
   ResearchRunSchema,
   RUNS_PATH,
   SourceListSchema,
+  encodeCursor,
   problemOf,
   type ApiResearchEvent,
   type ApiResearchRun,
@@ -600,9 +601,13 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       const jsonNull = await refused(encode(null));
       expect([jsonNull.path, jsonNull.issues.map(({ path, reason }: Json) => [path, reason])]).toEqual(['cursor', [['cursor', 'invalid_type']]]);
 
-      // The example of the document is `{"k":9}` in base64url. It passes the checks of the adapter, and the service
-      // refuses it with the problem of a cursor with an unknown member.
-      expect(document.components.parameters.ListCursor.schema.examples[0]).toBe(encode({ k: 9 }));
+      // The example of the document is a cursor that the API gives for the run of its example. A list accepts it.
+      const example: string = document.components.parameters.ListCursor.schema.examples[0];
+      expect(example).toBe(encodeCursor({ createdAt: '2026-11-27T18:42:03.000Z', id: 'run_4f6c2a10' }));
+      const documented = await listPage(r, `?cursor=${encodeURIComponent(example)}`);
+      expect([documented.data, documented.nextCursor]).toEqual([[], null]);
+      // `{"k":9}` in base64url passes the checks of the adapter, and the service refuses it with the problem of a
+      // cursor with an unknown member.
       expect(await refused('eyJrIjo5fQ')).toEqual(unknownMember);
       // A value with the shape of a cursor reaches the list of the service.
       const shaped = await listPage(r, `?cursor=${encode({ createdAt: AT, id: 'run_001' })}`);
@@ -1151,6 +1156,54 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       expect((await listPage(r)).data.map(({ id }) => id)).toEqual([own.id]);
     });
 
+    test('a path id that is too long gives 400 bad_request at runId at each operation of a run, and the stream does not open', async () => {
+      const r = rig();
+      await newRun(r);
+      // 129 characters: one above the limit of an identifier.
+      const long = `run_${'a'.repeat(125)}`;
+      expect(long.length).toBe(CONTRACT_LIMITS.idChars + 1);
+      const operations: [method: string, suffix: string][] = [
+        ['GET', ''],
+        ['DELETE', ''],
+        ['GET', '/sources'],
+        ['GET', '/events'],
+        ['GET', '/stream'],
+        ['GET', '/report'],
+        ['POST', '/actions/finalize'],
+        ['POST', '/actions/cancel'],
+      ];
+      // The adapter does not check the length of the id. The contract of the service refuses it, as it refuses a long
+      // topic. The stream and the read of the report read the run first, so `getRun` refuses the id there.
+      const names = ['getRun', 'deleteRun', 'listSources', 'listEvents', 'getRun', 'getRun', 'finalizeRun', 'cancelRun'];
+      r.calls.length = 0;
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        for (const [method, suffix] of operations) {
+          const path = `${runPath(long)}${suffix}`;
+          const response = await r.call(method, path);
+          const body = await problem(response);
+          expect([response.status, body.type, body.path, body.detail, body.instance], `${method} ${suffix}`).toEqual([
+            400,
+            `${PROBLEM_TYPE}/bad_request`,
+            'runId',
+            expect.stringContaining('Too big'),
+            path,
+          ]);
+        }
+        expect(r.calls.map(({ method, args }) => [method, args[0], args[1]])).toEqual(
+          names.map((name): [string, string, string] => [name, CALLER, long]),
+        );
+        // The stream read the run before it opened, and the read refused the id. So the API writes no error log.
+        expect(logged).not.toHaveBeenCalled();
+
+        // An id at the limit is valid. The service answers for the unknown run.
+        const atLimit = `run_${'a'.repeat(124)}`;
+        expect((await problem(await r.call('GET', runPath(atLimit)))).type).toBe(`${PROBLEM_TYPE}/not_found`);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
     test('the idempotency key of a deleted run is free for a new run', async () => {
       const r = rig();
       const first = await runOf(await r.create(BODY, { 'Idempotency-Key': KEY }));
@@ -1455,16 +1508,24 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       expect(accepted.status).toBe(200);
     });
 
-    test('a request that the document accepts and the contract of the service refuses gives 400 bad_request with the issues', async () => {
+    test('a topic or a key above the limit of the document and of the contract gives 400 bad_request with the issues', async () => {
       const r = rig();
-      // The document has no maximum for the topic. The contract of the service refuses a topic above its limit.
-      expect(Object.keys(document.components.schemas.CreateResearchRunRequest.properties.topic)).not.toContain('maxLength');
-      const response = await r.create({ ...BODY, topic: 'x'.repeat(CONTRACT_LIMITS.topicChars + 1) });
+      // The document and the contract have the same limits. The API does not validate the body against the document:
+      // the contract of the service refuses the value above the limit.
+      const topic = document.components.schemas.CreateResearchRunRequest.properties.topic;
+      const key = document.components.parameters.IdempotencyKey.schema;
+      expect([topic.maxLength, key.minLength, key.maxLength]).toEqual([
+        CONTRACT_LIMITS.topicChars,
+        CONTRACT_LIMITS.idempotencyKeyMinChars,
+        CONTRACT_LIMITS.idempotencyKeyMaxChars,
+      ]);
+      // A topic of 4,001 characters: one above the limit.
+      const response = await r.create({ ...BODY, topic: 'x'.repeat(4_001) });
       const body = await problem(response);
       expect([response.status, body.type, body.path]).toEqual([400, `${PROBLEM_TYPE}/bad_request`, 'topic']);
       expect(body.issues).toEqual([{ path: 'topic', reason: 'too_big', message: expect.any(String) }]);
 
-      // The document has no maximum for the key, and the contract refuses it above its limit.
+      // A key of 256 characters: one above the limit.
       const longKey = await problem(
         await r.create(BODY, { 'Idempotency-Key': 'k'.repeat(CONTRACT_LIMITS.idempotencyKeyMaxChars + 1) }),
       );
@@ -1578,52 +1639,91 @@ describe('the /v1 HTTP endpoints on the research service', () => {
   });
 
   describe('without a research service', () => {
-    test('each operation of a run answers 501 not_implemented after the checks of its request', async () => {
+    test('each operation of a run answers 500 internal_error after the checks of its request', async () => {
       const api = createApiHandler({ apiKey: null, environment: 'test' });
       const path = runPath('run_001');
-      const cases: [name: string, make: () => Promise<Response>][] = [
-        [
-          'createRun',
-          () =>
-            api(
-              new Request(`${ORIGIN}${RUNS_PATH}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Idempotency-Key': KEY },
-                body: JSON.stringify(BODY),
-              }),
-            ),
-        ],
-        // The cursor has the shape of a cursor of this API, so the checks of the request accept it.
-        [
-          'listRuns',
-          () =>
-            api(
-              new Request(
-                `${ORIGIN}${RUNS_PATH}?limit=20&cursor=${Buffer.from(JSON.stringify({ createdAt: AT, id: 'run_001' }), 'utf8').toString('base64url')}`,
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const cases: [name: string, make: () => Promise<Response>][] = [
+          [
+            'createRun',
+            () =>
+              api(
+                new Request(`${ORIGIN}${RUNS_PATH}`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'Idempotency-Key': KEY },
+                  body: JSON.stringify(BODY),
+                }),
               ),
-            ),
-        ],
-        ['getRun', () => api(new Request(`${ORIGIN}${path}`))],
-        ['deleteRun', () => api(new Request(`${ORIGIN}${path}`, { method: 'DELETE' }))],
-        ['listSources', () => api(new Request(`${ORIGIN}${path}/sources`))],
-        ['listEvents', () => api(new Request(`${ORIGIN}${path}/events?after=1&limit=5`))],
-        ['streamRunEvents', () => api(new Request(`${ORIGIN}${path}/stream`))],
-        ['getReport', () => api(new Request(`${ORIGIN}${path}/report`))],
-        ['finalizeRun', () => api(new Request(`${ORIGIN}${path}/actions/finalize`, { method: 'POST' }))],
-        ['cancelRun', () => api(new Request(`${ORIGIN}${path}/actions/cancel`, { method: 'POST' }))],
-      ];
-      for (const [name, make] of cases) {
-        const response = await make();
-        const body = await problem(response);
-        expect([response.status, body.type, body.detail], name).toEqual([
-          501,
-          `${PROBLEM_TYPE}/not_implemented`,
-          `This deployment does not implement the operation ${name} yet.`,
-        ]);
+          ],
+          // The cursor has the shape of a cursor of this API, so the checks of the request accept it.
+          [
+            'listRuns',
+            () =>
+              api(
+                new Request(
+                  `${ORIGIN}${RUNS_PATH}?limit=20&cursor=${Buffer.from(JSON.stringify({ createdAt: AT, id: 'run_001' }), 'utf8').toString('base64url')}`,
+                ),
+              ),
+          ],
+          ['getRun', () => api(new Request(`${ORIGIN}${path}`))],
+          ['deleteRun', () => api(new Request(`${ORIGIN}${path}`, { method: 'DELETE' }))],
+          ['listSources', () => api(new Request(`${ORIGIN}${path}/sources`))],
+          ['listEvents', () => api(new Request(`${ORIGIN}${path}/events?after=1&limit=5`))],
+          ['streamRunEvents', () => api(new Request(`${ORIGIN}${path}/stream`))],
+          ['getReport', () => api(new Request(`${ORIGIN}${path}/report`))],
+          ['finalizeRun', () => api(new Request(`${ORIGIN}${path}/actions/finalize`, { method: 'POST' }))],
+          ['cancelRun', () => api(new Request(`${ORIGIN}${path}/actions/cancel`, { method: 'POST' }))],
+        ];
+        for (const [name, make] of cases) {
+          const response = await make();
+          const body = await problem(response);
+          expect([response.status, body.type, body.detail], name).toEqual([
+            500,
+            `${PROBLEM_TYPE}/internal_error`,
+            'This API has no research service.',
+          ]);
+          expect(Object.keys(body).sort(), name).toEqual(PROBLEM_MEMBERS);
+        }
+        // The answer is a problem of the contract. It is not an unexpected error, so the API writes no error log.
+        expect(logged).not.toHaveBeenCalled();
+
+        // The checks of the adapter come first. Each refusal has its problem, and the stream does not open.
+        const refused: [name: string, request: Request, detail: unknown, path: string][] = [
+          ['the limit of a page', new Request(`${ORIGIN}${RUNS_PATH}?limit=0`), 'limit must be an integer between 1 and 100', 'limit'],
+          [
+            'a body that is not JSON',
+            new Request(`${ORIGIN}${RUNS_PATH}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': KEY }, body: '{' }),
+            expect.any(String),
+            'absent',
+          ],
+          [
+            'no Idempotency-Key',
+            new Request(`${ORIGIN}${RUNS_PATH}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(BODY) }),
+            expect.any(String),
+            'idempotencyKey',
+          ],
+          ['the cursor at the stream', new Request(`${ORIGIN}${path}/stream?after=-1`), 'after must be a non-negative integer', 'after'],
+          [
+            'Last-Event-ID at the stream',
+            new Request(`${ORIGIN}${path}/stream`, { headers: { 'Last-Event-ID': 'x' } }),
+            'Last-Event-ID must be a non-negative integer',
+            'lastEventId',
+          ],
+        ];
+        for (const [name, request, detail, member] of refused) {
+          const response = await api(request);
+          const body = await problem(response);
+          expect([response.status, body.type, body.detail, 'path' in body ? body.path : 'absent'], name).toEqual([
+            400,
+            `${PROBLEM_TYPE}/bad_request`,
+            detail,
+            member,
+          ]);
+        }
+      } finally {
+        logged.mockRestore();
       }
-      // The checks of the request come first.
-      const refused = await problem(await api(new Request(`${ORIGIN}${RUNS_PATH}?limit=0`)));
-      expect(refused.detail).toBe('limit must be an integer between 1 and 100');
     });
   });
 
