@@ -1,0 +1,38 @@
+{
+  "name": "search-without-highlights",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the example of a warning of the page of the best practices of the Search API (https://exa.ai/docs/search/best-practices.md). Its only result has no `highlights`, so the adapter gives no result. The page states that a warning changes neither the status code nor the results. The query of the request is not documented: the page states no request for this example.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "latest stable Rust version release notes",
+      "type": "auto",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "requestId": "ed09886aba86775df99b0b5cbc9d4bff",
+      "results": [
+        {
+          "title": "Rust Release Notes",
+          "url": "https://doc.rust-lang.org/releases.html"
+        }
+      ],
+      "warnings": [
+        {
+          "code": "IGNORED_FIELD",
+          "path": "/startCrawlDate",
+          "message": "startCrawlDate is no longer supported and is ignored. Remove it from the request."
+        }
+      ]
+    }
+  }
+}

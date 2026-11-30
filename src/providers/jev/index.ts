@@ -39,7 +39,7 @@ import {
 } from '../decisions/types';
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { CallContext, ClassificationInput, Decision, DecisionProvider, JudgmentInput, ScoreInput } from '../index';
-import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../parallel/http';
+import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
 import { parseClassificationInput, parseJudgmentInput, parseScoreInput } from '../requests';
 import type { TokenUsage } from '../usage';
 import {

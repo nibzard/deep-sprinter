@@ -1,0 +1,27 @@
+{
+  "name": "search-400",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the example of the structure of an error answer of the page of the error codes (https://exa.ai/docs/admin/error-codes.md), with the status 400 of its tag `INVALID_REQUEST_BODY`. The request states a value of `type` that the page of the Search API does not name. The answer is verbatim that of the page.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "recent techniques for improving retrieval in RAG systems",
+      "type": "speed",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "requestId": "67207943fab9832d162b5317f4cca830",
+      "error": "Invalid request body | Validation error: Invalid value for type",
+      "tag": "INVALID_REQUEST_BODY"
+    }
+  }
+}

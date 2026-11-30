@@ -10,17 +10,25 @@ import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
+  DOCUMENTED_EXA_CONFIGURATION,
+  DOCUMENTED_RETRIEVAL_CONFIGURATION,
   FIXTURE_MODE_LABEL,
   FixtureModeRefusedError,
   MEASURED_CEREBRAS_CONFIGURATION,
+  ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
   canonicalizeUrl,
+  createRetrievalPolicy,
   excerptSnapshotOf,
+  normalizeQuery,
+  uniqueQueries,
   type CallContext,
   type CerebrasResearchModel,
   type ExtractionInput,
   type ParallelSearchProvider,
   type ProviderAttemptLedger,
+  type SearchProvider,
+  type SearchRequest,
   type SearchResult,
 } from '../src/providers/index';
 import {
@@ -87,7 +95,7 @@ const PREFIX = resourcePrefix();
 const TEST_KEY = 'test-key-of-the-worker-test-0000';
 const JOB_QUEUES: readonly WorkerTaskType[] = ['research.plan', 'research.branch', 'research.synthesize', 'research.verify'];
 /** The settings that a child of a test never gets from the environment of the test. */
-const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
+const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
 
 const DEPLOYMENT: DeploymentConfiguration = {
   writerModes: ['default'],
@@ -130,6 +138,8 @@ const CONTENT_AT_LIMIT = `${'€'.repeat(349_525)}a`;
 const GOOD_RESULT: SearchResult = { url: 'https://goldengate.org/toll', title: 'District toll page', snippet: 'The Golden Gate Bridge district reports that the toll for a two-axle vehicle is $9.75.' };
 const OVERSIZED_RESULT: SearchResult = { url: 'https://goldengate.org/toll/complete-page', title: 'District toll page: the complete page', snippet: OVERSIZED_CONTENT };
 const AT_LIMIT_RESULT: SearchResult = { url: 'https://www.baynews.com/toll-2026', title: 'Bay News: the toll in 2026', snippet: CONTENT_AT_LIMIT };
+/** A search result with a link that the contract refuses. It gives no source. */
+const REFUSED_LINK_RESULT: SearchResult = { url: 'javascript:alert(1)', title: 'A refused link', snippet: 'A snippet of a refused link.' };
 /** A search result with a text above the limit of a passage for a model (50,000 characters) and for the ledger (1,000 characters). */
 const LONG_RESULT: SearchResult = { url: 'https://goldengate.org/toll/long-excerpt', title: 'District toll page: the long excerpt', snippet: 'x'.repeat(60_000) };
 
@@ -686,14 +696,16 @@ describe('the composition root of the worker process', () => {
 
     expect(providers.mode).toBe('fixture');
     expect(providers.label).toBe(FIXTURE_MODE_LABEL);
-    expect(providers.searchProvider).toBe('fixture');
+    expect(providers.retrieval.default.name).toBe('fixture');
+    expect(providers.retrieval.complementary).toBeUndefined();
     // The fixture mode made no adapter of a hosted provider.
     expect((providers.research as { provider?: string }).provider).not.toBe('cerebras');
-    expect((providers.search as { provider?: string }).provider).not.toBe('parallel');
+    expect((providers.retrieval.default.search as { provider?: string }).provider).not.toBe('parallel');
     const plan = await providers.research.plan(TOPIC, callContext(run.id, clock));
     expect(plan.branches.length).toBeGreaterThan(0);
-    const found = await providers.search.search({ query: TOPIC }, callContext(run.id, clock));
-    expect(found.length).toBeGreaterThan(0);
+    const found = await providers.retrieval.retrieve({ query: TOPIC }, callContext(run.id, clock));
+    expect(found.results.length).toBeGreaterThan(0);
+    expect(found.results.map((result) => result.provider)).toEqual(found.results.map(() => 'fixture'));
 
     // The keys of the environment do nothing in the fixture mode: no request went out.
     expect(network.seen).toEqual([]);
@@ -718,11 +730,11 @@ describe('the composition root of the worker process', () => {
       now: clock,
       corpus: [{ url: 'https://corpus.example.test/inference', title: 'The price of inference', content: 'Fast inference makes each search of a deep research run cheaper.' }],
     });
-    expect(providers.searchProvider).toBe('local_corpus');
-    expect((providers.search as { provider?: string }).provider).toBe('local_corpus');
+    expect(providers.retrieval.default.name).toBe('local_corpus');
+    expect((providers.retrieval.default.search as { provider?: string }).provider).toBe('local_corpus');
     expect((providers.research as { provider?: string }).provider).not.toBe('cerebras');
-    const found = await providers.search.search({ query: 'inference deep research' }, callContext(run.id, clock));
-    expect(found.map((result) => result.url)).toEqual(['https://corpus.example.test/inference']);
+    const found = await providers.retrieval.retrieve({ query: 'inference deep research' }, callContext(run.id, clock));
+    expect(found.results.map((result) => result.url)).toEqual(['https://corpus.example.test/inference']);
     await providers.research.plan(TOPIC, callContext(run.id, clock));
     const rows = await attemptsOf(run.id);
     expect(rows.map((row) => `${row.provider}:${row.operation}`)).toEqual(['local_corpus:search', 'fixture:plan']);
@@ -801,14 +813,17 @@ describe('the composition root of the worker process', () => {
     const research = worker.providers.research as CerebrasResearchModel;
     expect(research.provider).toBe('cerebras');
     expect(research.model).toBe(MEASURED_CEREBRAS_CONFIGURATION.model);
-    const search = worker.providers.search as ParallelSearchProvider;
+    const search = worker.providers.retrieval.default.search as ParallelSearchProvider;
     expect(search.provider).toBe('parallel');
-    expect(worker.providers.searchProvider).toBe('parallel');
+    expect(worker.providers.retrieval.default.name).toBe('parallel');
+    // Without `EXA_API_KEY` the worker makes no adapter of Exa: the policy has one provider.
+    expect(worker.providers.retrieval.complementary).toBeUndefined();
+    expect(textOf(worker)).toContain('The worker started in the live mode. Search adapters: parallel.');
 
     // Each adapter sends its key in the header of its provider. A provider that is not available gives a typed error.
     const planFailure = await errorOf<ProviderError>(() => worker.providers.research.plan(TOPIC, callContext(run.id, clock)));
     expect(planFailure).toMatchObject({ code: 'provider_unavailable', provider: 'cerebras', operation: 'plan', sent: true, retryable: true });
-    const searchFailure = await errorOf<ProviderError>(() => worker.providers.search.search({ query: TOPIC }, callContext(run.id, clock)));
+    const searchFailure = await errorOf<ProviderError>(() => search.search({ query: TOPIC }, callContext(run.id, clock)));
     expect(searchFailure).toMatchObject({ code: 'provider_unavailable', provider: 'parallel', operation: 'search', sent: true, retryable: true });
     expect(network.seen[0]).toMatchObject({ url: MEASURED_CEREBRAS_CONFIGURATION.endpoint, authorization: `Bearer ${TEST_KEY}`, model: MEASURED_CEREBRAS_CONFIGURATION.model });
     expect(network.seen[1]).toMatchObject({ key: TEST_KEY });
@@ -828,6 +843,98 @@ describe('the composition root of the worker process', () => {
     }
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
+
+  test('without Exa the retrieval policy makes one new attempt on Parallel after a failure, and no more', async () => {
+    const network = stubFetch(503);
+    const run = await newRun();
+    const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
+    const startedAt = Date.now();
+    const failure = await errorOf<ProviderError>(() => worker.providers.retrieval.retrieve({ query: TOPIC }, callContext(run.id)));
+    // The limit of two attempts gives one call and one new call. The new call waits for the backoff and its jitter.
+    expect([failure.code, failure.provider]).toEqual(['provider_unavailable', 'parallel']);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+    expect(network.seen.length).toBe(2);
+    expect((await attemptsOf(run.id)).map((row) => `${row.provider}:${row.operation}:${row.status}`)).toEqual(['parallel:search:failed', 'parallel:search:failed']);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('with EXA_API_KEY the live mode makes the adapter of Exa, and a failed search of one provider goes to the other', async () => {
+    const network = stubFetch(503);
+    const run = await newRun();
+    const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, fetch: network.fetch } });
+    expect(textOf(worker)).toContain('The worker started in the live mode. Search adapters: parallel, exa.');
+    expect(worker.providers.retrieval.default.name).toBe('parallel');
+    expect(worker.providers.retrieval.complementary?.name).toBe('exa');
+    expect((worker.providers.retrieval.complementary?.search as { provider?: string }).provider).toBe('exa');
+
+    // Parallel answers 503. The policy switches to Exa at once, because the other provider has another failure domain.
+    const broad = await errorOf<ProviderError>(() => worker.providers.retrieval.retrieve({ query: TOPIC }, callContext(run.id)));
+    expect(broad).toMatchObject({ code: 'provider_unavailable', provider: 'exa', operation: 'search', sent: true });
+    // A semantic query goes to Exa first. Its failure makes the policy switch to Parallel.
+    const semantic = await errorOf<ProviderError>(() => worker.providers.retrieval.retrieve({ query: TOPIC, purpose: 'semantic' }, callContext(run.id)));
+    expect(semantic).toMatchObject({ code: 'provider_unavailable', provider: 'parallel', operation: 'search', sent: true });
+    expect(network.seen.map((seen) => seen.url)).toEqual([
+      'https://api.parallel.ai/v1/search',
+      'https://api.exa.ai/search',
+      'https://api.exa.ai/search',
+      'https://api.parallel.ai/v1/search',
+    ]);
+    // Each adapter sends its key in the header of its provider.
+    expect(network.seen.every((seen) => seen.key === TEST_KEY && seen.authorization === null)).toBe(true);
+    expect((await attemptsOf(run.id)).map((row) => `${row.provider}:${row.operation}:${row.status}`)).toEqual([
+      'parallel:search:failed',
+      'exa:search:failed',
+      'exa:search:failed',
+      'parallel:search:failed',
+    ]);
+    // The key is in no message and in no line of the log of the process.
+    for (const text of [broad.message, semantic.message, textOf(worker)]) expect(text).not.toContain(TEST_KEY);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the configuration of the retrieval policy that the caller gives reaches the policy', async () => {
+    const network = stubFetch(503);
+    const run = await newRun();
+    // One call for a query. A failed search of Parallel then gets no call to Exa.
+    const retrievalConfiguration = structuredClone(DOCUMENTED_RETRIEVAL_CONFIGURATION);
+    (retrievalConfiguration.limits as { attempts: number }).attempts = 1;
+    const worker = await startInProcess({
+      mode: 'live',
+      queues: [],
+      providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, retrievalConfiguration, fetch: network.fetch },
+    });
+    expect(worker.providers.retrieval.complementary?.name).toBe('exa');
+    const failure = await errorOf<ProviderError>(() => worker.providers.retrieval.retrieve({ query: TOPIC }, callContext(run.id)));
+    expect([failure.code, failure.provider, network.seen.map((seen) => seen.url)]).toEqual([
+      'provider_unavailable',
+      'parallel',
+      ['https://api.parallel.ai/v1/search'],
+    ]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the configuration of Exa that the caller gives reaches its adapter: one that is not valid stops the start', async () => {
+    const network = stubFetch(503);
+    const exaConfiguration = structuredClone(DOCUMENTED_EXA_CONFIGURATION);
+    (exaConfiguration.limits as { maxResults: number }).maxResults = 0;
+    // The composition root makes the providers before it opens a queue, so no worker stays behind.
+    const error = await errorOf<ProviderError>(() =>
+      startInProcess({
+        mode: 'live',
+        queues: [],
+        providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, exaConfiguration, fetch: network.fetch },
+      }),
+    );
+    expect([error.code, error.provider, error.operation, error.detail, error.sent, network.seen.length]).toEqual([
+      'adapter_error',
+      'exa',
+      'configure',
+      'options.configuration',
+      false,
+      0,
+    ]);
+    expect(error.message).toContain('The configuration of the Exa adapter is not valid:');
+  });
 
   test('the model of the deployment replaces the model of the measured configuration and changes nothing else', async () => {
     const network = stubFetch(503);
@@ -891,6 +998,14 @@ describe('the composition root of the worker process', () => {
     expect((await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
   }, SLOW);
 
+  test('the main entry reads EXA_API_KEY from the environment and names the search adapters of the live mode', async () => {
+    // The process has no run to serve, so it calls no provider. The keys are the keys of the test.
+    const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'live', WORKER_QUEUES: '', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: TEST_KEY, EXA_API_KEY: TEST_KEY });
+    await until(() => (child.output().includes('The worker started in the live mode.') ? true : undefined), 20_000, 'the start of the entry');
+    expect(child.output()).toContain('The worker started in the live mode. Search adapters: parallel, exa.');
+    expect(child.output()).not.toContain(TEST_KEY);
+  }, SLOW);
+
   test('the file of the environment names the settings of the worker', () => {
     const example = readFileSync(join(ROOT, '.env.example'), 'utf8');
     expect(example).toMatch(/^PROVIDER_MODE=live$/m);
@@ -898,8 +1013,11 @@ describe('the composition root of the worker process', () => {
     expect(example).toMatch(/^RESEARCH_MODEL=qwen-3\.8-27b$/m);
     expect(example).toMatch(/^CEREBRAS_API_KEY=$/m);
     expect(example).toContain('FIXTURE MODE');
+    // The key of Exa is optional, and the example states what the worker does without it.
+    expect(example).toMatch(/^EXA_API_KEY=$/m);
+    expect(example).toContain('Without `EXA_API_KEY`');
     // The example has no key.
-    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY)=\S+/m);
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY)=\S+/m);
   });
 });
 
@@ -1861,6 +1979,80 @@ describe('the job adapter', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  test('the branch job searches each distinct query once in the fast mode, and the result states the calls of the retrieval', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // The mode of the run does not set the mode of a search. spec.md §4.4 gives a deeper mode only to a material gap.
+    const run = await newRun({ depth: 'deep' });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+    await service.setPlan(run.id, { plan });
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const first = branch.queries[0] as string;
+    // The first query is in the list three times: once with spaces around it.
+    const queries = [...branch.queries, `  ${first}  `, first];
+    const work = { branchId: branch.id, objective: branch.objective, queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const search = providers.retrieval.default.search;
+    const requests: SearchRequest[] = [];
+    const recording: SearchProvider = { ...search, search: async (request, context) => { requests.push(request); return search.search(request, context); } };
+    const retrieval = createRetrievalPolicy({ default: { name: 'fixture', search: recording }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    expect(requests).toEqual(uniqueQueries(branch.queries).map((query) => ({ query: normalizeQuery(query), mode: 'fast' })));
+    const result = outcome.ok ? outcome.result : {};
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, duplicates: 0, refusedByBudget: 0 });
+    expect(result.sources).toBeGreaterThan(0);
+    const calls = (result.retrieval ?? []) as Record<string, unknown>[];
+    expect(calls).toHaveLength(requests.length);
+    for (const call of calls) expect(call).toMatchObject({ provider: 'fixture', kind: 'first', outcome: 'succeeded' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job counts a result that the contract refuses, a repetition and a query that the budget refused', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The search of the test adds to the first answer a result with a link that the contract refuses, and a copy of
+    // the first result.
+    const search = providers.retrieval.default.search;
+    let first = true;
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        if (!first) return results;
+        first = false;
+        return [...results, REFUSED_LINK_RESULT, results[0]].filter((result) => result !== undefined);
+      },
+    };
+    const refusedQuery = normalizeQuery(branch.queries[0] as string);
+    const retrieval = createRetrievalPolicy({
+      default: { name: 'fixture', search: wide },
+      configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+      // The budget admits each call, except the search of the first query.
+      reserve: (call) => (call.request.query === refusedQuery ? undefined : randomUUID()),
+      now: Date.now,
+    });
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    // The task succeeds with the sources of the other queries.
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 1, duplicates: 1, refusedByBudget: 1 });
+    expect(result.sources).toBeGreaterThan(0);
+    const calls = (result.retrieval ?? []) as Record<string, unknown>[];
+    expect(calls).toHaveLength(uniqueQueries(branch.queries).length - 1);
+    expect((await store.tasks.get(run.id, params.taskKey))?.state).toBe('succeeded');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('a crash after the commit of the batch leaves the record open, and the next delivery finds the batch and does no work again', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
@@ -2096,9 +2288,9 @@ describe('the evidence batch above the limit of the store', () => {
     // The search of the test adds two results to the first query: one with a captured content above the limit of the
     // store, and one with a text above the limit of a passage. Each adapter of a research model refuses a passage
     // above its limit: with that text in the call, the call fails and the task fails with it.
-    const search = providers.search;
+    const search = providers.retrieval.default.search;
     let first = true;
-    const wide: WorkerProviders['search'] = {
+    const wide: SearchProvider = {
       ...search,
       search: async (request, context) => {
         const results = await search.search(request, context);
@@ -2107,6 +2299,8 @@ describe('the evidence batch above the limit of the store', () => {
         return [...results, OVERSIZED_RESULT, LONG_RESULT];
       },
     };
+    // The policy of the test has the adapter of the test as its only provider.
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
     const extract = providers.research.extract;
     let given: ExtractionInput | undefined;
     const research: WorkerProviders['research'] = {
@@ -2117,7 +2311,7 @@ describe('the evidence batch above the limit of the store', () => {
       },
     };
     const spy = spyOperations();
-    const { handler, log } = jobHandler('research.branch', { ...providers, search: wide, research }, { operations: spy.operations });
+    const { handler, log } = jobHandler('research.branch', { ...providers, retrieval, research }, { operations: spy.operations });
 
     const outcome = await handler(params, fakeContext().ctx);
 

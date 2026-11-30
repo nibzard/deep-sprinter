@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { CONTRACT_LIMITS } from '../src/service/validation/limits';
+import { CONTRACT_LIMITS, STORE_LIMITS } from '../src/service/validation/limits';
 import { ContractValidationError, parseContract } from '../src/service/validation/errors';
 import { SourceSnapshotSchema } from '../src/service/validation/schemas';
 import {
@@ -30,18 +30,16 @@ import {
   type UsageSummary,
 } from '../src/providers/index';
 import { publicationDateOf, searchChargeMicroUsd } from '../src/providers/parallel/contract';
-import {
-  errorTextOf,
-  headerValuesOf,
-  httpFailureCode,
-  retryAfterMsOf,
-  withoutSecret,
-} from '../src/providers/parallel/http';
+import { errorTextOf } from '../src/providers/parallel/http';
+import { headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../src/providers/http';
 
 // The Parallel search adapter (spec.md §4.4). No test reaches a network: each test gives the adapter a client that
 // answers with a recorded fixture or with a scripted answer. Most files under fixtures/parallel are answers of the
 // live API of Parallel on 2026-11-29 (task T021). Six files are built from the public documentation of 2026-11-28,
-// for cases that the live API gave no answer for. The `source` of each file states its origin.
+// for cases that the live API gave no answer for. The `source` of each file states its origin. The recorded answers
+// of an extraction came from two requests of T021: one without a bound on the content of a page (`extract-empty` and
+// `extract-success`), and one with a bound of 2,000 characters (`extract-bounded`). The adapter of T036 always sends
+// a bound, so a test states the body that it sends where the recorded request has another form.
 
 const RUN_ID = 'run_parallel_test';
 /** A clock that does not move: 2026-11-28T21:30:00.000Z. */
@@ -56,6 +54,15 @@ const QUERY = 'Parallel Web Systems products';
 const FIXED_QUERY = 'PostgreSQL logical replication limitations';
 /** The code points of a query that the service uses. The rest of a longer query is ignored. */
 const SERVICE_QUERY_CHARS = 200;
+/** The code points of the content of a page that the documented configuration asks for at most. */
+const PAGE_CONTENT_CHARS = 50_000;
+/** The bound of the content of a page in the request of the recorded answer `extract-bounded`. */
+const RECORDED_BOUND = 2_000;
+/** The body of an extraction request of the documented configuration. */
+const extractBodySent = (urls: readonly string[]): Record<string, unknown> => ({
+  urls: [...urls],
+  advanced_settings: { full_content: { max_chars_per_result: PAGE_CONTENT_CHARS } },
+});
 const SEARCH_ENDPOINT = 'https://api.parallel.ai/v1/search';
 const EXTRACT_ENDPOINT = 'https://api.parallel.ai/v1/extract';
 const REQUEST_HEADERS = { 'x-api-key': API_KEY, 'content-type': 'application/json', accept: 'application/json' };
@@ -152,6 +159,7 @@ type Recorded = Extract<Fixture['response'], { kind: 'answer' }>;
 const FILES: readonly [string, 'search' | 'extract', 'live' | 'built'][] = [
   ['extract-429', 'extract', 'built'],
   ['extract-503', 'extract', 'built'],
+  ['extract-bounded', 'extract', 'live'],
   ['extract-empty', 'extract', 'live'],
   ['extract-success', 'extract', 'live'],
   ['extract-timeout', 'extract', 'built'],
@@ -237,6 +245,14 @@ function pagesOf(name: string): z.output<typeof DocumentedPage>[] {
 function extractPagesOf(name: string): z.output<typeof DocumentedExtractPage>[] {
   return parseContract(z.object({ results: z.array(DocumentedExtractPage) }), answerOf(name).body).results;
 }
+
+/** The links in the request of a recorded fixture of an extraction. */
+function requestLinksOf(name: string): string[] {
+  return parseContract(z.object({ urls: z.array(z.string().min(1)) }), fixtureOf(name).request.body).urls;
+}
+
+/** The code points of a text. */
+const charsOf = (text: string): number => Array.from(text).length;
 
 /**
  * The request of the port that makes the adapter send the request of a recorded fixture of a search. The mode of the
@@ -483,8 +499,16 @@ describe('the Parallel search adapter', () => {
         extractPageMicroUsd: 1_000,
       });
       // The live API used the first 200 code points of a query and cut the rest with a warning. It returned at most
-      // 20 results in a search. The documentation states at most 20 links in an extraction.
-      expect(parsed.limits).toEqual({ queryChars: SERVICE_QUERY_CHARS, maxResults: 20, urlsPerExtract: 20 });
+      // 20 results in a search. The documentation states at most 20 links in an extraction. For the full content of
+      // a page, the documentation gives `max_chars_per_result` with the value 50,000.
+      expect(parsed.limits).toEqual({
+        queryChars: SERVICE_QUERY_CHARS,
+        maxResults: 20,
+        urlsPerExtract: 20,
+        pageContentChars: PAGE_CONTENT_CHARS,
+      });
+      // A code point has at most four bytes, so a page at the bound stays below the limit of the store.
+      expect(4 * parsed.limits.pageContentChars).toBeLessThanOrEqual(STORE_LIMITS.sourceContentBytes);
       // The slowest answers of the live API took 3.8 seconds for a search and 6.6 seconds for an extraction. The
       // limits keep a margin.
       expect(parsed.timeouts).toEqual({ searchMs: 15_000, extractMs: 60_000 });
@@ -562,6 +586,25 @@ describe('the Parallel search adapter', () => {
       ['a limit of zero', 'limits.urlsPerExtract', (value) => {
         value.limits.urlsPerExtract = 0;
       }],
+      // A page at the largest bound has at most the bytes of the limit of the store. One code point more can go
+      // above it.
+      [
+        'a bound of the content of a page above the limit of the store',
+        'limits.pageContentChars',
+        (value) => {
+          value.limits.pageContentChars = Math.floor(STORE_LIMITS.sourceContentBytes / 4) + 1;
+        },
+      ],
+      ['a bound of the content of a page of zero', 'limits.pageContentChars', (value) => {
+        value.limits.pageContentChars = 0;
+      }],
+      [
+        'a bound of the content of a page that is not an integer',
+        'limits.pageContentChars',
+        (value) => {
+          (value.limits as { pageContentChars: unknown }).pageContentChars = 2000.5;
+        },
+      ],
       ['a time limit of zero for a search', 'timeouts.searchMs', (value) => {
         value.timeouts.searchMs = 0;
       }],
@@ -601,6 +644,17 @@ describe('the Parallel search adapter', () => {
         expect(error.message).toContain(member);
       });
     }
+
+    test('the largest bound of the content of a page is one quarter of the limit of the store, in code points', () => {
+      const largest = Math.floor(STORE_LIMITS.sourceContentBytes / 4);
+      const parsed = parseContract(
+        ParallelConfigurationSchema,
+        configuration((value) => void (value.limits.pageContentChars = largest)),
+      );
+      // A code point has at most four bytes, so a page at the largest bound stays below the limit of the store.
+      expect([parsed.limits.pageContentChars, 4 * largest <= STORE_LIMITS.sourceContentBytes]).toEqual([largest, true]);
+      expect(largest).toBe(262_144);
+    });
 
     // [the defect, the key]
     const BAD_KEYS: readonly [string, string][] = [
@@ -737,7 +791,7 @@ describe('the Parallel search adapter', () => {
       expect(sent.map((request) => request.body)).toEqual([
         { search_queries: [QUERY], mode: 'turbo' },
         { search_queries: [QUERY], mode: 'basic' },
-        { urls: [HISTORY_URL], advanced_settings: { full_content: true } },
+        { urls: [HISTORY_URL], advanced_settings: { full_content: { max_chars_per_result: PAGE_CONTENT_CHARS } } },
       ]);
       // Each mode has the price of its name in the price list.
       const attempts = await ledger.listAttempts(RUN_ID);
@@ -788,9 +842,9 @@ describe('the Parallel search adapter', () => {
 
   describe('the recorded answers', () => {
     test('each file has the form of a recorded answer, and no call to the live API made it', () => {
-      // 21 answers of the live API and 6 built files. For each operation: a success, a 429, a 5xx and a timeout.
+      // 22 answers of the live API and 6 built files. For each operation: a success, a 429, a 5xx and a timeout.
       expect(fixtureNames()).toEqual(FILES.map(([name]) => name));
-      expect(FILES.filter(([, , origin]) => origin === 'live')).toHaveLength(21);
+      expect(FILES.filter(([, , origin]) => origin === 'live')).toHaveLength(22);
       expect(FILES.filter(([, , origin]) => origin === 'built')).toHaveLength(6);
       for (const [name, operation, origin] of FILES) {
         const fixture = fixtureOf(name);
@@ -1785,7 +1839,7 @@ describe('the Parallel search adapter', () => {
       expect((await provider.extract(Object.freeze({ urls }), context())).length).toBe(7);
       expect(sent.map((request) => request.body)).toEqual([
         { search_queries: [FIXED_QUERY], mode: 'fast', advanced_settings: { max_results: 20 } },
-        { urls: [UN_URL, HISTORY_URL, SCAN_URL], advanced_settings: { full_content: true } },
+        extractBodySent([UN_URL, HISTORY_URL, SCAN_URL]),
       ]);
       expect(urls).toEqual([UN_URL, HISTORY_URL, SCAN_URL]);
     });
@@ -1864,7 +1918,7 @@ describe('the Parallel search adapter', () => {
       expect(await ledger.listAttempts(RUN_ID)).toEqual([]);
       // Two links pass. The reservation counts the two requested links.
       await provider.extract({ urls: [UN_URL, SCAN_URL] }, context());
-      expect(sent[0].body).toEqual({ urls: [UN_URL, SCAN_URL], advanced_settings: { full_content: true } });
+      expect(sent[0].body).toEqual(extractBodySent([UN_URL, SCAN_URL]));
       // The answer has one page, so the estimate after the call counts one page.
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts[0].reservation).toEqual({ costMicroUsd: 2_000, requests: 1 });
@@ -1992,30 +2046,44 @@ describe('the Parallel search adapter', () => {
   });
 
   describe('extract', () => {
-    test('the adapter has the port search and the port extract, and no other port', () => {
+    test('the adapter has the port search and the port extract with its typed status, and no other port', () => {
       const { provider } = setup();
-      // spec.md §4.4: provider-managed extraction is optional. The adapter has it behind `extract`.
-      expect(Object.keys(provider).sort()).toEqual(['extract', 'lastHeaders', 'ledger', 'provider', 'search']);
+      // spec.md §4.4: provider-managed extraction is optional. The adapter has it behind `extract`, and the status of
+      // each link that gave no snapshot is behind `extractWithStatus`.
+      expect(Object.keys(provider).sort()).toEqual([
+        'extract',
+        'extractWithStatus',
+        'lastHeaders',
+        'ledger',
+        'provider',
+        'search',
+      ]);
       expect(provider.provider).toBe('parallel');
       expect(Object.isFrozen(provider)).toBe(true);
     });
 
-    test('an extraction sends the request of the API and gives a snapshot of each page that it read', async () => {
-      const fixture = fixtureOf('extract-success');
+    test('an extraction sends the request of the API with the bound of its configuration, and gives a snapshot of each page', async () => {
+      // The recorded answer came from a request that bounded the content of each page to 2,000 characters. The bound
+      // is configuration, so the configuration of this test states that value, and the adapter sends the request of
+      // the recorded exchange.
+      const fixture = fixtureOf('extract-bounded');
       const urls = parseContract(z.object({ urls: z.array(z.string().min(1)) }), fixture.request.body).urls;
-      const { provider, ledger, sent } = setup({ steps: [recorded('extract-success')] });
+      const bounded = configuration((value) => {
+        value.limits.pageContentChars = RECORDED_BOUND;
+      });
+      const { provider, ledger, sent } = setup({ configuration: bounded, steps: [recorded('extract-bounded')] });
       const snapshots = await provider.extract({ urls }, context());
       expect([sent[0].endpoint, sent[0].method]).toEqual([EXTRACT_ENDPOINT, 'POST']);
       expect(sent[0].headers).toEqual(REQUEST_HEADERS);
-      // Full content is off by default, so the request asks for it. The adapter sends the request of the recorded
-      // exchange: ten links of mixed kinds.
+      // The request asks for the full content, because it is off by default, and it bounds the content of each page.
+      // The adapter sends the request of the recorded exchange: ten links of mixed kinds.
       expect(sent[0].body).toEqual(fixture.request.body);
       expect(urls).toHaveLength(10);
-      const pages = extractPagesOf('extract-success');
+      const pages = extractPagesOf('extract-bounded');
       expect(pages).toHaveLength(7);
-      // Two links of the request are in `errors` of the answer, so they give no snapshot. One link has the same
-      // page as another link of the request with another scheme, and the provider read it as that page. The snapshots
-      // are in the order of the answer, which is not the order of the request.
+      // Two links of the request are in `errors` of the answer, so they give no snapshot. One other link has the
+      // same path as a link of the request with another scheme, and the answer states no page and no error for it.
+      // The snapshots are in the order of the answer, which is not the order of the request.
       expect(snapshots.map((snapshot) => [snapshot.url, snapshot.title, snapshot.captureType])).toEqual([
         ['https://www.iana.org/robots.txt', 'iana.org', 'full_content'],
         [
@@ -2150,6 +2218,30 @@ describe('the Parallel search adapter', () => {
       expect(classOfAttempt(attempts[0])).toEqual(['succeeded', undefined, { kind: 'estimated', costMicroUsd: 5_000 }]);
     });
 
+    test('a page whose title shows nothing gives the host of its link, as a page without a title does', async () => {
+      const body = extractBody([
+        page(pageUrl(0), ['Text.'], { title: ' \u200b \n' }),
+        page(pageUrl(1), ['Text.'], { title: null }),
+      ]);
+      const { provider } = setup({ steps: [json(200, body)] });
+      const snapshots = await provider.extract({ urls: [pageUrl(0), pageUrl(1)] }, context());
+      expect(snapshots.map((snapshot) => snapshot.title)).toEqual(['www.example.org', 'www.example.org']);
+    });
+
+    test('a page without a title gives the first 300 code points of its host when the host is longer', async () => {
+      // The URL parser accepts a host of any length. The contract limits a title to 300 code points.
+      const long = (letter: string) => letter.repeat(63);
+      const host = ['a', 'b', 'c', 'd', 'e'].map(long).join('.');
+      const url = `https://${host}/page`;
+      const body = extractBody([page(url, ['Text.'], { title: null })]);
+      const { provider } = setup({ steps: [json(200, body)] });
+      const snapshots = await provider.extract({ urls: [url] }, context());
+      expect([host.length, snapshots.map((snapshot) => snapshot.title)]).toEqual([
+        319,
+        [`${['a', 'b', 'c', 'd'].map(long).join('.')}.${'e'.repeat(44)}`],
+      ]);
+    });
+
     test('two links that differ only in spelling give one snapshot', async () => {
       const body = extractBody([
         page(`${HISTORY_URL}#`, ['With a fragment.'], { title: 'With a fragment', full_content: 'Second text.' }),
@@ -2164,12 +2256,13 @@ describe('the Parallel search adapter', () => {
     });
 
     test('an extraction whose link the provider could not read gives no snapshot, and the estimate is zero', async () => {
-      // The recorded answer states one error and no page. Its `usage` is empty (T021).
+      // The recorded answer states one error and no page. Its `usage` is empty (T021). The recorded request had no
+      // bound on the content of a page. The adapter always sends the bound of its configuration.
       const fixture = fixtureOf('extract-empty');
       const { urls } = parseContract(z.object({ urls: z.array(z.string().min(1)) }), fixture.request.body);
       const { provider, ledger, sent } = setup({ steps: [recorded('extract-empty')] });
       expect(await provider.extract({ urls }, context())).toEqual([]);
-      expect(sent[0].body).toEqual(fixture.request.body);
+      expect(sent[0].body).toEqual(extractBodySent(urls));
       const attempts = await ledger.listAttempts(RUN_ID);
       // The reservation counts the requested link. No page came, so the estimate is zero.
       expect(attempts[0]).toMatchObject({
@@ -2252,6 +2345,263 @@ describe('the Parallel search adapter', () => {
           ['succeeded', undefined, { kind: 'estimated', costMicroUsd: 3_000 }],
         ]);
       }
+    });
+  });
+
+  describe('the typed status of a link that gave no snapshot', () => {
+    test('each link that gave no snapshot has a typed status, with a recorded answer', async () => {
+      // spec.md §4.4: a scanned, oversized or unreadable file returns a typed extraction status. The recorded answer
+      // has two entries in `errors`: a page that does not exist, and a host that does not exist (T021).
+      const urls = requestLinksOf('extract-success');
+      const { provider, sent } = setup({ steps: [recorded('extract-success'), recorded('extract-success')] });
+      const outcome = await provider.extractWithStatus({ urls }, context());
+      // The recorded request had no bound on the content of a page. The adapter sends the bound of its configuration.
+      expect(sent[0].body).toEqual(extractBodySent(urls));
+      // `snapshots` is what `extract` gives.
+      expect(outcome.snapshots).toEqual(await provider.extract({ urls }, context()));
+      expect(outcome.snapshots).toHaveLength(7);
+      // The statuses are in the order of the request. Each one states the type and the status that the provider
+      // stated. It has no member for a value that the provider did not state.
+      expect(outcome.unread).toEqual([
+        {
+          url: 'https://www.iana.org/domains/no-such-page-t021',
+          status: 'provider_error',
+          errorType: 'http_error',
+          httpStatus: 404,
+        },
+        // The answer states neither a page nor an error for the link with the scheme http.
+        { url: 'http://www.iana.org/domains/example', status: 'missing' },
+        { url: 'https://does-not-exist-t021.example/', status: 'provider_error', errorType: 'connect_error' },
+      ]);
+      // Each link of the request is the link of a snapshot, or it has its status. No link is in the two lists.
+      const snapshotted = outcome.snapshots.map((snapshot) => snapshot.url);
+      const unread = outcome.unread.map((link) => link.url);
+      expect(new Set(urls)).toEqual(new Set([...snapshotted, ...unread]));
+      expect([...snapshotted, ...unread]).toHaveLength(urls.length);
+      expect([Object.isFrozen(outcome), Object.isFrozen(outcome.unread), Object.isFrozen(outcome.unread[0])]).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    });
+
+    test('a link of a large file for which the provider states an error has the status provider_error, with a recorded answer', async () => {
+      // The request states one link, of a large file in the PDF format. The answer states one error with the status
+      // 404 and no page (T021). The answer does not state the cause: the size of the file, or its address.
+      const urls = requestLinksOf('extract-empty');
+      const { provider } = setup({ steps: [recorded('extract-empty')] });
+      const outcome = await provider.extractWithStatus({ urls }, context());
+      expect([outcome.snapshots, outcome.unread]).toEqual([
+        [],
+        [
+          {
+            url: 'https://www.postgresql.org/docs/current/pdf/postgresql.pdf',
+            status: 'provider_error',
+            errorType: 'http_error',
+            httpStatus: 404,
+          },
+        ],
+      ]);
+    });
+
+    test('a page without text is no_text, a link that repeats a page is repeated_link, and a link without a page is missing', async () => {
+      const body = extractBody([
+        page(UN_URL, ['Text.'], { title: 'History of the United Nations', full_content: 'Full.' }),
+        page(SCAN_URL, ['   '], { title: 'Scanned page', full_content: '  ' }),
+        page(`${UN_URL}#`, ['Other text.'], { title: 'Other text', full_content: 'Other full.' }),
+      ]);
+      const urls = [UN_URL, HISTORY_URL, SCAN_URL, `${UN_URL}#`];
+      const { provider } = setup({ steps: [json(200, body)] });
+      const { snapshots, unread } = await provider.extractWithStatus({ urls }, context());
+      expect(snapshots.map((snapshot) => snapshot.url)).toEqual([UN_URL]);
+      expect(unread).toEqual([
+        // The request admitted the link, and the answer states neither a page nor an error for it.
+        { url: HISTORY_URL, status: 'missing' },
+        // A page that the provider read without text: for example a scanned document.
+        { url: SCAN_URL, status: 'no_text' },
+        // The adapter gave the page of this link for an earlier link, in another spelling.
+        { url: `${UN_URL}#`, status: 'repeated_link' },
+      ]);
+      // No caller can change the list or one of its links.
+      expect([Object.isFrozen(unread), ...unread.map((link) => Object.isFrozen(link))]).toEqual([true, true, true, true]);
+    });
+
+    test('an entry of errors states its type and its status only when the provider stated them', async () => {
+      const body = extractBody(
+        [page(UN_URL, ['Text.'], { title: 'History of the United Nations', full_content: 'Full.' })],
+        [
+          { url: SCAN_URL, error_type: null, http_status_code: null, content: null },
+          { url: HISTORY_URL, error_type: 'fetch_error', http_status_code: 500, content: 'Error fetching content' },
+          // A page of the answer and an error have the same link. The page wins.
+          { url: UN_URL, error_type: 'http_error', http_status_code: 404, content: null },
+          // The request did not state this link, so the answer states no status for it.
+          { url: pageUrl(0), error_type: 'http_error', http_status_code: 403, content: null },
+        ],
+      );
+      const urls = [UN_URL, SCAN_URL, HISTORY_URL];
+      const { provider } = setup({ steps: [json(200, body)] });
+      const outcome = await provider.extractWithStatus({ urls }, context());
+      expect([outcome.snapshots.map((snapshot) => snapshot.url), outcome.unread]).toEqual([
+        [UN_URL],
+        [
+          { url: SCAN_URL, status: 'provider_error' },
+          { url: HISTORY_URL, status: 'provider_error', errorType: 'fetch_error', httpStatus: 500 },
+        ],
+      ]);
+    });
+
+    test('a member errors of another form is invalid_response', async () => {
+      const entry = (members: Record<string, unknown>): string => JSON.stringify({ results: [], errors: [members] });
+      // [the defect, the body of a successful answer, the member that the error names]
+      const CASES: readonly [string, string, string][] = [
+        ['errors that is an object', JSON.stringify({ results: [], errors: {} }), 'errors'],
+        ['an entry of errors that is text', JSON.stringify({ results: [], errors: [UN_URL] }), 'errors[0]'],
+        ['an entry of errors without a link', entry({ error_type: 'http_error' }), 'errors[0].url'],
+        ['an error type that is a number', entry({ url: UN_URL, error_type: 7 }), 'errors[0].error_type'],
+        ['a status that is text', entry({ url: UN_URL, http_status_code: '404' }), 'errors[0].http_status_code'],
+      ];
+      const { provider, ledger } = setup({ steps: CASES.map(([, body]) => raw(200, body)) });
+      for (const [defect, , member] of CASES) {
+        const error = await rejectionOf(() => provider.extractWithStatus({ urls: [UN_URL] }, context()));
+        expect([defect, ...classOf(error), error.operation]).toEqual([
+          defect,
+          'invalid_response',
+          true,
+          false,
+          member,
+          'extract',
+        ]);
+        expect(error.message).toContain(`${member}: `);
+      }
+      expect((await ledger.listAttempts(RUN_ID)).map((attempt) => attempt.error?.code)).toEqual(
+        CASES.map(() => 'invalid_response'),
+      );
+    });
+
+    test('an extraction that fails gives no outcome: the call ends with the error of its call', async () => {
+      const { provider } = setup({ steps: [recorded('extract-503')] });
+      const error = await rejectionOf(() => provider.extractWithStatus({ urls: [UN_URL] }, context()));
+      expect([...classOf(error), error.operation]).toEqual([
+        'provider_unavailable',
+        true,
+        true,
+        'response.status',
+        'extract',
+      ]);
+    });
+  });
+
+  describe('the bound of the content of a page', () => {
+    test('the documented configuration asks for at most 50,000 characters, and the content stays as the provider stated it', async () => {
+      // The documentation of Parallel gives `{"max_chars_per_result": 50000}` as the form of the bound. A page of
+      // 50,000 code points has at most 200,000 bytes, and the store keeps 1,048,576.
+      const urls = requestLinksOf('extract-success');
+      const { provider, sent } = setup({ steps: [recorded('extract-success')] });
+      const snapshots = await provider.extract({ urls }, context());
+      expect(sent[0].body).toEqual(extractBodySent(urls));
+      // The recorded answer came from a request without a bound. Its longest page has 34,276 code points, so each
+      // page is below the bound, and each snapshot has the content that the provider stated.
+      const pages = extractPagesOf('extract-success');
+      expect(pages.map((page) => charsOf(page.full_content ?? ''))).toEqual([24, 21, 2_218, 5_606, 34_276, 958, 664]);
+      expect(snapshots.map((snapshot) => snapshot.contentHash)).toEqual(
+        pages.map((page) => contentHashOf(page.full_content ?? '')),
+      );
+      expect(snapshots.map((snapshot) => snapshot.captureType)).toEqual(pages.map(() => 'full_content'));
+    });
+
+    test('a page above the bound is cut, with the recorded answer of a request that states the bound', async () => {
+      // The live API cut the full content of each of three long pages at exactly 2,000 code points. Each cut content
+      // is the start of the content of the same page in the answer without a bound (T021). The bound is
+      // configuration, so the configuration of this test states the value of the recorded request.
+      const urls = requestLinksOf('extract-bounded');
+      const narrow = configuration((value) => {
+        value.limits.pageContentChars = RECORDED_BOUND;
+      });
+      const { provider, sent } = setup({ configuration: narrow, steps: [recorded('extract-bounded')] });
+      const snapshots = await provider.extract({ urls }, context());
+      expect(sent[0].body).toEqual({
+        urls,
+        advanced_settings: { full_content: { max_chars_per_result: RECORDED_BOUND } },
+      });
+      const pages = extractPagesOf('extract-bounded');
+      const unbounded = new Map(extractPagesOf('extract-success').map((page) => [page.url, page]));
+      // [the link, the code points of the full content, the code points of the excerpts]
+      expect(
+        pages.map((page) => [
+          page.url,
+          charsOf(page.full_content ?? ''),
+          page.excerpts.reduce((sum, excerpt) => sum + charsOf(excerpt), 0),
+        ]),
+      ).toEqual([
+        ['https://www.iana.org/robots.txt', 24, 24],
+        ['https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', 21, 21],
+        ['https://www.iana.org/domains/example', 2_000, 2_218],
+        ['https://www.postgresql.org/docs/current/logical-replication.html', 2_000, 5_606],
+        ['https://en.wikipedia.org/wiki/ACID', 2_000, 34_276],
+        ['https://example.com/', 958, 958],
+        ['https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png', 664, 664],
+      ]);
+      for (const [index, snapshot] of snapshots.entries()) {
+        const page = pages[index];
+        const full = page.full_content ?? '';
+        // The snapshot has the content as the provider stated it: a start of the content without the bound.
+        expect([snapshot.url, snapshot.captureType, snapshot.contentHash]).toEqual([
+          page.url,
+          'full_content',
+          contentHashOf(full),
+        ]);
+        expect(charsOf(full)).toBeLessThanOrEqual(RECORDED_BOUND);
+        expect((unbounded.get(page.url)?.full_content ?? '').startsWith(full)).toBe(true);
+      }
+      // Three pages are cut at the bound. The other four pages are below the bound and are whole.
+      const cut = pages.filter((page) => page.full_content !== unbounded.get(page.url)?.full_content);
+      expect(cut.map((page) => [charsOf(page.full_content ?? ''), charsOf(unbounded.get(page.url)?.full_content ?? '')])).toEqual([
+        [2_000, 2_218],
+        [2_000, 5_606],
+        [2_000, 34_276],
+      ]);
+    });
+
+    test('the cut of the adapter on the recorded answer without a bound gives the content of the recorded answer with the bound', async () => {
+      // The two recorded answers came from requests with the same ten links. With the bound of 2,000 characters,
+      // the adapter cuts each page of the answer without a bound. The result is the answer that the provider gave
+      // for the request with that bound, so the identifier of each source is the same.
+      const narrow = configuration((value) => {
+        value.limits.pageContentChars = RECORDED_BOUND;
+      });
+      const urls = requestLinksOf('extract-success');
+      const cutHere = setup({ configuration: narrow, steps: [recorded('extract-success')] });
+      const cutThere = setup({ configuration: narrow, steps: [recorded('extract-bounded')] });
+      const here = await cutHere.provider.extract({ urls }, context());
+      const there = await cutThere.provider.extract({ urls }, context());
+      expect(here.map((snapshot) => snapshot.id)).toEqual(there.map((snapshot) => snapshot.id));
+      expect(here.map((snapshot) => snapshot.contentHash)).toEqual(there.map((snapshot) => snapshot.contentHash));
+      expect(here).toHaveLength(7);
+    });
+
+    test('the adapter also cuts a page that the provider states above the bound of the request', async () => {
+      // The cut counts code points, so a character of two code units stays whole.
+      const long = `${ROCKET}${'b'.repeat(PAGE_CONTENT_CHARS + 500)}`;
+      const excerpts = [ROCKET, `${'c'.repeat(PAGE_CONTENT_CHARS)}`];
+      const body = extractBody([
+        page(UN_URL, ['Excerpt.'], { title: 'Long full content', full_content: long }),
+        page(HISTORY_URL, excerpts, { title: 'Long excerpts', full_content: null }),
+        page(SCAN_URL, excerpts, { title: 'Blank full content', full_content: '' }),
+      ]);
+      const urls = [UN_URL, HISTORY_URL, SCAN_URL];
+      const { provider } = setup({ steps: [json(200, body)] });
+      const snapshots = await provider.extract({ urls }, context());
+      // The content of a page without full content is its excerpts, with a blank line between them. The adapter cuts
+      // that content too.
+      const cutExcerpts = contentHashOf(`${ROCKET}\n\n${'c'.repeat(PAGE_CONTENT_CHARS - 3)}`);
+      expect(snapshots.map((snapshot) => [snapshot.url, snapshot.captureType, snapshot.contentHash])).toEqual([
+        // The cut counts code points and not code units: the rocket is one code point of two code units.
+        [UN_URL, 'full_content', contentHashOf(`${ROCKET}${'b'.repeat(PAGE_CONTENT_CHARS - 1)}`)],
+        [HISTORY_URL, 'search_excerpt', cutExcerpts],
+        [SCAN_URL, 'search_excerpt', cutExcerpts],
+      ]);
+      // A cut in code units would state another content.
+      expect(snapshots[0].contentHash).not.toBe(contentHashOf(long.slice(0, PAGE_CONTENT_CHARS)));
     });
   });
 
@@ -2540,6 +2890,9 @@ describe('the Parallel search adapter', () => {
         [' 30 ', 30_000],
         ['1.5', 1_500],
         ['120.4', 120_400],
+        // The product of a decimal by 1,000 can be a little below an integer. The delay is the nearest integer.
+        ['1.005', 1_005],
+        ['4.015', 4_015],
         ['0x10', undefined],
         ['1e3', undefined],
         ['-5', undefined],
