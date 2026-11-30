@@ -1,4 +1,5 @@
 import type { QueryResultRow } from 'pg';
+import { unstorableTextPath } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import type { StoredTask, TaskIntent, TaskState } from '../../service/index';
 import { PersistenceError } from '../errors';
@@ -72,6 +73,7 @@ export class TasksRepository {
    */
   async admit(intent: TaskIntent): Promise<{ task: StoredTask; created: boolean }> {
     if (intent.input !== undefined) refuseSecrets(intent.input, `The input of the task "${intent.taskKey}"`);
+    if (intent.input !== undefined) refuseUnstorable(intent.input, `The input of the task "${intent.taskKey}"`);
     return this.store.transaction(async (tx) => {
       await tx.runs.lock(intent.runId);
       const inserted = await tx.query(
@@ -163,6 +165,7 @@ export class TasksRepository {
    * until the transaction commits, so each completion of a run has its own sequence and an earlier sequence commits first.
    */
   async complete(runId: Id, taskKey: string, result: Readonly<Record<string, unknown>>): Promise<StoredTask> {
+    refuseUnstorable(result, `The result of the task "${taskKey}"`);
     return this.change(runId, taskKey, UNFINISHED, async (tx) => {
       const allocated = await tx.query<{ result_seq: string }>(
         `update research_runs set result_seq = result_seq + 1 where id = $2 and ${OWNED} returning result_seq`,
@@ -181,6 +184,7 @@ export class TasksRepository {
 
   /** Records that the task failed. A failed task has no completion sequence. */
   async fail(runId: Id, taskKey: string, error: Readonly<Record<string, unknown>>): Promise<StoredTask> {
+    refuseUnstorable(error, `The error of the task "${taskKey}"`);
     return this.change(runId, taskKey, UNFINISHED, async (tx) => {
       const result = await tx.query<TaskRow>(
         `update research_run_tasks
@@ -244,4 +248,15 @@ async function readTask(tx: PostgresStore, runId: Id, taskKey: string): Promise<
   const task = await tx.tasks.get(runId, taskKey);
   if (task === null) throw notFound(runId);
   return task;
+}
+
+/**
+ * The rule of the store for the data of a record of a task (spec.md §8.1): a value of JSON has no text with U+0000 or a
+ * lone surrogate. PostgreSQL refuses such a value with an error of its own, and the record would stay as it is. The
+ * store refuses it here with `invalid`, before the statement.
+ */
+function refuseUnstorable(value: Readonly<Record<string, unknown>>, what: string): void {
+  const location = unstorableTextPath(value);
+  if (location === null) return;
+  throw new PersistenceError('invalid', `${what} has a text with U+0000 or a lone surrogate, at "${location}". A store cannot keep it as it is.`);
 }

@@ -35,7 +35,11 @@ export interface RoundContext {
   readonly now: number;
   /** Writes the intent of a task. A queue receives the task when the round commits. A second call with the same key changes nothing. */
   admit(intent: TaskIntent): Promise<StoredTask>;
-  /** Cancels a task that did not start. A task that a worker started ends by itself. */
+  /**
+   * Cancels a task that did not end. A task that no worker started gets the state `cancelled`. A task that a worker
+   * started keeps its record and loses its task in the queue: its handler ends at its next heartbeat and writes no
+   * outcome.
+   */
   cancel(taskKey: string): Promise<void>;
 }
 

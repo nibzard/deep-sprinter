@@ -44,6 +44,7 @@ import {
   type RunView,
   type ServiceErrorCode,
   type StoreErrorCode,
+  type TaskState,
 } from '../src/service/index';
 import { parseContract, type ContractIssueReason } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS, STORE_LIMITS } from '../src/service/validation/limits';
@@ -1097,8 +1098,9 @@ describe('the research service', () => {
       expect(await r.service.listEvents(OWNER, run.id)).toEqual(events);
       expect(await r.service.listSources(OWNER, run.id)).toEqual(sources);
       expect(await r.service.getReport(OWNER, run.id)).toBeNull();
-      // The status, the stop reason and the request changed in one transaction.
-      expect(insideLastTransaction(r.calls)).toEqual(['runs.update']);
+      // The status, the stop reason and the request changed in one transaction. The same transaction wakes the
+      // coordinator of the run, so it goes on with the synthesis at once.
+      expect(insideLastTransaction(r.calls)).toEqual(['runs.update', 'tasks.wake']);
     });
 
     test('admits no new research work after the request: the run does not go back to research', async () => {
@@ -2329,6 +2331,118 @@ describe('the research service', () => {
     });
   });
 
+  describe('the tasks that a worker starts', () => {
+    const DISPATCH = { queueName: 'research.branch', absurdTaskId: 'absurd_delivery' };
+
+    /** A run in research with one record of a branch task for each key. No worker started a record. */
+    async function withTasks(r: Rig, taskKeys: string[]): Promise<RunSnapshot> {
+      const run = await create(r);
+      await r.service.advanceRun(run.id, { to: 'researching' });
+      for (const taskKey of taskKeys) await r.store.tasks.admit({ runId: run.id, taskType: 'research.branch', taskKey, attempt: 1 });
+      return run;
+    }
+
+    test('a worker that has a task proves that a queue sent it: a record that no spawn marked gets the queue and the task of the queue before it starts', async () => {
+      const r = rig();
+      const run = await withTasks(r, ['branch_b:1']);
+      const started = await r.service.startTask(run.id, 'branch_b:1', DISPATCH);
+      expect(started).toMatchObject({ state: 'running', queueName: 'research.branch', absurdTaskId: 'absurd_delivery', attempt: 1 });
+      expect(await r.store.tasks.get(run.id, 'branch_b:1')).toEqual(started);
+      // The mark and the start are in one transaction that holds the run row.
+      expect(insideLastTransaction(r.calls)).toEqual(['tasks.get', 'runs.lock', 'tasks.markDispatched', 'tasks.start']);
+    });
+
+    test('a record that a spawn marked keeps its queue and its task of the queue, and a delivery that states no queue marks nothing', async () => {
+      const r = rig();
+      const run = await withTasks(r, ['branch_b:1', 'branch_b:2']);
+      await r.store.tasks.markDispatched(run.id, 'branch_b:1', { queueName: 'research.branch', absurdTaskId: 'absurd_first' });
+      await r.service.startTask(run.id, 'branch_b:1', DISPATCH);
+      expect(await r.store.tasks.get(run.id, 'branch_b:1')).toMatchObject({ state: 'running', absurdTaskId: 'absurd_first' });
+      expect(insideLastTransaction(r.calls)).toEqual(['tasks.get', 'runs.lock', 'tasks.start']);
+
+      const bare = await r.service.startTask(run.id, 'branch_b:2');
+      expect(bare).toMatchObject({ state: 'running', queueName: null, absurdTaskId: null });
+      expect(insideLastTransaction(r.calls)).toEqual(['tasks.get', 'runs.lock', 'tasks.start']);
+    });
+
+    test('a second admission of a key gives the record that exists and makes no record, each record has its own number, the list of the tasks filters by state and the cursor reads the tasks that succeeded', async () => {
+      const r = rig();
+      const run = await withTasks(r, ['branch_b:1', 'branch_b:2']);
+      await r.service.startTask(run.id, 'branch_b:1', DISPATCH);
+      const started = (await r.store.tasks.get(run.id, 'branch_b:1')) as { id: number };
+      const waiting = (await r.store.tasks.get(run.id, 'branch_b:2')) as { id: number };
+      expect(waiting.id).toBe(started.id + 1);
+
+      const again = await r.store.tasks.admit({ runId: run.id, taskType: 'research.branch', taskKey: 'branch_b:1', attempt: 2 });
+      expect(again.created).toBe(false);
+      expect(await r.store.tasks.get(run.id, 'branch_b:1')).toEqual(again.task);
+      expect(await r.store.tasks.get(run.id, 'branch_missing')).toBeNull();
+
+      const keysOf = async (options?: { state?: TaskState; limit?: number }): Promise<string[]> =>
+        (await r.store.tasks.list(run.id, options)).map((task) => task.taskKey);
+      expect(await keysOf()).toEqual(['branch_b:1', 'branch_b:2']);
+      expect(await keysOf({ state: 'running' })).toEqual(['branch_b:1']);
+      expect(await keysOf({ state: 'intended' })).toEqual(['branch_b:2']);
+      expect(await keysOf({ state: 'succeeded' })).toEqual([]);
+      expect(await keysOf({ limit: 1 })).toEqual(['branch_b:1']);
+      expect(await r.store.tasks.list('run_unknown')).toEqual([]);
+
+      // The tasks that did not end, in each run of the store.
+      const openKeysOf = async (): Promise<string[]> => (await r.store.tasks.listOpen()).map((task) => task.taskKey);
+      expect(await openKeysOf()).toEqual(['branch_b:1', 'branch_b:2']);
+      await r.service.endTask(run.id, 'branch_b:1', { ok: true, result: { done: true } });
+      expect(await openKeysOf()).toEqual(['branch_b:2']);
+      expect(await r.store.tasks.listOpen({ limit: 1 })).toEqual([expect.objectContaining({ taskKey: 'branch_b:2' })]);
+
+      // The cursor of the coordinator reads the tasks that succeeded after a sequence of results, in the order of that sequence.
+      await r.service.startTask(run.id, 'branch_b:2', DISPATCH);
+      await r.service.endTask(run.id, 'branch_b:2', { ok: true, result: { done: true } });
+      const after = async (afterSeq: number): Promise<(string | number | null)[][]> =>
+        (await r.store.tasks.listSucceededAfter(run.id, afterSeq)).map((task) => [task.taskKey, task.resultSeq]);
+      expect(await after(0)).toEqual([['branch_b:1', 1], ['branch_b:2', 2]]);
+      expect(await after(1)).toEqual([['branch_b:2', 2]]);
+      expect(await after(2)).toEqual([]);
+      expect(await r.store.tasks.listSucceededAfter('run_unknown', 0)).toEqual([]);
+    });
+  });
+
+  describe('the drafts and the verification of a report', () => {
+    /** A run with a frozen dossier and no draft of a report. */
+    async function frozen(r: Rig): Promise<RunSnapshot> {
+      const run = await researched(r);
+      await r.service.finalizeRun(OWNER, run.id);
+      await r.service.freezeDossier(run.id, { stopReason: 'user_finalize' });
+      return run;
+    }
+
+    test('a run with a frozen dossier and no draft gives no report: the verification refuses with `conflict`', async () => {
+      const r = rig();
+      const run = await frozen(r);
+      const refusal = await refusalOf(() => r.service.verifyReport(run.id), 'a run with no draft');
+      expect(refusal.code).toBe('conflict');
+      expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+    });
+
+    test('the drafts of a run keep one text for each version, and the latest draft has the highest version', async () => {
+      const r = rig();
+      const run = await frozen(r);
+      const first = await r.service.writeFallbackReport(run.id, { version: 1 });
+      const second = await r.service.writeFallbackReport(run.id, { version: 2 });
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(second);
+      // A new text of version 2 replaces its stored text. The draft of version 1 stays: a second new text of version 2
+      // replaces that text again, and it does not replace the draft of version 1.
+      const renewed = { ...second, text: `${second.text}\n\nA new text of the same version.` };
+      await r.store.reports.saveReportDraft(renewed);
+      await r.store.reports.saveReportDraft(first);
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(renewed);
+      const again = { ...second, text: `${second.text}\n\nAnother text of the same version.` };
+      await r.store.reports.saveReportDraft(again);
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(again);
+      const third = await r.service.writeFallbackReport(run.id, { version: 3 });
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(third);
+    });
+  });
+
   describe('the published events', () => {
     test('are appended to the events of an active run', async () => {
       const r = rig();
@@ -2523,6 +2637,31 @@ describe('the research service', () => {
       expect(error.code).toBe('invalid');
       expect(await store.runs.find('run_003')).toBeNull();
       expect(await store.runs.list({ limit: 10 })).toMatchObject({ runs: [{ run: { id: 'run_002' } }, { run: { id: 'run_001' } }] });
+    });
+
+    test('the open records of all the runs come in the order of their time of creation, and a tie of two times ends with the number of the record', async () => {
+      let time = Date.parse(AT);
+      const store = InMemoryRunStore.open({ now: () => new Date(time).toISOString() });
+      // The second run has another owner, so its key of idempotency does not collide with the key of the first run.
+      await store.runs.create(recordOf('run_001'));
+      await store.runs.create(recordOf('run_002', OTHER));
+      const admitAt = async (runId: string, taskKey: string, at: number): Promise<void> => {
+        time = at;
+        await store.tasks.admit({ runId, taskType: 'research.branch', taskKey, attempt: 1 });
+      };
+      // The numbers of the records start again for each run. The time of the creation puts the records of the two runs in order.
+      await admitAt('run_001', 'late', Date.parse(AT) + 30);
+      await admitAt('run_002', 'first', Date.parse(AT) + 10);
+      await admitAt('run_002', 'second', Date.parse(AT) + 20);
+      expect((await store.tasks.listOpen()).map((task) => [task.runId, task.taskKey])).toEqual([
+        ['run_002', 'first'],
+        ['run_002', 'second'],
+        ['run_001', 'late'],
+      ]);
+      // Two records with the same time and the same number keep the order of the runs, and a greater number comes after them.
+      await admitAt('run_001', 'tie', Date.parse(AT) + 20);
+      await admitAt('run_002', 'third', Date.parse(AT) + 20);
+      expect((await store.tasks.listOpen()).map((task) => task.taskKey)).toEqual(['first', 'tie', 'second', 'third', 'late']);
     });
 
     test('a transaction that fails changes nothing', async () => {

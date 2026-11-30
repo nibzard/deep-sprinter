@@ -106,6 +106,8 @@ export interface EventRecords {
   append(runId: Id, payloads: readonly RunEventPayload[], options: { at: ISODateTime }): Promise<readonly RunEvent[]>;
   /** The events of the run with a sequence above `afterSeq`, in the order of the sequence. */
   listAfter(runId: Id, afterSeq: number, limit: number): Promise<readonly RunEvent[]>;
+  /** The last event of the run that has one of `types`, or `null` when the run has no such event. */
+  latest(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null>;
 }
 
 export interface EvidenceRecords {
@@ -221,6 +223,28 @@ export interface TaskRecords {
   fail(runId: Id, taskKey: string, error: Readonly<Record<string, unknown>>): Promise<StoredTask>;
   /** Records that the coordinator cancelled the task before a worker started it. */
   cancel(runId: Id, taskKey: string): Promise<StoredTask>;
+  /**
+   * Wakes the coordinator of the run as the end of a task record does (spec.md §4.1). Call it in the transaction that
+   * changed what the coordinator reads, for example the status of the run. A store that has a signal queue emits the
+   * wake event of the generation that the coordinator waits for. A store without one does nothing: the coordinator
+   * reads the change in its next round.
+   */
+  wake(runId: Id): Promise<void>;
+}
+
+/**
+ * The scheduling of the durable work of a run (spec.md §4.1: create the run and enqueue its durable execution in one
+ * transaction). The service calls it in the transaction that makes a run. The composition of a process connects it to
+ * its queues, so the service has no dependency on a queue.
+ */
+export interface RunScheduling {
+  /** The first task of the coordinator of a new run. */
+  firstTask(run: ResearchRun): TaskIntent;
+  /**
+   * Starts a task whose record committed. An error changes nothing for the use case that admitted the record: the
+   * record stays, and the reconciler of a worker sends the task.
+   */
+  dispatch(task: StoredTask): Promise<void>;
 }
 
 /** Gives a new run its identifier and the time. The service reads the time and the generator through it, so that a test can give fixed values. */

@@ -105,6 +105,8 @@ const INVALID_STATES = new Set([
   '22021', // character_not_in_repertoire
   '22P02', // invalid_text_representation
   '22P03', // invalid_binary_representation
+  // A character that the database cannot keep, for example U+0000 in a value of JSON (spec.md §8.1).
+  '22P05', // untranslatable_character
   '23502', // not_null_violation
 ]);
 
@@ -145,6 +147,9 @@ export function toPersistenceError(error: unknown): unknown {
     case RETRY_STATES.has(code):
       // A serialization failure or a deadlock: another transaction was first. A new statement can succeed.
       return new PersistenceError('conflict', `Another transaction was first. Read the data again. ${text}`, { cause: error });
+    case code === '55P03':
+      // Another writer held the lock for longer than `lock_timeout`. `isLockTimeout` reads the cause.
+      return unavailable(text, error);
     case UNAVAILABLE_CLASSES.has(code.slice(0, 2)):
       return unavailable(text, error);
     default:

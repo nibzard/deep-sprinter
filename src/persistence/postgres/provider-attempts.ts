@@ -1,4 +1,5 @@
 import type { QueryResultRow } from 'pg';
+import { storableValue } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import type {
   AttemptOutcome,
@@ -167,7 +168,10 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
           durationMs,
           outcome.usage === undefined ? null : JSON.stringify(outcome.usage),
           JSON.stringify(outcome.charge),
-          'error' in outcome ? JSON.stringify(outcome.error) : null,
+          // The error is for the diagnostics, and its message can quote a text of an answer. A text that the store
+          // cannot keep loses each U+0000 and each lone surrogate, and the attempt settles in each case. An attempt
+          // that stays `pending` keeps its reservation.
+          'error' in outcome ? JSON.stringify(storableValue(outcome.error)) : null,
         ],
       );
       return attemptOf(updated.rows[0]);

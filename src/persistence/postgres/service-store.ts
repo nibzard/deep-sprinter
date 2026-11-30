@@ -49,8 +49,8 @@ export function isLockTimeout(error: unknown): boolean {
 export interface PostgresRunStoreOptions {
   /**
    * The name of the queue of the coordinator. When it is set, the store emits the wake event of the run in the
-   * transaction that records the outcome of a task (spec.md §7.1). The coordinator waits for that event between its
-   * rounds.
+   * transaction that records the outcome of a task (spec.md §7.1), and in the transaction of `tasks.wake`. The
+   * coordinator waits for that event between its rounds.
    */
   signalQueue?: string;
 }
@@ -111,6 +111,7 @@ export class PostgresRunStore implements RunStore {
     this.events = {
       append: (runId, payloads, { at }) => this.store.events.append(runId, payloads, { at }),
       listAfter: (runId, afterSeq, limit) => this.store.events.listAfter(runId, afterSeq, limit),
+      latest: (runId, types) => this.store.events.latest(runId, types),
     };
     this.evidence = {
       loadLedger: (runId) => this.store.evidence.loadLedger(runId),
@@ -142,6 +143,11 @@ export class PostgresRunStore implements RunStore {
       complete: (runId, taskKey, result) => this.endTask(runId, taskKey, (tx) => tx.tasks.complete(runId, taskKey, result)),
       fail: (runId, taskKey, error) => this.endTask(runId, taskKey, (tx) => tx.tasks.fail(runId, taskKey, error)),
       cancel: (runId, taskKey) => this.store.tasks.cancel(runId, taskKey),
+      // The wake commits with the change that the coordinator must read. The store without a signal queue does nothing:
+      // the coordinator reads the change at the end of its idle time.
+      wake: async (runId) => {
+        if (this.signalQueue !== null) await this.signal(this.store, runId, { cause: 'status_changed' });
+      },
     };
     this.coordinator = {
       get: async (runId) => (await this.store.runs.find(runId))?.coordinator ?? null,
@@ -211,12 +217,12 @@ export class PostgresRunStore implements RunStore {
   ): Promise<StoredTask> {
     return this.store.transaction(async (tx) => {
       const task = await write(tx);
-      if (this.signalQueue !== null) await this.signal(tx, runId, taskKey);
+      if (this.signalQueue !== null) await this.signal(tx, runId, { taskKey });
       return task;
     });
   }
 
-  private async signal(tx: PostgresStore, runId: Id, taskKey: string): Promise<void> {
+  private async signal(tx: PostgresStore, runId: Id, cause: Readonly<Record<string, unknown>>): Promise<void> {
     // The column has an alias, because the name of the field of the row is the name of the column.
     const result = await tx.query<{ wake_generation: number }>(
       `select coordinator_wake_generation as wake_generation from research_runs where id = $2 and ${OWNED}`,
@@ -224,7 +230,7 @@ export class PostgresRunStore implements RunStore {
     );
     const generation = result.rows[0]?.wake_generation;
     if (generation === undefined) return;
-    await tx.query(EMIT_EVENT, [this.signalQueue, wakeEventName(runId, generation), JSON.stringify({ taskKey })]);
+    await tx.query(EMIT_EVENT, [this.signalQueue, wakeEventName(runId, generation), JSON.stringify(cause)]);
   }
 
   private async viewOf(stored: StoredRun): Promise<RunView> {

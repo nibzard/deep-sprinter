@@ -1,18 +1,18 @@
 import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { PostgresRunStore, PostgresStore } from '../persistence/index';
-import { createResearchService, type ResearchOperations, type RunLoop, type StoredTask } from '../service/index';
-import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
+import { createResearchService, identityOf, type ResearchOperations, type ResearchService, type RunLoop, type StoredTask } from '../service/index';
+import { WORKER_TASK_TYPES, coordinatorTaskKey, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
 import { createJobHandler, type WorkerProviders } from './jobs';
-import { createSequentialRunLoop } from './sequential-loop';
+import { createResearchLoop } from './research-loop';
 import { WorkerPools, type TaskHandlerOf } from './pools';
 import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
 import { cancelInQueue, reconcile, spawnTask, type Reconciliation } from './reconcile';
 import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleLog, type WorkerLog, type WorkerSettings } from './settings';
 
 export { WORKER_TASK_TYPES, coordinatorTaskKey, jobTaskKey, type WorkerTaskType } from './keys';
-export { createSequentialRunLoop, type SequentialRunLoopOptions } from './sequential-loop';
+export { createResearchLoop, type ResearchLoopOptions } from './research-loop';
 export { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies, type CoordinatorResult, type StaleInvocation } from './coordinator';
 export { createJobHandler, type WorkerProviders } from './jobs';
 export { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
@@ -41,7 +41,7 @@ export interface WorkerOptions {
   readonly settings?: Partial<WorkerSettings>;
   /** The queues that the process serves with a worker. The default is `WORKER_QUEUES` of the environment, or each queue. */
   readonly queues?: readonly WorkerTaskType[];
-  /** The decisions of the coordinator. The default is the sequential loop. */
+  /** The decisions of the coordinator. The default is the research loop (`createResearchLoop`). */
   readonly loop?: RunLoop;
   /** The clock of the process. Each adapter, the job adapter and the coordinator read it. The default is the clock of the system. */
   readonly now?: () => number;
@@ -52,13 +52,17 @@ export interface WorkerOptions {
   readonly providers?: Omit<WorkerProviderOptions, 'mode' | 'environment' | 'ledger' | 'now'>;
 }
 
-/** A worker process that runs: its pools, its providers and the operations that its handlers call. */
+/** A worker process that runs: its pools, its providers, the operations that its handlers call and the use cases of its clients. */
 export interface WorkerHandle {
   readonly mode: ProviderMode;
   readonly providers: WorkerProviders;
   readonly settings: WorkerSettings;
   readonly store: PostgresRunStore;
-  readonly operations: ResearchOperations;
+  /**
+   * The operations of the handlers and the use cases of the service of the process. A run that a use case makes here
+   * gets its first task of the coordinator in the transaction of its creation.
+   */
+  readonly operations: ResearchService & ResearchOperations;
   readonly pools: WorkerPools;
   /** The queues that this process serves with a worker. */
   readonly queues: readonly WorkerTaskType[];
@@ -150,6 +154,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(given.fixtures === undefined ? {} : { fixtures: given.fixtures }),
       ...(given.corpus === undefined ? {} : { corpus: given.corpus }),
       ...(given.fetch === undefined ? {} : { fetch: given.fetch }),
+      ...(given.writerPolicy === undefined ? {} : { writerPolicy: given.writerPolicy }),
+      ...(given.textModels === undefined ? {} : { textModels: given.textModels }),
     });
   } catch (error) {
     await pool.end().catch(() => undefined);
@@ -157,7 +163,21 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   }
 
   const store = PostgresRunStore.open(pool, { signalQueue: COORDINATOR_QUEUE });
-  const operations: ResearchOperations = createResearchService({ store, configuration: OPERATIONS_CONFIGURATION });
+  // The process has one clock (T017): the coordinator, the job adapter, each adapter and the time of the records of
+  // its runs read it. The deadlines of a run start at its creation time.
+  const operations: ResearchService & ResearchOperations = createResearchService({
+    store,
+    // The policy that made the writers of the process also states the writer that the configuration of a run selects.
+    configuration: providers.writerPolicy,
+    identity: identityOf(now),
+    // The use case that makes a run admits the first task of the coordinator in the transaction of the run (spec.md
+    // §4.1). The first round starts when the run commits, and it needs no pass of the reconciler. The service has no
+    // dependency on a queue: this composition connects the scheduling to the queues of the process.
+    scheduling: {
+      firstTask: (run) => ({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: coordinatorTaskKey(run.id, 1), attempt: 1, input: { generation: 0 } }),
+      dispatch: (task) => dispatch(task),
+    },
+  });
   const dispatch = async (task: StoredTask): Promise<void> => {
     const spawned = await spawnTask({ pools, settings }, task);
     try {
@@ -169,7 +189,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   };
   const coordinator: CoordinatorDependencies = {
     store,
-    loop: options.loop ?? createSequentialRunLoop(),
+    loop: options.loop ?? createResearchLoop(),
     settings,
     log,
     now,

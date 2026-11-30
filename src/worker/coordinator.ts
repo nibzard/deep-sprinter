@@ -184,8 +184,12 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
               try {
                 cancelled.push(await tx.tasks.cancel(runId, taskKeyOf));
               } catch (error) {
-                // A worker started the task. The task ends by itself, and its late result stays for the diagnostics.
                 if (!isConflict(error)) throw error;
+                // A worker started the task and it did not end. Its record stays as it is. The queue gets the
+                // cancellation after the commit: the handler of the task ends at its next heartbeat and writes no
+                // outcome, and the reconciler closes the record. Evidence that the task recorded stays for the diagnostics.
+                const started = await tx.tasks.get(runId, taskKeyOf);
+                if (started !== null && started.state === 'running') cancelled.push(started);
               }
             },
           });

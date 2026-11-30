@@ -1,5 +1,5 @@
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
-import type { Id } from '../runs/index';
+import type { Id, PlanAssumption } from '../runs/index';
 import type {
   CardRanking,
   CardRankingOptions,
@@ -73,6 +73,57 @@ export function supportScore(level: SupportLevel): number {
 /** The identifier of the card of a claim. One claim has one card for the complete run. */
 export function cardIdForClaim(claimId: Id): Id {
   return claimId.replace(/^claim-/, 'finding-');
+}
+
+// The identifier of the card of an assumption states the identifier of the assumption. One that makes the identifier
+// of the card longer than the limit keeps its start and a digest of itself, so two assumptions give two cards.
+const ASSUMPTION_PREFIX = 'assumption-';
+const ASSUMPTION_ID_CHARS = CONTRACT_LIMITS.idChars - ASSUMPTION_PREFIX.length;
+const DIGEST_CHARS = 16;
+const LONG_ASSUMPTION_CHARS = ASSUMPTION_ID_CHARS - 1 - DIGEST_CHARS;
+
+/**
+ * A digest of 16 hexadecimal characters of `text`: FNV-1a of its code units in 64 bits. The domain loads no module of a
+ * runtime (spec.md §3.2), so the digest is a function of this module.
+ */
+function digestOf(text: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(index))) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(DIGEST_CHARS, '0');
+}
+
+/** The identifier of the card of an assumption of the plan. It has at most `CONTRACT_LIMITS.idChars` code points. */
+export function cardIdForAssumption(assumptionId: Id): Id {
+  const points = [...assumptionId];
+  if (points.length <= ASSUMPTION_ID_CHARS) return `${ASSUMPTION_PREFIX}${assumptionId}`;
+  return `${ASSUMPTION_PREFIX}${points.slice(0, LONG_ASSUMPTION_CHARS).join('')}-${digestOf(assumptionId)}`;
+}
+
+/** `true` when the card states an assumption of the plan, and not a claim. */
+export function isAssumptionCard(card: Pick<FindingCard, 'id'>): boolean {
+  return card.id.startsWith(ASSUMPTION_PREFIX);
+}
+
+/**
+ * The compact card of an assumption that the plan makes about an ambiguous question (spec.md §2.1, §4.2). It is a
+ * status card and not a finding: it cites no claim and no source, and its status stays `open`. The consolidation
+ * publishes it with the events of the run at the arrival of the plan, so the user can cancel and refine at once.
+ */
+export function cardForAssumption(assumption: PlanAssumption, rank: number, version: number): FindingCard {
+  return deepFreeze({
+    id: cardIdForAssumption(assumption.id),
+    version,
+    rank,
+    title: 'Assumption of the plan',
+    summary: truncateText(assumption.text, CONTRACT_LIMITS.cardSummaryChars),
+    claimIds: [],
+    sourceIds: [],
+    sources: [],
+    status: 'open',
+    visual: { kind: 'uncertainty' } as Visual,
+  });
 }
 
 function headline(text: string): string {
