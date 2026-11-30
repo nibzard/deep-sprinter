@@ -59,6 +59,8 @@ Rules for later tasks:
 
 ## 2. Reuse waits for the license decision
 
+**Note of 2026-11-30 (T089).** The decision of T003 is in force since 2026-11-27: Deep Sprinter relies on the declaration in the upstream `README.md` as the license grant, so the upstream material is under the MIT license, and a copy or an adaptation of code, prompts, tests and the evaluator is permitted with the attribution that the decision names. The label `reference only` and the rules for "now" below describe the state before that decision. The record is the part "Decision of 2026-11-27" of the section [Upstream licensing and attribution](../learnings.md#decision-of-2026-11-27) in `learnings.md`.
+
 The treatments in section 4 assume that task T003 permits reuse. Without that decision, the rules in `learnings.md` apply:
 
 - Permitted now: read and cite upstream. You can also write independent code from the written behavior. You can also use the two datasets from their publishers.
