@@ -1,4 +1,4 @@
-import type { ResearchRun, RunStopReason, StopReason } from '../research/runs/index';
+import type { DossierStopReason, ResearchRun, RunStopReason } from '../research/runs/index';
 import type { RoundContext, RoundDecision, RunLoop, StoredTask, TaskIntent, TaskState } from '../service/index';
 import { jobTaskKey } from './keys';
 
@@ -82,7 +82,7 @@ function failureOf(task: StoredTask): string {
 }
 
 /** `low_expected_value` is a reason of a run that a dossier does not have (spec.md §6). */
-function dossierReason(stopReason: RunStopReason | undefined): StopReason {
+function dossierReason(stopReason: RunStopReason | undefined): DossierStopReason {
   return stopReason !== undefined && stopReason !== 'low_expected_value' ? stopReason : 'sufficient';
 }
 

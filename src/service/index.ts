@@ -13,6 +13,7 @@ import type {
 import type { ReportArtifact, ReportDraft, VerificationStatus } from '../research/reports/index';
 import type {
   ApiDepth,
+  DossierStopReason,
   Id,
   ISODateTime,
   MassivelyParallelHarness,
@@ -180,8 +181,8 @@ export interface PlanUpdate {
 }
 
 export interface FreezeDossierInput {
-  /** One of the five stop reasons of a dossier. `low_expected_value` is a reason of a run, and it is not valid here. */
-  stopReason: StopReason;
+  /** One of the five stop reasons of a dossier (spec.md §6). `low_expected_value` is a reason of a run, and it is not valid here. */
+  stopReason: DossierStopReason;
 }
 
 /** The result of a freeze: the dossier, `false` when the ledger was frozen before, and the card events that the freeze published. */
