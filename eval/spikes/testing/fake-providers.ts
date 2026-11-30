@@ -70,6 +70,8 @@ export interface FakeCerebrasOptions {
   holdMs?: number;
   /** Time in milliseconds that the server keeps the reservation of a request with a schema and no completion limit after the response ends. The default is 0. */
   holdAfterMs?: number;
+  /** Schedules the end of a hold of `holdAfterMs`. The default is the timer of the machine. A test that passes `now` passes a scheduler that moves with that clock. */
+  scheduleHoldRelease?: (release: () => void, ms: number) => void;
 }
 
 const ALLOWED_FIELDS = new Set([
@@ -105,6 +107,7 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
   const chunkDelayMs = options.chunkDelayMs ?? 4;
   const holdMs = options.holdMs ?? 0;
   const holdAfterMs = options.holdAfterMs ?? 0;
+  const scheduleHoldRelease = options.scheduleHoldRelease ?? setTimeout;
   let holding = holdMs > 0;
   /** The functions that end the holds which wait for `stopHolding`. */
   const holds = new Set<() => void>();
@@ -176,7 +179,7 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
         bucket = Math.min(capacity, bucket + reserved - actual);
       };
       // A test can make the server keep the reservation of a schema request without a completion limit for a time after the response ends.
-      if (!Number.isFinite(limit) && schema && holdAfterMs > 0) setTimeout(giveBack, holdAfterMs);
+      if (!Number.isFinite(limit) && schema && holdAfterMs > 0) scheduleHoldRelease(giveBack, holdAfterMs);
       else giveBack();
     };
 

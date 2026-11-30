@@ -73,6 +73,28 @@ function context(fake: { baseUrl: string }, overrides: Partial<PhaseContext> = {
   };
 }
 
+/** A clock that moves only in `sleep`. The timers end the holds of the false server when the clock reaches them. */
+function manualClock(maxSleepMs = Infinity) {
+  let time = 0;
+  const timers: { at: number; release: () => void }[] = [];
+  return {
+    now: () => time,
+    scheduleHoldRelease: (release: () => void, ms: number) => {
+      timers.push({ at: time + ms, release });
+      timers.sort((a, b) => a.at - b.at);
+    },
+    sleep: async (ms: number) => {
+      const end = time + Math.min(ms, maxSleepMs);
+      while (timers[0] && timers[0].at <= end) {
+        const timer = timers.shift()!;
+        time = timer.at;
+        timer.release();
+      }
+      time = end;
+    },
+  };
+}
+
 const extraction = (i: number) => ({ body: extractionBody(i, { effort: "low", maxTokens: 1536 }), schema: EXTRACTION_SCHEMA });
 
 describe("statistics and schema validation", () => {
@@ -371,6 +393,7 @@ describe("TypeSafe client", () => {
 });
 
 describe("measurement phases", () => {
+  // Bun ends a test after 5 s, and a test that ends by that limit also changes the result of the tests after it. The false server shares the event loop of the client, so a slow machine needs much more time for a test with many steps. Each limit of this block covers a machine that needs 50 ms for one step of the client (one call of fetch or one read of a chunk), with a margin of at least 1.4.
   test("the runner holds 4, 16 and 32 streams open at the same time", async () => {
     const fake = track(startFakeCerebras({ chunkDelayMs: 10, bucketCapacity: 150_000 }));
     const ctx = context(fake);
@@ -400,7 +423,7 @@ describe("measurement phases", () => {
       expect(ctx.usage.qwenRequests).toBeGreaterThan(0);
     }
     expect(costUsd(ctx.usage).total).toBeGreaterThan(0);
-  });
+  }, 90_000);
 
   test("the summary counts truncation, invalid output, 429 and 5xx per group", async () => {
     const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000 }));
@@ -442,7 +465,6 @@ describe("measurement phases", () => {
 
   test("the overload phase records 429 responses and the recovery of the token bucket", async () => {
     // The account of the server reads the clock of the test. The clock moves only when the phase sleeps, and the phase sleeps only in the recovery. So the group sees an account without refill at each speed of the machine, and the 429 answers do not depend on the time between the two rounds.
-    // The limit of the test is 60 s. A slow machine that needs 20 ms for one step of the client needs about 24 s for the 1,200 steps of this test.
     let clock = 0;
     const fake = track(startFakeCerebras({ chunkDelayMs: 2, bucketCapacity: 12_000, refillMs: 1_000, now: () => clock }));
     const ctx = context(fake, { bucket: new TokenBucket(12_000, () => clock), sleep: async (ms) => { clock += ms; } });
@@ -460,20 +482,31 @@ describe("measurement phases", () => {
     expect(result.recovery.samples[0]!.remaining).toBeLessThan(11_000);
     expect(result.recovery.samples.at(-1)!.remaining).toBeGreaterThanOrEqual(11_000);
     expect(ctx.bucket!.outstanding).toBe(0);
-  }, 60_000);
+  }, 90_000);
 
   test("the quota wait polls until the provider reports a full bucket", async () => {
-    const fake = track(startFakeCerebras({ bucketCapacity: 12_000, refillMs: 1_200, chunkDelayMs: 0 }));
-    const ctx = context(fake);
+    const { now, sleep } = manualClock();
+    const fake = track(startFakeCerebras({ bucketCapacity: 12_000, refillMs: 1_200, chunkDelayMs: 0, now }));
+    const ctx = context(fake, { now, sleep });
     const full = await waitForQuota(ctx, 11_000, 20);
     expect(full.samples).toHaveLength(1);
     expect(full.limitTokensMinute).toBe(12_000);
     const big = await ctx.cerebras.chat({ model: "qwen-3.8-27b", reasoning_effort: "none", max_completion_tokens: 16, messages: [{ role: "user", content: "x".repeat(40_000) }] });
     expect(big.status).toBe(200);
     const waited = await waitForQuota(ctx, 11_000, 100);
-    expect(waited.samples.length).toBeGreaterThan(1);
+    // Each wait of the phase moves the clock of the test by 250 ms. So the account is full at the fifth sample, 1,000 ms after the first.
+    expect(waited.samples).toHaveLength(5);
+    expect(waited.samples.map((s) => s.atMs)).toEqual([0, 250, 500, 750, 1_000]);
+    expect(waited.waitMs).toBe(1_000);
     expect(waited.samples[0].remaining).toBeLessThan(11_000);
     expect(waited.samples.at(-1)!.remaining).toBeGreaterThanOrEqual(11_000);
+    const again = await ctx.cerebras.chat({ model: "qwen-3.8-27b", reasoning_effort: "none", max_completion_tokens: 16, messages: [{ role: "user", content: "x".repeat(40_000) }] });
+    expect(again.status).toBe(200);
+    // The wait stops at its limit of 300 ms on the clock of the test, although the account is not full.
+    const limited = await waitForQuota(ctx, 11_000, 100, 300);
+    expect(limited.samples.map((s) => s.atMs)).toEqual([0, 250, 500]);
+    expect(limited.waitMs).toBe(500);
+    expect(limited.samples.at(-1)!.remaining).toBeLessThan(11_000);
   });
 
   const measured = (trial: { requests: QuotaRequest[] }) => trial.requests.filter((r) => r.role !== "poll");
@@ -508,7 +541,6 @@ describe("measurement phases", () => {
 
   test("the quota phase records the reservation of each kind of request, and the reservation that a rejected request keeps", async () => {
     // The clock of the server does not move, so its account does not refill. Each remaining value below is then a function of the requests alone, at each speed of the machine.
-    // The limit of the test is 30 s. A slow machine that needs 20 ms for one step of the client needs about 13 s for the 650 steps of this test.
     const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, now: () => 0 }));
     const ctx = context(fake, { sleep: async () => {} });
     const result = await quotaPhase(ctx, QUOTA_TRIALS.slice(1));
@@ -551,7 +583,7 @@ describe("measurement phases", () => {
     expect(unlimitedBody.max_completion_tokens).toBe(-1);
     expect(largeBody.max_completion_tokens).toBe(40_961);
     expect(bodies.filter((b) => b.max_completion_tokens === 16 && !("response_format" in b))).toHaveLength(203);
-  }, 30_000);
+  }, 60_000);
 
   test("the quota phase records each rejected request of a trial and waits between the attempts", async () => {
     // The account of 10,000 tokens admits the requests with a limit. A request without a limit needs 16,390 tokens, and the limit -1 needs the same number.
@@ -580,48 +612,49 @@ describe("measurement phases", () => {
     // The account holds no reservation after each trial of this server, so each poll reports a full account.
     expect(lines.filter((line) => line.includes("the account was full again"))).toHaveLength(8);
     expect(lines.filter((line) => line.includes("the account was not full again"))).toHaveLength(0);
-  });
+  }, 50_000);
 
   test("the quota phase reads the account until a reservation that stays after the response is gone", async () => {
-    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, refillMs: 600_000, holdAfterMs: 500 }));
-    const ctx = context(fake, { sleep: (ms) => Bun.sleep(Math.min(ms, 25)) });
+    const { now, sleep, scheduleHoldRelease } = manualClock(50);
+    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, refillMs: 600_000, holdAfterMs: 500, now, scheduleHoldRelease }));
+    const ctx = context(fake, { now, sleep });
     const result = await quotaPhase(ctx, [QUOTA_TRIALS[0]!, QUOTA_TRIALS[1]!, QUOTA_TRIALS[2]!, QUOTA_TRIALS[3]!, QUOTA_TRIALS[6]!]);
     const [burst, plain, bounded, strings, unlimited] = result.trials;
     // A plain prompt and a request with a completion limit do not keep their reservation.
     for (const trial of [burst!, plain!, unlimited!]) {
       expect(polls(trial)).toHaveLength(1);
-      expect(trial.releasedAfterMs).toBeLessThan(100);
+      expect(trial.releasedAfterMs).toBe(0);
     }
-    // This server keeps the reservation of 16,400 tokens for 500 ms. The account of 150,000 tokens holds nine of them.
+    // This server keeps the reservation of 16,400 tokens for 500 ms. The account of 150,000 tokens holds nine of them. Each poll moves the clock of the test by 50 ms. So the eleventh poll is the first that reports a full account, 500 ms after the last response.
     expect(measured(strings!).map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
     for (const trial of [bounded!, strings!]) {
-      expect(polls(trial).length).toBeGreaterThan(5);
-      expect(trial.releasedAfterMs).toBeGreaterThanOrEqual(200);
-      expect(trial.releasedAfterMs).toBeLessThan(1_500);
+      expect(polls(trial)).toHaveLength(11);
+      expect(trial.releasedAfterMs).toBe(500);
       expect(polls(trial).at(-1)!.remainingTokensMinute).toBeGreaterThan(148_000);
     }
     expect(measured(bounded!)[0]!.remainingTokensMinute).toBeLessThan(134_000);
-  });
+  }, 20_000);
 
   test("the quota phase reads the account until the refill removes the reservations of rejected requests", async () => {
-    // The server refills 100,000 tokens per second, so it removes the three kept reservations of 16,400 tokens in about half a second.
-    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, refillMs: 1_500 }));
-    const ctx = context(fake, { sleep: (ms) => Bun.sleep(Math.min(ms, 25)) });
+    // The server refills 100,000 tokens per second, so it removes the three kept reservations of 16,400 tokens in about half a second. Each poll moves the clock of the test by 50 ms. So the ninth poll is the first that reports a full account, 400 ms after the last response.
+    const { now, sleep } = manualClock(50);
+    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, refillMs: 1_500, now }));
+    const ctx = context(fake, { now, sleep });
     const result = await quotaPhase(ctx, [QUOTA_TRIALS[4]!, QUOTA_TRIALS[5]!]);
     const [rejectedNoLimit, rejectedLimit] = result.trials;
     for (const trial of result.trials) expect(measured(trial).map((r) => r.status)).toEqual([400, 400, 400]);
     const first = polls(rejectedNoLimit!);
-    expect(first.length).toBeGreaterThan(5);
-    expect(first.length).toBeLessThan(40);
-    expect(rejectedNoLimit!.releasedAfterMs).toBeGreaterThanOrEqual(300);
-    expect(rejectedNoLimit!.releasedAfterMs).toBeLessThan(2_500);
+    expect(first).toHaveLength(9);
+    expect(rejectedNoLimit!.releasedAfterMs).toBe(400);
     // Each poll reports more remaining tokens than the poll before, until the account is full.
     const remaining = first.map((r) => r.remainingTokensMinute!);
     expect(remaining.every((value, i) => i === 0 || value > remaining[i - 1]!)).toBe(true);
     expect(remaining.at(-1)!).toBeGreaterThanOrEqual(148_000);
-    // A limit of 256 tokens keeps only 795 tokens in the account, so the first poll reports a full account.
+    // A limit of 256 tokens keeps only 792 tokens in the account, so the first poll reports a full account.
     expect(polls(rejectedLimit!)).toHaveLength(1);
-    expect(rejectedLimit!.releasedAfterMs).not.toBeNull();
+    expect(rejectedLimit!.releasedAfterMs).toBe(0);
+    // The time of each request counts from the start of its trial on the clock of the test.
+    for (const trial of result.trials) expect(trial.requests[0]!.atMs).toBe(0);
   });
 
   test("the quota phase stops reading the account after 50 polls", async () => {
@@ -638,7 +671,7 @@ describe("measurement phases", () => {
       expect(trial.releasedAfterMs).toBeNull();
     }
     expect(lines.filter((line) => line.includes("the account was not full again within 50 polls"))).toHaveLength(2);
-  });
+  }, 30_000);
 
   test("the request on the wire carries the settings of the workload and of each role", async () => {
     const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000 }));
@@ -691,7 +724,7 @@ describe("measurement phases", () => {
     expect(result.controls).toEqual({ total: CONTROL_REQUESTS, matched: CONTROL_REQUESTS });
     expect(result.endedAt >= result.at).toBe(true);
     expect(lines.filter((line) => line.startsWith("  retry"))).toHaveLength(2);
-  });
+  }, 35_000);
 
   test("a persistent 429 leaves a probe without an answer, and a changed answer marks the control probes", async () => {
     const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000 }));
@@ -709,7 +742,7 @@ describe("measurement phases", () => {
     expect(probes.find((r) => r.name === "reasoning_effort none")!.observation).toContain("reasoning 12");
     expect(lines.some((line) => line.includes("control probe gave another answer"))).toBe(true);
     expect(lines.filter((line) => line.includes("inconclusive after 3 attempts"))).toHaveLength(2);
-  });
+  }, 35_000);
 });
 
 const DEFAULT_TEST_PLAN = {
