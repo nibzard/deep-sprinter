@@ -89,7 +89,7 @@ export function createRouteHandlers(capabilities: RunCapabilities, service?: Res
 
     streamRunEvents: ({ request, url }) => {
       parseEventCursor(url.searchParams.get('after'));
-      parseEventCursor(request.headers.get('Last-Event-ID'), 'Last-Event-ID');
+      parseEventCursor(request.headers.get('Last-Event-ID'), 'Last-Event-ID', 'lastEventId');
       throw notImplemented('streamRunEvents');
     },
 

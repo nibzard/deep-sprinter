@@ -1,5 +1,6 @@
-import { describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import pg, { type Pool } from 'pg';
 import { z } from 'zod';
 import openapiDocument from '../src/api/openapi.json';
 import { createApiHandler } from '../src/api/index';
@@ -19,6 +20,7 @@ import {
   type ApiResearchRunReport,
   type ApiSourceList,
 } from '../src/api/responses';
+import { migrate, PostgresRunStore } from '../src/persistence/index';
 import { RESEARCH_MODE_PRESETS, type ResearchPlan } from '../src/research/runs/index';
 import {
   ADMISSION_ERRORS,
@@ -40,6 +42,7 @@ import {
 import { parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { RunCapabilitiesSchema, STOP_REASONS } from '../src/service/validation/schemas';
+import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { reportArtifactFixture } from './fixtures/contracts';
 
 type Json = Record<string, any>;
@@ -58,6 +61,23 @@ const BODY: Record<string, unknown> = { topic: TOPIC, harness: { type: 'massivel
 const KEY = 'idempotency-key-0001';
 /** The members of each problem of RFC 9457 that the document publishes. */
 const PROBLEM_MEMBERS = ['detail', 'instance', 'status', 'title', 'type'];
+/**
+ * The problems of a request with a string that the store cannot keep. PostgreSQL refuses U+0000 in a text, and it
+ * writes U+FFFD for a lone surrogate. The adapter refuses the request before the service sees it.
+ */
+const UNSTORABLE_TOPIC: Json = {
+  type: `${PROBLEM_TYPE}/bad_request`,
+  title: 'Bad Request',
+  status: 400,
+  detail: 'topic must not contain U+0000 or a lone surrogate',
+  instance: RUNS_PATH,
+  path: 'topic',
+};
+const UNSTORABLE_CURSOR: Json = {
+  ...UNSTORABLE_TOPIC,
+  detail: 'cursor is not a cursor that this API gave. Pass nextCursor of the previous page without a change.',
+  path: 'cursor',
+};
 
 const CONFIGURATION: DeploymentConfiguration = {
   writerModes: ['default', 'sota'],
@@ -446,6 +466,43 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       expect((await problem(longKey)).issues).toEqual([{ path: 'idempotencyKey', reason: 'too_big', message: expect.any(String) }]);
       expect((await r.service.listRuns(CALLER)).runs).toEqual([]);
     });
+
+    test('a topic with a character that the store cannot keep gives 400 bad_request at topic, before the service sees it', async () => {
+      const r = rig();
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        r.calls.length = 0;
+        const cases: [label: string, topic: string][] = [
+          ['U+0000', 'A\u0000B'],
+          ['only U+0000', '\u0000'],
+          ['U+0000 and whitespace', ' \u0000 '],
+          ['a lone high surrogate', `A${String.fromCharCode(0xd800)}B`],
+          ['a lone low surrogate', `A${String.fromCharCode(0xdfff)}B`],
+        ];
+        for (const [label, topic] of cases) {
+          const response = await r.create({ ...BODY, topic });
+          expect([response.status, await problem(response)], label).toEqual([400, UNSTORABLE_TOPIC]);
+        }
+        // The adapter refuses the request. The service gets no call, the API writes no error log and the store gets no value.
+        expect(r.calls).toEqual([]);
+        expect(logged).not.toHaveBeenCalled();
+        expect((await r.service.listRuns(CALLER)).runs).toEqual([]);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    test('each other control character, an invisible character and a character outside the basic plane stay in the topic', async () => {
+      const r = rig();
+      const topics = ['A\u0001B', 'A\u007fB', `A${String.fromCharCode(0x200b)}B`, 'A😀B', `A${String.fromCodePoint(0x10400)}B`];
+      const stored: [string, string][] = [];
+
+      for (const topic of topics) {
+        const run = await runOf(await r.create({ ...BODY, topic }));
+        stored.push([run.topic, (await r.service.getRun(CALLER, run.id)).topic]);
+      }
+      expect(stored).toEqual(topics.map((topic): [string, string] => [topic, topic]));
+    });
   });
 
   describe('the list of the runs', () => {
@@ -550,6 +607,30 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       // A value with the shape of a cursor reaches the list of the service.
       const shaped = await listPage(r, `?cursor=${encode({ createdAt: AT, id: 'run_001' })}`);
       expect([shaped.data, shaped.nextCursor]).toEqual([[], null]);
+    });
+
+    test('a cursor with a character that the store cannot keep gives 400 bad_request at cursor, before the service sees it', async () => {
+      const r = rig();
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        r.calls.length = 0;
+        // The JSON has the escape of the character, so the text of the cursor has no raw byte of it. `JSON.parse` makes the character.
+        const cases: [label: string, json: string][] = [
+          ['U+0000 in the id', '{"createdAt":"2026-11-30T00:00:00.000Z","id":"a\\u0000b"}'],
+          ['U+0000 in the time', '{"createdAt":"2026-11-30T00:00:00.000\\u0000Z","id":"a"}'],
+          ['a lone surrogate in the id', '{"createdAt":"2026-11-30T00:00:00.000Z","id":"a\\ud800b"}'],
+          ['U+0000 in a member that is not a cursor', '{"id":"a","note":"x\\u0000"}'],
+          ['U+0000 in a nested value', '{"id":"a","notes":[1,{"text":"x\\u0000"}]}'],
+        ];
+        // The time with U+0000 does not reach the check of the shape in the service, so the problem names `cursor` and not `cursor.createdAt`.
+        for (const [label, json] of cases) {
+          const response = await r.call('GET', `${RUNS_PATH}?cursor=${Buffer.from(json, 'utf8').toString('base64url')}`);
+          expect([await problem(response), r.calls], label).toEqual([UNSTORABLE_CURSOR, []]);
+        }
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     test('each run of a page is the run that the read of one run gives', async () => {
@@ -1586,4 +1667,107 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       }
     });
   });
+});
+
+/**
+ * The store of PostgreSQL refuses some strings of a client. Each test of this block runs on a private PostgreSQL
+ * database, because the in-memory adapters above keep each of these strings.
+ */
+describe('a string of a client that PostgreSQL cannot keep', () => {
+  const SLOW = 60_000;
+  const SETUP = 180_000;
+  /** The time limit of a test or of a hook with `statements` statements which create or drop a database. `tests/persistence.test.ts` has the cause. */
+  const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
+  let database: PrivateDatabase;
+  let pool: Pool;
+
+  // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
+  beforeAll(async () => {
+    database = await createPrivateDatabase({ suffix: 'api_http' });
+    pool = new pg.Pool({ connectionString: database.url, max: 4 });
+    await migrate(pool);
+  }, SETUP + 2 * STALL_MS);
+
+  // One statement: `drop database if exists` at `close`.
+  afterAll(async () => {
+    await pool?.end();
+    await database?.close();
+  }, SETUP + STALL_MS);
+
+  /** The API on the research service on PostgreSQL. Each test calls it inside the test, so a hook that failed fails that test with its cause. */
+  const apiOn = (): ((request: Request) => Promise<Response>) =>
+    createApiHandler({
+      apiKey: null,
+      environment: 'test',
+      service: createResearchService({ store: PostgresRunStore.open(pool), configuration: CONFIGURATION }),
+    });
+  const create = (api: (request: Request) => Promise<Response>, body: string, key = KEY): Promise<Response> =>
+    api(
+      new Request(`${ORIGIN}${RUNS_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body,
+      }),
+    );
+  const runCount = async (): Promise<number> =>
+    (await pool.query<{ count: number }>('select count(*)::int as count from research_runs')).rows[0].count;
+
+  describe('U+0000', () => {
+    test('in a topic gives 400 bad_request at topic, no error log and no row of the run', async () => {
+      const api = apiOn();
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const before = await runCount();
+        // The body of the review, and a topic that has no other character.
+        for (const body of ['{"topic":"A\\u0000B","harness":{"type":"massively_parallel"}}', '{"topic":"\\u0000","harness":{"type":"massively_parallel"}}']) {
+          const response = await create(api, body);
+          expect([response.status, await problem(response)], body).toEqual([400, UNSTORABLE_TOPIC]);
+        }
+        // PostgreSQL refuses U+0000 with the code 22021. The adapter refuses the request first, so the API writes no
+        // error log and the store gets no value.
+        expect(logged).not.toHaveBeenCalled();
+        expect(await runCount()).toBe(before);
+        // No idempotency key stayed, so the same key with a topic that the store keeps makes a run.
+        expect((await create(api, JSON.stringify(BODY))).status).toBe(202);
+        expect(await runCount()).toBe(before + 1);
+      } finally {
+        logged.mockRestore();
+      }
+    }, limitFor(0));
+
+    test('in the id of a cursor gives 400 bad_request at cursor and no error log', async () => {
+      const api = apiOn();
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const json = '{"createdAt":"2026-11-30T00:00:00.000Z","id":"a\\u0000b"}';
+        const response = await api(new Request(`${ORIGIN}${RUNS_PATH}?cursor=${Buffer.from(json, 'utf8').toString('base64url')}`));
+        expect([response.status, await problem(response)]).toEqual([400, UNSTORABLE_CURSOR]);
+        expect(logged).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    }, limitFor(0));
+  });
+
+  test('a lone surrogate in a topic gives 400 bad_request at topic and no row: the store writes U+FFFD in its place', async () => {
+    const api = apiOn();
+    const before = await runCount();
+    const response = await create(api, '{"topic":"A\\ud800B","harness":{"type":"massively_parallel"}}');
+    expect([response.status, await problem(response)]).toEqual([400, UNSTORABLE_TOPIC]);
+    expect(await runCount()).toBe(before);
+  }, limitFor(0));
+
+  test('another control character and an emoji come back in the topic as the client sent them', async () => {
+    const api = apiOn();
+    const topics = ['A\u0001B', 'A\u007fB', 'A😀B'];
+    const stored: string[] = [];
+
+    for (const [index, topic] of topics.entries()) {
+      const response = await create(api, JSON.stringify({ ...BODY, topic }), `idempotency-key-pg-${index}`);
+      expect(response.status, JSON.stringify(topic)).toBe(202);
+      const run = await runOf(response);
+      stored.push((await json(await api(new Request(`${ORIGIN}${runPath(run.id)}`)))).topic);
+    }
+    expect(stored).toEqual(topics);
+  }, limitFor(0));
 });
