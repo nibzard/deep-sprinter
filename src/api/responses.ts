@@ -19,6 +19,7 @@ import {
   VERIFICATION_STATUSES,
 } from '../service/validation/schemas';
 import { ProblemError, type ProblemCode } from './problems';
+import { hasUnstorableText } from './schemas';
 
 /** The statuses of `RunStatus` in the published document. `queued`, `running` and `finalizing` are active. */
 export const API_RUN_STATUSES = ['queued', 'running', 'finalizing', 'completed', 'partial', 'failed', 'cancelled'] as const;
@@ -300,17 +301,23 @@ export function encodeCursor(cursor: RunCursor): string {
   return Buffer.from(JSON.stringify(checked.data), 'utf8').toString('base64url');
 }
 
+const foreignCursor = (): ProblemError => new ProblemError('bad_request', FOREIGN_CURSOR, { path: 'cursor' });
+
 /**
  * The value of the `cursor` parameter. `undefined` when the client sent none. A value that does not decode is a bad
- * request here. A value that decodes goes to the service: its schema refuses a shape that is not a cursor.
+ * request here. A value that decodes goes to the service: its schema refuses a shape that is not a cursor. The store
+ * cannot keep a text with U+0000 or a lone surrogate, so no page gave a cursor with one.
  */
 export function decodeCursor(value: string | null): unknown {
   if (value === null || value === '') return undefined;
+  let decoded: unknown;
   try {
-    return JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
   } catch {
-    throw new ProblemError('bad_request', FOREIGN_CURSOR, { path: 'cursor' });
+    throw foreignCursor();
   }
+  if (hasUnstorableText(decoded)) throw foreignCursor();
+  return decoded;
 }
 
 /** The response with a body of a public type. The schema of the type must accept the body. */

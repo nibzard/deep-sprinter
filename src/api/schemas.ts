@@ -59,21 +59,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * True when a string inside `value` has a character that the store cannot keep. PostgreSQL refuses U+0000 in a text,
+ * and it writes U+FFFD for a lone surrogate, because UTF-8 has no bytes for it. The function walks a decoded value.
+ */
+export function hasUnstorableText(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('\u0000') || !value.isWellFormed();
+  if (Array.isArray(value)) return value.some(hasUnstorableText);
+  return isRecord(value) && Object.values(value).some(hasUnstorableText);
+}
+
+/** A string of a request that the store cannot keep is a bad request at `path`. The store then never sees it. */
+function refuseUnstorableText(value: string, name: string, path: string): void {
+  if (hasUnstorableText(value)) {
+    throw new ProblemError('bad_request', `${name} must not contain U+0000 or a lone surrogate`, { path });
+  }
+}
+
 function oneOf<T extends string>(value: unknown, field: string, allowed: Record<T, true>): T {
   if (typeof value === 'string' && Object.hasOwn(allowed, value)) return value as T;
-  throw new ProblemError('bad_request', `${field} must be one of ${Object.keys(allowed).join(', ')}`);
+  throw new ProblemError('bad_request', `${field} must be one of ${Object.keys(allowed).join(', ')}`, { path: field });
 }
 
 function positiveNumber(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new ProblemError('bad_request', `${field} must be a positive number`);
+    throw new ProblemError('bad_request', `${field} must be a positive number`, { path: field });
   }
   return value;
 }
 
 function positiveInteger(value: unknown, field: string): number {
   const number = positiveNumber(value, field);
-  if (!Number.isInteger(number)) throw new ProblemError('bad_request', `${field} must be an integer`);
+  if (!Number.isInteger(number)) throw new ProblemError('bad_request', `${field} must be an integer`, { path: field });
   return number;
 }
 
@@ -95,11 +112,11 @@ function harnessUnavailable(harness: string | null, goal: OptimizeFor): ProblemE
 
 function validateHarness(value: unknown, goal: OptimizeFor): MassivelyParallelHarness {
   if (value === undefined) throw harnessUnavailable(null, goal);
-  if (!isRecord(value)) throw new ProblemError('bad_request', 'harness must be an object');
+  if (!isRecord(value)) throw new ProblemError('bad_request', 'harness must be an object', { path: 'harness' });
 
   const type = value.type;
   if (typeof type !== 'string' || !Object.hasOwn(HARNESS_TYPES, type)) {
-    throw new ProblemError('bad_request', 'harness.type is invalid');
+    throw new ProblemError('bad_request', 'harness.type is invalid', { path: 'harness.type' });
   }
   if (type !== RUNNABLE_HARNESS_TYPE) throw harnessUnavailable(type, goal);
 
@@ -107,7 +124,7 @@ function validateHarness(value: unknown, goal: OptimizeFor): MassivelyParallelHa
   for (const [field, raw] of Object.entries(value)) {
     if (field === 'type' || raw === undefined) continue;
     const check = Object.hasOwn(HARNESS_FIELD_CHECKS, field) ? HARNESS_FIELD_CHECKS[field] : undefined;
-    if (check === undefined) throw new ProblemError('bad_request', `Unknown field harness.${field}`);
+    if (check === undefined) throw new ProblemError('bad_request', `Unknown field harness.${field}`, { path: `harness.${field}` });
     const checked = check(raw, `harness.${field}`);
     if (checked !== undefined) Object.assign(harness, { [field]: checked });
   }
@@ -117,13 +134,14 @@ function validateHarness(value: unknown, goal: OptimizeFor): MassivelyParallelHa
 export function validateCreateRunRequest(body: unknown): CreateRunRequest {
   if (!isRecord(body)) throw new ProblemError('bad_request', 'Request body must be a JSON object');
   for (const field of Object.keys(body)) {
-    if (!REQUEST_FIELDS.has(field)) throw new ProblemError('bad_request', `Unknown field ${field}`);
+    if (!REQUEST_FIELDS.has(field)) throw new ProblemError('bad_request', `Unknown field ${field}`, { path: field });
   }
 
   const topic = body.topic;
   if (typeof topic !== 'string' || topic.trim() === '') {
-    throw new ProblemError('bad_request', 'topic is required');
+    throw new ProblemError('bad_request', 'topic is required', { path: 'topic' });
   }
+  refuseUnstorableText(topic, 'topic', 'topic');
 
   const goal = body.optimizeFor === undefined ? DEFAULT_GOAL : oneOf(body.optimizeFor, 'optimizeFor', GOALS);
   return {
@@ -147,10 +165,13 @@ export async function readJsonBody(request: Request): Promise<unknown> {
 }
 
 export function requireIdempotencyKey(request: Request): string {
+  // The document has no member for a header, so `path` has the name of the parameter in camel case.
   const value = request.headers.get('Idempotency-Key')?.trim() ?? '';
-  if (value === '') throw new ProblemError('bad_request', 'Idempotency-Key header is required');
+  if (value === '') throw new ProblemError('bad_request', 'Idempotency-Key header is required', { path: 'idempotencyKey' });
   if (value.length < IDEMPOTENCY_KEY_MIN_LENGTH) {
-    throw new ProblemError('bad_request', `Idempotency-Key must be at least ${IDEMPOTENCY_KEY_MIN_LENGTH} characters`);
+    throw new ProblemError('bad_request', `Idempotency-Key must be at least ${IDEMPOTENCY_KEY_MIN_LENGTH} characters`, {
+      path: 'idempotencyKey',
+    });
   }
   return value;
 }
@@ -186,15 +207,15 @@ export function parseLimit(value: string | null): number {
   if (value === null || value === '') return DEFAULT_PAGE_LIMIT;
   const limit = digitsOnly(value);
   if (limit === null || limit < 1 || limit > MAX_PAGE_LIMIT) {
-    throw new ProblemError('bad_request', `limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`);
+    throw new ProblemError('bad_request', `limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`, { path: 'limit' });
   }
   return limit;
 }
 
-/** Reads an event cursor. The result is `undefined` when the value is omitted or empty. */
-export function parseEventCursor(value: string | null, name = 'after'): number | undefined {
+/** Reads an event cursor. The result is `undefined` when the value is omitted or empty. `path` is the location of the value in a problem. */
+export function parseEventCursor(value: string | null, name = 'after', path = name): number | undefined {
   if (value === null || value === '') return undefined;
   const cursor = digitsOnly(value);
-  if (cursor === null) throw new ProblemError('bad_request', `${name} must be a non-negative integer`);
+  if (cursor === null) throw new ProblemError('bad_request', `${name} must be a non-negative integer`, { path });
   return cursor;
 }
