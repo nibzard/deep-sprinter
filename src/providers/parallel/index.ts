@@ -5,26 +5,27 @@ import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
 import { ProviderError, type ProviderCallSite } from '../errors';
-import type { CallContext, ExtractRequest, SearchProvider, SearchResult } from '../index';
+import { headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import type { CallContext, ExtractOutcome, ExtractRequest, SearchProvider, SearchRequest, SearchResult } from '../index';
 import { parseExtractRequest, parseSearchRequest } from '../requests';
-import { canonicalizeUrl, createSourceSnapshot, isSourceUrl, isoTimeOf } from '../sources';
+import { canonicalizeUrl, createSourceSnapshot, isSourceUrl, isoTimeOf, pageTitleOf } from '../sources';
 import type { ReservationAmounts } from '../usage';
 import {
   ParallelConfigurationSchema,
   extractAnswerOf,
   extractBodyOf,
   jsonBodyOf,
-  pageTitleOf,
   pageContentOf,
   publicationDateOf,
   searchAnswerOf,
   searchBodyOf,
   searchChargeMicroUsd,
   searchResultsOf,
+  unreadLinksOf,
   type ParallelConfiguration,
   type ParallelExtractAnswer,
 } from './contract';
-import { errorTextOf, headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from './http';
+import { errorTextOf } from './http';
 
 export {
   DOCUMENTED_PARALLEL_CONFIGURATION,
@@ -85,6 +86,8 @@ export interface ParallelSearchProvider extends SearchProvider {
    */
   lastHeaders(): ParallelHeaders | undefined;
   extract(request: ExtractRequest, context: CallContext): Promise<SourceSnapshot[]>;
+  /** The extraction with the typed status of each link of the request that gave no snapshot (spec.md §4.4). */
+  extractWithStatus(request: ExtractRequest, context: CallContext): Promise<ExtractOutcome>;
 }
 
 type Operation = 'search' | 'extract';
@@ -229,19 +232,40 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
     return text;
   }
 
+  /** The plan of one search: the query, the name of the mode, the maximum and the reservation of the call. */
+  function planOf(request: SearchRequest) {
+    const parsed = parseSearchRequest(request, SEARCH_SITE);
+    const modeName = parsed.mode === 'deep' ? modes.deep : modes.fast;
+    // The service reduces a maximum above its own limit to that limit. The adapter sends that limit, so that its
+    // reservation covers no more results than the service can return.
+    const maxResults = parsed.maxResults === undefined ? undefined : Math.min(parsed.maxResults, limits.maxResults);
+    // Without a maximum, the service gives its default. The price of a request includes that number of results.
+    const resultsWanted = maxResults ?? prices.includedResults;
+    const reservation: Readonly<ReservationAmounts> = {
+      costMicroUsd: searchChargeMicroUsd(prices, modeName, resultsWanted),
+      requests: 1,
+    };
+    return { query: parsed.query, modeName, maxResults, reservation };
+  }
+
   /**
    * The snapshots of the pages of an extraction answer, in the order of the provider. Three pages give no snapshot:
    * one with a link that the contract refuses, because the caller must get no such link; one without text; and one
    * whose canonical link is that of an earlier page. The other pages stay, for the reasons that `searchResultsOf`
    * states.
    */
-  function snapshotsOf(answer: ParallelExtractAnswer, runId: Id, retrievedAt: string): SourceSnapshot[] {
+  function snapshotsOf(
+    answer: ParallelExtractAnswer,
+    runId: Id,
+    retrievedAt: string,
+    pageContentChars: number,
+  ): SourceSnapshot[] {
     const snapshots: SourceSnapshot[] = [];
     const captured = new Set<string>();
     answer.results.forEach((page, index) => {
       if (!isSourceUrl(page.url)) return;
       const url = page.url;
-      const content = pageContentOf(page);
+      const content = pageContentOf(page, pageContentChars);
       if (content === undefined) return;
       const canonicalUrl = canonicalizeUrl(url);
       // Two links of the request that differ only in spelling give one page.
@@ -267,28 +291,56 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
     return snapshots;
   }
 
+  /** The links of an extraction request. More links than the limit of the configuration state is an `invalid_input`. */
+  function extractUrlsOf(request: ExtractRequest): readonly string[] {
+    const urls = parseExtractRequest(request, EXTRACT_SITE);
+    if (urls.length > limits.urlsPerExtract) {
+      throw new ProviderError('invalid_input', {
+        ...EXTRACT_SITE,
+        detail: 'request.urls',
+        message:
+          `request.urls must have at most ${limits.urlsPerExtract} links for this provider, not ${urls.length}.`,
+      });
+    }
+    return urls;
+  }
+
+  /**
+   * Gives the full content of each link, or its excerpts when the provider has no full content. The request bounds
+   * the content of each page. A link that gave no snapshot is in `unread` with its status.
+   */
+  async function extractWithStatus(request: ExtractRequest, context: CallContext): Promise<ExtractOutcome> {
+    const urls = extractUrlsOf(request);
+    // The reservation counts each link of the request, because the answer is not known before the call. The
+    // documentation does not state whether a link that the provider could not read is billed. The `usage` of each
+    // live answer of 2026-11-29 counted only the pages of the answer, so the estimate after the call counts those.
+    const reservation: Readonly<ReservationAmounts> = {
+      costMicroUsd: prices.extractPageMicroUsd * urls.length,
+      requests: 1,
+    };
+    return caller(context, { ...EXTRACT_SITE, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
+      const text = await post('extract', extractEndpoint, extractBodyOf(urls, limits.pageContentChars), signal);
+      const answer = extractAnswerOf(jsonBodyOf(text, EXTRACT_SITE), EXTRACT_SITE);
+      // The caller of the ledger checked the CallContext, so its run identifier is known here.
+      const snapshots = snapshotsOf(answer, context.runId, isoTimeOf(now()), limits.pageContentChars);
+      return {
+        value: Object.freeze({ snapshots, unread: unreadLinksOf(answer, urls, snapshots) }),
+        estimatedCostMicroUsd: prices.extractPageMicroUsd * answer.results.length,
+      };
+    });
+  }
+
   const provider: ParallelSearchProvider = {
     provider: 'parallel',
     ledger,
 
     async search(request, context): Promise<SearchResult[]> {
-      // The caller of the ledger checks the CallContext.
-      const parsed = parseSearchRequest(request, SEARCH_SITE);
-      const modeName = parsed.mode === 'deep' ? modes.deep : modes.fast;
-      // The service reduces a maximum above its own limit to that limit. The adapter sends that limit, so that its
-      // reservation covers no more results than the service can return.
-      const maxResults = parsed.maxResults === undefined ? undefined : Math.min(parsed.maxResults, limits.maxResults);
-      // Without a maximum, the service gives its default. The price of a request includes that number of results.
-      const resultsWanted = maxResults ?? prices.includedResults;
-      const reservation: Readonly<ReservationAmounts> = {
-        costMicroUsd: searchChargeMicroUsd(prices, modeName, resultsWanted),
-        requests: 1,
-      };
+      const { query, modeName, maxResults, reservation } = planOf(request);
       return caller(
         context,
         { ...SEARCH_SITE, model: modeName, reservation, timeoutMs: timeouts.searchMs },
         async (signal) => {
-          const body = searchBodyOf(parsed.query, modeName, maxResults, limits.queryChars);
+          const body = searchBodyOf(query, modeName, maxResults, limits.queryChars);
           const text = await post('search', searchEndpoint, body, signal);
           const answer = searchAnswerOf(jsonBodyOf(text, SEARCH_SITE), SEARCH_SITE);
           // The provider states no charge. The price list gives an estimate from the mode and from the results that
@@ -301,37 +353,10 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
       );
     },
 
-    /**
-     * Gives the full content of each link, or its excerpts when the provider has no full content. A link that the
-     * provider could not read gives no snapshot.
-     */
-    async extract(request, context): Promise<SourceSnapshot[]> {
-      const urls = parseExtractRequest(request, EXTRACT_SITE);
-      if (urls.length > limits.urlsPerExtract) {
-        throw new ProviderError('invalid_input', {
-          ...EXTRACT_SITE,
-          detail: 'request.urls',
-          message:
-            `request.urls must have at most ${limits.urlsPerExtract} links for this provider, not ${urls.length}.`,
-        });
-      }
-      // The reservation counts each link of the request, because the answer is not known before the call. The
-      // documentation does not state whether a link that the provider could not read is billed. The `usage` of each
-      // live answer of 2026-11-29 counted only the pages of the answer, so the estimate after the call counts those.
-      const reservation: Readonly<ReservationAmounts> = {
-        costMicroUsd: prices.extractPageMicroUsd * urls.length,
-        requests: 1,
-      };
-      return caller(context, { ...EXTRACT_SITE, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
-        const text = await post('extract', extractEndpoint, extractBodyOf(urls), signal);
-        const answer = extractAnswerOf(jsonBodyOf(text, EXTRACT_SITE), EXTRACT_SITE);
-        return {
-          // The caller of the ledger checked the CallContext, so its run identifier is known here.
-          value: snapshotsOf(answer, context.runId, isoTimeOf(now())),
-          estimatedCostMicroUsd: prices.extractPageMicroUsd * answer.results.length,
-        };
-      });
-    },
+    /** Gives the snapshots of the extraction. `extractWithStatus` states also the status of each link that gave none. */
+    extract: async (request, context): Promise<SourceSnapshot[]> => (await extractWithStatus(request, context)).snapshots,
+
+    extractWithStatus,
 
     lastHeaders(): ParallelHeaders | undefined {
       return lastHeaders;

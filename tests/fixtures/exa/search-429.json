@@ -1,0 +1,27 @@
+{
+  "name": "search-429",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the structure of an error answer of the page of the error codes (https://exa.ai/docs/admin/error-codes.md), the status 429 and the description of its tag `RATE_LIMIT_EXCEEDED`. The message is the description of the tag in the table of that page. The `requestId` is synthetic. The page states to wait for the seconds of `Retry-After` when that header is present, so the file has no such header: no call confirmed that the live API sends one.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "recent techniques for improving retrieval in RAG systems",
+      "type": "auto",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 429,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "requestId": "5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c",
+      "error": "Your API key, team, or network exceeded its own rate limit — reduce your request rate.",
+      "tag": "RATE_LIMIT_EXCEEDED"
+    }
+  }
+}

@@ -131,6 +131,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const ofDeployment = (value: string | undefined, name: string): string | undefined => value ?? env[name];
     const researchApiKey = ofDeployment(given.researchApiKey, 'CEREBRAS_API_KEY');
     const searchApiKey = ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY');
+    const exaApiKey = ofDeployment(given.exaApiKey, 'EXA_API_KEY');
     const researchProvider = ofDeployment(given.researchProvider, WORKER_ENVIRONMENT.researchProvider);
     const researchModel = ofDeployment(given.researchModel, WORKER_ENVIRONMENT.researchModel);
     providers = makeProviders({
@@ -140,9 +141,12 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       now,
       ...(researchApiKey === undefined ? {} : { researchApiKey }),
       ...(searchApiKey === undefined ? {} : { searchApiKey }),
+      ...(exaApiKey === undefined ? {} : { exaApiKey }),
       ...(researchProvider === undefined ? {} : { researchProvider }),
       ...(researchModel === undefined ? {} : { researchModel }),
       ...(given.parallelConfiguration === undefined ? {} : { parallelConfiguration: given.parallelConfiguration }),
+      ...(given.exaConfiguration === undefined ? {} : { exaConfiguration: given.exaConfiguration }),
+      ...(given.retrievalConfiguration === undefined ? {} : { retrievalConfiguration: given.retrievalConfiguration }),
       ...(given.fixtures === undefined ? {} : { fixtures: given.fixtures }),
       ...(given.corpus === undefined ? {} : { corpus: given.corpus }),
       ...(given.fetch === undefined ? {} : { fetch: given.fetch }),
@@ -183,8 +187,10 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     throw error;
   }
 
+  // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
+  const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
   log.info(
-    providers.label === null ? 'The worker started in the live mode.' : `The worker started in the fixture mode. ${providers.label}`,
+    providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
     { mode, queues, worker: workerName, concurrency: settings.concurrency },
   );
 

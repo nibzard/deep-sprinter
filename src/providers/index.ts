@@ -43,6 +43,36 @@ export interface ExtractRequest {
   urls: string[];
 }
 
+/**
+ * Why a link of an extraction request gave no snapshot. spec.md §4.4: a scanned, oversized or unreadable file returns
+ * a typed extraction status.
+ */
+export type ExtractStatus =
+  // The provider states an error for the link. `errorType` and `httpStatus` state what the provider stated.
+  | 'provider_error'
+  // The provider states a page for the link, and the page has no text.
+  | 'no_text'
+  // An earlier link of the request gave the snapshot of the same page.
+  | 'repeated_link'
+  // The answer states neither a page nor an error for the link.
+  | 'missing';
+
+/** A link of an extraction request that gave no snapshot, with its status. */
+export interface UnreadLink {
+  readonly url: string;
+  readonly status: ExtractStatus;
+  /** The type of the error as the provider stated it, for example `http_error`. Only with `provider_error`. */
+  readonly errorType?: string;
+  /** The status of the page as the provider stated it. Only with `provider_error`, when the provider stated one. */
+  readonly httpStatus?: number;
+}
+
+/** An extraction with the typed status of each link of the request that gave no snapshot. */
+export interface ExtractOutcome {
+  readonly snapshots: SourceSnapshot[];
+  readonly unread: readonly UnreadLink[];
+}
+
 /** The text of one passage of a source, as `ExtractionInput.passages` states it. */
 export type ExtractionPassage = Pick<EvidencePassage, 'sourceId' | 'text'>;
 
@@ -115,6 +145,11 @@ export interface SearchProvider {
   search(request: SearchRequest, context: CallContext): Promise<SearchResult[]>;
   /** Provider-managed extraction of known links (spec.md §4.4). */
   extract?(request: ExtractRequest, context: CallContext): Promise<SourceSnapshot[]>;
+  /**
+   * The extraction with the typed status of each link of the request that gave no snapshot (spec.md §4.4).
+   * `snapshots` is what `extract` gives. An adapter that states no status has no member.
+   */
+  extractWithStatus?(request: ExtractRequest, context: CallContext): Promise<ExtractOutcome>;
 }
 
 export interface ResearchModel {
@@ -196,12 +231,14 @@ export * from './call-context';
 export * from './cerebras';
 export * from './decisions';
 export * from './errors';
+export * from './exa';
 export * from './fixture';
 export * from './generation';
 export * from './jev';
 export * from './local-corpus';
 export * from './parallel';
 export * from './requests';
+export * from './retrieval';
 export * from './sources';
 export * from './text';
 export * from './usage';

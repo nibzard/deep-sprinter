@@ -1,0 +1,27 @@
+{
+  "name": "search-503",
+  "source": "Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API: the structure of an error answer of the page of the error codes (https://exa.ai/docs/admin/error-codes.md), the status 503 and the description of its tag `SERVICE_OVERLOADED`. The message is the description of the tag in the table of that page. The `requestId` is synthetic. The page states that such a request was not processed and is not billed.",
+  "request": {
+    "method": "POST",
+    "path": "/search",
+    "body": {
+      "query": "recent techniques for improving retrieval in RAG systems",
+      "type": "auto",
+      "contents": {
+        "highlights": true
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "requestId": "5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c",
+      "error": "Exa is temporarily over capacity and shed the request before processing it — retry with exponential backoff.",
+      "tag": "SERVICE_OVERLOADED"
+    }
+  }
+}

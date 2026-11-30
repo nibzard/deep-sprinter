@@ -1,23 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
-import { PASSAGE_TEXT_CHARS, type CandidateClaimInput, type EvidenceRejection, type PassageInput, type SourceCapture, type SourceSnapshot } from '../research/evidence/index';
+import { PASSAGE_TEXT_CHARS, type CandidateClaimInput, type EvidenceRejection, type PassageInput, type SourceCapture } from '../research/evidence/index';
 import type { ResearchRun } from '../research/runs/index';
-import type { CallContext, ExtractionResult, ResearchModel, SearchProvider } from '../providers/index';
-import { excerptSnapshotOf, isSourceUrl, isoTimeOf, ProviderError } from '../providers/index';
+import type { CallContext, ExtractionResult, ResearchModel, RetrievalAttempt, RetrievalPolicy } from '../providers/index';
+import { excerptSnapshotOf, ProviderError, uniqueQueries } from '../providers/index';
 import { ServiceError, type ResearchOperations, type StoredTask, type TaskOutcome, type TaskState } from '../service/index';
 import type { JobTaskType } from './keys';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
 
-/** The providers of a worker process: one search provider and one research model. */
+/** The providers of a worker process: one retrieval policy and one research model. */
 export interface WorkerProviders {
   readonly mode: 'fixture' | 'live';
   /** The label of the fixture mode. `null` in the live mode. */
   readonly label: string | null;
-  /** The name of the search provider in the snapshots of the sources. */
-  readonly searchProvider: SourceSnapshot['provider'];
-  readonly search: SearchProvider;
+  /**
+   * The retrieval policy (spec.md §4.4). It selects the search adapter of a query, bounds the new attempts after a
+   * failure and gives the results of each answer without their repetitions. The provider of each result is in the
+   * result.
+   */
+  readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
 }
 
@@ -35,7 +38,6 @@ export interface JobWork {
   readonly providers: WorkerProviders;
   /** Gives the context of a provider call: the run, the task, a trace, a reservation and a deadline. */
   readonly call: () => CallContext;
-  readonly now: () => number;
 }
 
 type Job = (work: JobWork) => Promise<Readonly<Record<string, unknown>>>;
@@ -78,23 +80,31 @@ const planJob: Job = async ({ run, operations, providers, call }) => {
  * One branch: a search for each query, the claims of the sources, the batch of evidence with the key of the task, and
  * the analysis of the branch (spec.md §4.3, §4.4). The batch has the capture and one passage of each search result.
  */
-const branchJob: Job = async ({ run, task, operations, providers, call, now }) => {
+const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const input = branchInputOf(task);
-  const site = { provider: providers.searchProvider, operation: 'search' };
   const sources: SourceCapture[] = [];
   const passages: PassageInput[] = [];
   const seen = new Set<string>();
   let skipped = 0;
-  for (const query of input.queries) {
-    const results = await providers.search.search({ query, mode: run.request.mode }, call());
-    const retrievedAt = isoTimeOf(now());
-    for (const result of results) {
-      // The evidence ledger keeps a source once for its identifier. A link that the contract refuses gives no source.
-      if (!isSourceUrl(result.url)) {
-        skipped += 1;
-        continue;
-      }
-      const snapshot = excerptSnapshotOf(result, { runId: run.id, retrievedAt, provider: providers.searchProvider }, site);
+  let duplicates = 0;
+  let refusedByBudget = 0;
+  const retrieval: RetrievalAttempt[] = [];
+  // spec.md §4.4: normalized queries are deduplicated before dispatch, and the fast modes serve most calls. The task
+  // input states no material gap, so each search is in the mode `fast`.
+  for (const query of uniqueQueries(input.queries)) {
+    const outcome = await providers.retrieval.retrieve({ query }, call());
+    skipped += outcome.refused;
+    duplicates += outcome.duplicates;
+    if (outcome.refusedBy === 'budget') refusedByBudget += 1;
+    retrieval.push(...outcome.attempts);
+    for (const result of outcome.results) {
+      const snapshot = excerptSnapshotOf(
+        result,
+        { runId: run.id, retrievedAt: result.retrievedAt, provider: result.provider },
+        { provider: result.provider, operation: 'search' },
+      );
+      // The evidence ledger keeps a source once for its identifier. The policy removed the repetitions of one answer.
+      // A result of another query, or another capture of a link, can name a source that is in the batch.
       if (seen.has(snapshot.id)) continue;
       seen.add(snapshot.id);
       sources.push({ snapshot, content: result.snippet });
@@ -143,6 +153,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call, now }) =
     followUpQueries: analysis.followUpQueries,
     notes: analysis.notes,
     skipped,
+    duplicates,
+    refusedByBudget,
+    retrieval,
   };
 };
 
@@ -268,7 +281,7 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       lease.onCancel(() => controller.abort());
       let outcome: TaskOutcome;
       try {
-        outcome = { ok: true, result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller), now: deps.now }) };
+        outcome = { ok: true, result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller) }) };
       } catch (error) {
         // A lost claim is not a failure of the task. The error of Absurd ends the handler, and nothing is written:
         // the attempt that has the claim now does the work.

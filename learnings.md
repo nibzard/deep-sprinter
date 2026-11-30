@@ -418,7 +418,7 @@ What the prices mean for the budgets of spec.md §12.2:
 - `advanced` costs $0.005 for each request with at most 10 results. That is five times the illustrative price. A request with 20 results costs $0.015. So 60 such requests cost $0.90, and 100 cost $1.50.
 - `turbo` has the price of `fast` and the same 10 results a request. Its answers were faster. For 14 of 20 queries, its excerpts had 31% to 41% of the characters of `fast`. For the other 6 queries, it gave the same number of characters as `fast`. The cause of the difference is not known (live).
 - Extraction is not in the illustrative model. The estimate of the adapter is $0.001 for each page of the answer. The reservation is $0.001 for each link of the request.
-- spec.md §4.4 asks for fast search modes for most calls. The mode `deep` of the port maps to `advanced`. So a deep call costs five times a fast call before its additional results. It also took about 3.5 times longer (live).
+- spec.md §4.4 asks for fast search modes for most calls. The mode `deep` of the port maps to `advanced`. So a deep call costs five times a fast call before its additional results. It also took about 3.5 times longer (live). Since T036 (2026-11-30), the retrieval policy sends each search in `fast`. A search in `deep` needs the material gap that it closes.
 
 Latency on the live API (2026-11-29). Each time is from the request to the end of the answer. p50 is the median.
 
@@ -462,8 +462,8 @@ Differences from the assumptions of spec.md §4.4 and from the table of spec.md 
 6. spec.md §4.4 asks to preserve the publication date. The provider states a day and no time, and 905 of 3,077 pages (29%) had `null`. The adapter gives the first instant of the day in UTC.
 7. spec.md §4.4 asks to use a dedicated parser for a document in PDF and to preserve page numbers. The provider parses the document itself. Its text has no page numbers, and the adapter does not know the type of the file.
 8. spec.md §4.4 asks to keep optical character recognition out of the default path. For an image, the provider added the description of a model to the content (live). The adapter cannot separate that text from the text of a page. A scanned document was not tested.
-9. spec.md §4.4 asks for a typed status when a file is scanned, oversized or unreadable. The port has no typed status for an extraction. The provider puts a link that it could not read in `errors`. The adapter drops that member, and the link gives no snapshot. The caller must compare its links with the snapshots to find the gap. An oversized file was not tested.
-10. spec.md §4.4 asks to store bounded content. The request of the adapter has no limit on the full content of a page. One page had 187,648 characters, and one answer was 2.55 MB (live). The provider has `max_chars_per_result` for that.
+9. spec.md §4.4 asks for a typed status when a file is scanned, oversized or unreadable. The provider puts a link that it could not read in `errors`, with an `error_type` and an HTTP status. Until T036, the port had no typed status for an extraction. The adapter dropped that member, and the caller had to compare its links with the snapshots. Since T036 (2026-11-30), `SearchProvider.extractWithStatus` gives each link that gave no snapshot with one of four statuses (see "Exa search adapter and retrieval policy"). A recorded answer proves it. A scanned document was not tested, and a file that the provider refuses for its size was not tested. One recorded answer has the link of a large file in the PDF format for which the provider states `http_error` with the status 404. The adapter gives that link the status `provider_error`. The answer does not state the cause of the error.
+10. spec.md §4.4 asks to store bounded content. Until T036, the request of the adapter had no limit on the full content of a page. One page had 187,648 characters, and one answer was 2.55 MB (live). The provider has `max_chars_per_result` for that. Since T036 (2026-11-30), the request states that bound with `limits.pageContentChars`, and its documented value is 50,000 code points. The live API cut three pages at exactly 2,000 code points on 2026-11-29, when a raw request stated that value (T021). The documented value was not sent to the live API.
 11. spec.md §4.4 asks to respect robots and access controls. With provider-managed extraction, the provider does the fetch. The validation did not test how the provider treats a source that refuses a robot or asks for authentication.
 12. An error answer is not always the object of the OpenAPI document. A 401 and a 429 have only `code` and `message`, and a 404 has only `detail`. A 401 and a 429 have no header `x-request-id`.
 13. `usage` counts items and not dollars. Its names are `sku_search`, `sku_additional_search_results` and `sku_extract_excerpts`. The answer states no charge, so the charge of each call stays an estimate.
@@ -637,3 +637,134 @@ Open questions:
 - A 429 states `retry-after` with 59 or 60 seconds (T004). A call that waits for that long can exceed the deadline of its stage. The scheduler decides (spec.md §7.2).
 - The account reserves the estimate of the prompt plus the limit of the completion, and 16,384 tokens at the most for the limit (T004). A call of the hard reasoning reserves 8,192 tokens and its prompt. The limit of 150,000 tokens a minute admits at most 18 such calls at once, and fewer with a longer prompt.
 - The header `x-ratelimit-remaining-tokens-hour` stated about 45,000,000 in each of the four answers. The header `x-ratelimit-limit-tokens-hour` states 9,000,000. One of the two headers has another meaning, so do not compute the use of the hour from the two.
+
+### Exa search adapter and retrieval policy
+
+Built on 2026-11-29 and on 2026-11-30 (task T036). `src/providers/exa` has the complementary search adapter of spec.md §4.4 for Exa. `src/providers/retrieval` has the retrieval policy of spec.md §4.4. The policy selects the search provider of a query, it bounds the new attempts after a failure, and it removes the repetitions after retrieval. The worker makes the policy in `makeProviders`, and its branch job calls `retrieve`. The same result closes two findings on the adapter of Parallel. A link that an extraction could not read has a typed status. The request of an extraction bounds the content of each page. The third finding (the form of the request and its fast mode) is a decision: the request to Parallel keeps one query and no `objective`, and each search of a branch is in the mode `fast`. No test reaches a network. No call went to the API of Exa, because the environment had no `EXA_API_KEY`. T037 provides the key, and T038 validates the contract on the live API. The [research notes on Exa and on the retrieval policy](/notes/2026-11-30-t036-exa-and-retrieval-policy.md) have the sources, the commands and the open questions.
+
+Layout:
+
+- `src/providers/exa/contract.ts` has `ExaConfigurationSchema`, `DOCUMENTED_EXA_CONFIGURATION`, the schema of an answer, `searchResultsOf`, `searchBodyOf` and `searchChargeMicroUsd`.
+- `src/providers/exa/http.ts` has `errorTextOf`. It reads the envelope of an error of Exa.
+- `src/providers/exa/index.ts` has `createExaSearchProvider(options)`. The options are `apiKey` and `configuration`, and the optional `ledger`, `now` and `fetch`. The provider has `provider`, `ledger`, `search` and `lastHeaders()`. It has no `extract`. The full content of a known link stays on the adapter of Parallel.
+- `src/providers/http.ts` has `httpFailureCode`, `retryAfterMsOf`, `withoutSecret` and `headerValuesOf`. They were in `src/providers/parallel/http.ts`. The adapters of Cerebras, Jev, Parallel and Exa import them from the new file, so the four adapters agree. The file also has `startOfBody`.
+- `src/providers/sources.ts` has `startOf`, `BLANK`, `pageTitleOf` and `snippetOfParts`. They were private in the adapter of Parallel. The two adapters share them now.
+- `src/providers/retrieval/contract.ts` has the purposes, the configuration, the schema of the request, `normalizeQuery`, `uniqueQueries`, `retrievedResultsOf`, `mergeResults` and the types of a result and of an outcome.
+- `src/providers/retrieval/index.ts` has `createRetrievalPolicy(options)`. A policy has `default`, `complementary` and `retrieve(request, context)`.
+- `src/providers/index.ts` has `ExtractStatus`, `UnreadLink`, `ExtractOutcome` and the optional member `extractWithStatus` of `SearchProvider`.
+- `src/providers/parallel` has `extractWithStatus`, `unreadLinksOf` and the limit `pageContentChars`.
+- `src/worker/providers.ts` makes the policy in `makeProviders`. `src/worker/jobs.ts` has `WorkerProviders.retrieval`, and the branch job calls `retrieve`. `src/worker/index.ts` reads `EXA_API_KEY`, and its start log names the search adapters of the process.
+- `tests/fixtures/exa` has 8 built answers: a success, an answer without a result, no answer before the limit of the adapter, a 400, a 401, a 429, a 503 and an answer without highlights. No file comes from the live API. Each file states that in its member `source`. `tests/fixtures/parallel/extract-bounded.json` is a recorded answer of the live API of Parallel to a request that states a bound on the content of a page.
+- `tests/providers.exa.test.ts` has 90 tests and `tests/providers.retrieval.test.ts` has 103 tests. The two files are new. `tests/providers.parallel.test.ts` has 136 tests and `tests/worker.test.ts` has 87.
+
+The contract of Exa as the documentation states it. Each page was read on 2026-11-29. No call confirmed a value.
+
+- The endpoint is `POST https://api.exa.ai/search`. The documentation states two forms of the key: the header `x-api-key`, and `Authorization: Bearer`. The adapter sends `x-api-key`. [Search quickstart](https://exa.ai/docs/search/quickstart.md)
+- The body has `query`, `type`, `numResults` and `contents`. `numResults` is 1 to 100, and 10 is the default. The adapter asks for `contents: { highlights: true }`.
+- The types are `auto`, `lite`, `deep-lite` and `deep`. The legacy types are `instant`, `fast` and `deep-reasoning`. [Search best practices](https://exa.ai/docs/search/best-practices.md)
+- An answer has `results`. The OpenAPI document states no member of a result as required. The adapter reads `url`, `title`, `publishedDate` and `highlights`. `publishedDate` is "an estimate of the creation date". [OpenAPI document](https://exa.ai/docs/exa-spec.yaml)
+- The quickstart shows `costDollars` and `searchTime` in an answer. The adapter reads neither.
+- The prices for 1,000 requests of `/search` are $4 for `lite` and for `instant`, $7 for `auto` and for `fast`, $12 for `deep-lite` and for `deep`, and $15 for `deep-reasoning`. A request includes 10 results. Each result above 10 costs $1 for 1,000. A summary of a page that Exa makes costs $1 for 1,000 pages, and the adapter asks for none. [Pricing](https://exa.ai/docs/admin/pricing.md)
+- The rate limit is in queries per second (QPS) for the team. `/search` has 10 QPS on the plan Starter, 25 on Developer and 50 on Growth. `/search` with the type `deep-lite`, `deep` or `deep-reasoning` has 5, 12 and 25 QPS. A call above the limit gets a 429. The plan Starter is free. It gives $10 in credits each month and $10 one time. It needs no payment method. [Billing](https://exa.ai/docs/admin/billing.md)
+- The documentation states this latency: about 200 ms for `lite`, about 1 second for `auto`, about 4 seconds for `deep-lite`, 4 to 15 seconds for `deep`, and 12 to 40 seconds for `deep-reasoning`. [Deep search](https://exa.ai/docs/search/deep-search.md)
+- An error has `requestId`, `error` and `tag`. `INVALID_API_KEY` is 401, `NO_MORE_CREDITS` is 402, `RATE_LIMIT_EXCEEDED` is 429, `SERVICE_OVERLOADED` is 503 and `INVALID_REQUEST_BODY` is 400. For a 429: "wait for `Retry-After` seconds when present, otherwise use exponential backoff". A 503 is "not processed and is not billed". [Error codes](https://exa.ai/docs/admin/error-codes.md)
+- The reference states three headers of an answer: `x-request-id`, `x-exa-queued` and `x-exa-queue-ms`. [Search reference](https://exa.ai/docs/reference/search.md)
+
+Decisions on the adapter of Exa:
+
+- The adapter sends the request with the client of the runtime. It needs no package of the provider. Each call goes through `createProviderCaller` and the attempt ledger. The adapter does not retry.
+- The request has `query`, `type` and `contents`. It has `numResults` only when the request states a maximum, and that maximum is at most 50. The port permits 50 results, and the service permits 100.
+- The configuration maps the mode `fast` to the type `auto` and the mode `deep` to the type `deep`. `auto` is the default of the service and its documented balance of quality and speed.
+- The time limit of a call is 15 seconds in `fast` and 30 seconds in `deep`. The limits keep a margin on the latency that the documentation states.
+- The schema of an answer drops a member that it does not know, and it refuses a known member of another type. The OpenAPI document states no member as required, and a new member must not fail each call.
+- A result gives no `SearchResult` in three cases: it has no `url`, its link fails `SourceUrlSchema`, or its highlights have no visible text. The other results stay. The reasons are those of the adapter of Parallel: the provider billed the request, and a new attempt gives the same links.
+- The highlights of a result are its snippet. A blank line separates them. The title is the title of the provider, or the host of the link when no title passes the contract.
+- `publishedDate` becomes `publishedAt` only when it is an ISO 8601 date-time that the contract permits. The documentation states the date as an estimate.
+- Each HTTP status gives the code of the shared mapping. A 429 gives `rate_limited` with `retryAfterMs` when the answer states the header. A 401 and a 403 give `authentication_failed`. A 402 and each other 4xx give `provider_rejected`. A 408 gives `timeout`. A 5xx gives `provider_unavailable`. A connection that fails gives `provider_unavailable` with the detail `connection`.
+- The message of an error states the `error` of the envelope with at most 200 code points, and its `tag` with at most 64. An answer without a message gives the start of its body. The key is replaced by `[redacted]`.
+- `lastHeaders()` gives the status of the last answer, the headers that the configuration names and that the answer had, and `retryAfterMs`. The documented configuration names `x-exa-queued` and `x-exa-queue-ms`, and no header of a quota. The documentation states none.
+- The provider states a charge as an estimate in `costDollars`. The adapter does not read it. It computes an estimate from the price list: the price of the type, and the price of the results above 10. The reservation before the call uses the maximum of the request, or 10.
+- The key must have 1 to 4,096 visible ASCII characters. The adapter sends it in one header and states it nowhere else.
+
+Decisions on the retrieval policy:
+
+- The purpose of a query selects one provider. `broad` is a query on the topic, `semantic` is a query that needs its meaning, `niche` is a difficult query or a query that few pages cover, and `independent` is a search for sources that do not depend on the other sources. The documented configuration maps `broad` to Parallel and the three other purposes to Exa. A request without a purpose is `broad`.
+- A query goes to the other provider in two cases only: after a failure of the first, and as a hedge of a critical gap. So no query goes to both providers by default.
+- No caller states a purpose today. The plan states each query as a string, and the branch job calls `retrieve({ query })` (`src/worker/jobs.ts`, line 95). So each query of a run is `broad` and goes to Parallel. Exa receives a query only after a failure of Parallel, or as a hedge. The plan or the loop must state the purpose of a query, so that Exa receives the queries of its purposes (T023).
+- The mode is `fast` unless the request states `deep` with the gap that it closes. The schema of the request refuses `deep` without `gap` (`invalid_input`, detail `request.gap`).
+- The branch job of the worker sends each search in `fast`. Before this result, the branch job sent the mode of the run (`run.request.mode`). A run in the mode `deep` sent `advanced` to Parallel for each query of a branch. That mode costs five times `fast` and takes about 3.5 times longer (T021). T039 states the gap that a deeper search closes.
+- One retrieval makes at most `limits.attempts` calls. The documented value is 2. A call that failed counts, and a call that hedges another counts.
+- A call that someone cancelled gets no new attempt. A failure that a new call cannot change gets none: `invalid_input`, `authentication_failed`, `provider_rejected`, `invalid_response` and `adapter_error`. So an account without credits (402) gets no new call.
+- After a failure that can succeed on a new call (`timeout`, `rate_limited`, `provider_unavailable`), the policy reads the delay that the provider stated:
+  - A stated delay of at most `maxRetryDelayMs` (5,000) gives a new call to the same provider. The policy waits for that delay and for a jitter of 0 to `jitterMs` (500).
+  - Without a stated delay, the policy switches to the other provider. Without another provider, it makes a new call to the same provider after `backoffMs` (500) and the jitter.
+  - A stated delay above `maxRetryDelayMs` gives a switch, and no new call without another provider.
+- A new call starts only when its delay and `minAttemptMs` (2,000) fit before the deadline of the context. So a new attempt needs time and budget (spec.md §4.4). With at most one new attempt, the exponential backoff of spec.md §7.2 has one term here.
+- The hedge serves a critical gap only (spec.md §4.4). The request must state `critical: true`, the policy must have two providers, and an attempt must be left. When the first call has no answer after `hedgeDelayMs` (2,000), the other provider gets the same request. The first answer wins, also an answer without a result. The policy then ends the other call and records it as `cancelled`, or as `succeeded` when it ended first.
+- The hook `reserve` pays for each call before it starts. It gives the handle of the reservation of the call, or `undefined` when the budget admits no call. The policy makes no reservation of its own. When the budget refuses the first call, the retrieval gives no result and states `refusedBy: "budget"`. When it refuses a new call, the retrieval throws the error of its last call.
+- `RetrievalOutcome` states the results, the count of the results that the contract refuses, the count of the repetitions, the calls and the duration. Each call states its provider, its kind (`first`, `retry`, `switch` or `hedge`), its outcome, its duration, its number of results and its wait.
+- The policy normalizes a query before dispatch: the composed Unicode form NFC, one space for each run of whitespace, and no space at an end. The case stays. `uniqueQueries` removes a repetition in a list of queries. The branch job applies it to the queries of its task.
+- The policy removes a repetition after retrieval. A result repeats a source when its canonical link and its content hash are those of a result before it. Two links are two sources when their canonical links differ. The canonical link keeps the path, the query and a fragment that has content. So two versions, two date ranges or two editions stay separate. The same link with another snippet is another capture.
+- A result whose snippet is at two or more distinct links is a repetition. It ranks after the other results, and it states `repeated: true`.
+- A `RetrievedResult` keeps the time of retrieval, the date of publication when the provider stated one, the SHA-256 digest of the snippet, the exact snippet, the canonical link and the rank of the provider. `captureType` is `search_excerpt`: the snippet of a page is not a passage of a source that a reader inspected. Only `extractWithStatus` gives `full_content`.
+- The policy has no ranker of a primary source. It ranks the repetitions last only. The type of a source (an official document, original research or direct data) needs the classification of the decision provider (T040).
+- The policy has no circuit breaker. It makes the first bounded retry only (T050).
+- Without `EXA_API_KEY`, the live mode of the worker makes no adapter of Exa. The policy then has Parallel only, and it uses `ONE_PROVIDER_RETRIEVAL_CONFIGURATION`. With the key, the policy uses `DOCUMENTED_RETRIEVAL_CONFIGURATION`. A custom configuration that names the role `complementary` refuses the start of the worker when the adapter of Exa is absent. The fixture mode and the corpus mode use the configuration for one provider.
+- A long query does not reach the two providers in the same form. Parallel gets its first 200 code points, and Exa gets the whole query (at most 4,000 code points).
+
+Decisions on the two findings of Parallel:
+
+- `SearchProvider` has the optional member `extractWithStatus`. It gives `ExtractOutcome` with `snapshots` and `unread`. An `UnreadLink` has its `url` and one of four statuses. `provider_error`: the provider states an error for the link, with its `error_type` and its HTTP status when it stated them. `no_text`: the answer states the page, and the page has no text. `repeated_link`: an earlier link of the request gave the snapshot of the same page. `missing`: the answer states neither a page nor an error. Each link of the request is the link of a snapshot or is in `unread`, once.
+- `extract` of the adapter of Parallel gives the snapshots of `extractWithStatus`. A caller that needs no status reads it as before.
+- `limits.pageContentChars` bounds the content of a page in an extraction. The documented value is 50,000 code points. The schema permits at most 262,144, which is a quarter of the limit of the store (1,048,576 bytes). The request states `advanced_settings.full_content.max_chars_per_result` with that value. The adapter also cuts a page that the provider states above the bound.
+
+Parts that remain unverified. No call went to the API of Exa. Each item of the contract and of the pricing needs the key of Exa and calls to the live API (T038).
+
+- Each value of `DOCUMENTED_EXA_CONFIGURATION`: the endpoint, the header, the request fields, the types, the prices, the limit of 100 results, and the latency that the documentation states for each type.
+- The body of an answer without a result. `search-empty.json` is synthetic.
+- Whether a 429 sends `Retry-After`. The built answer has none.
+- The bodies of an answer with 500, 502 and 503. Only the envelope is documented. Whether a 503 and each other failed call are billed. The charge of a failed call stays `uncertain` in the ledger.
+- The latency of each type. The documentation states about 1 second for `auto`. The limits of the policy (`minAttemptMs`, `hedgeDelayMs`) rest on that statement and on the measures of Parallel (T021).
+- The prices on the account of the project. The prices here are those of the page of 2026-11-29. The quota of the account and its spend limit are not known (T037).
+- The headers `x-exa-queued` and `x-exa-queue-ms`. The documentation states them. No answer was seen.
+- The form of an answer of the type `deep`. A test scripts it.
+- Whether the service accepts the legacy types `instant`, `fast` and `deep-reasoning`.
+- Which form of the key the service accepts: `x-api-key`, `Authorization: Bearer`, or both.
+- Whether the service honors `numResults` above 10, and how it bills the results above 10.
+- The size of the highlights of a result against the limit of 1,000 code points of a passage (T108).
+- A result without `url`: the OpenAPI document permits it. No answer was seen.
+- The hedged latency of the tail on a critical gap. The tests use scripted adapters and a clock that does not move.
+- On the live API of Parallel: a scanned document and a file that the provider refuses for its size in an extraction, and the bound of 50,000 code points in a request of the adapter. The live API cut three pages at exactly 2,000 code points on 2026-11-29, when a raw request stated that value (T021).
+
+Evidence:
+
+- `tests/providers.exa.test.ts` has 90 tests. Acceptance item 1: the built answers for a success, an answer without a result, no answer before the limit, a 429 and a 503. Each file of `tests/fixtures/exa` is the input of a test. The adapter sends the key in one header, and no message of an error states it.
+- `tests/providers.retrieval.test.ts` has 103 tests on scripted adapters and a clock that does not move. Acceptance item 2: a query goes to one provider for each of the four purposes, and to the other provider only after a failure or as a hedge. Acceptance item 3: a request without a mode is `fast`, and `deep` without `gap` gives `invalid_input`. Acceptance item 4: a stated delay gives a retry with a jitter, a timeout and a 5xx give a switch, and no new attempt starts when the time does not fit. Acceptance item 5: 12 pairs of two links (9 pairs of two sources and 3 pairs of one source) state what merges and what stays separate. Acceptance item 6: each result keeps its time, its date, its digest, its text and its rank, and a repetition ranks last.
+- The same file has 13 tests on the policy with the two real adapters and recorded answers. A 429 of Parallel with `retry-after: 0` gives a second call to Parallel. A timeout and a 5xx of Parallel give a call to Exa.
+- `tests/providers.parallel.test.ts` has 136 tests. Two tests on a recorded answer of the live API of 2026-11-29 prove the typed status. The recorded answer `extract-bounded.json` proves the cut of a page above the bound.
+- `tests/worker.test.ts` has 87 tests. The live mode without `EXA_API_KEY` starts with Parallel only. With the key, a failed search of one provider goes to the other. The branch job searches each distinct query once in the mode `fast`, and the result of the task states the calls of the retrieval. Two tests prove that the entry of the worker gives the configuration of Exa and the configuration of the policy of the caller to the adapters.
+- The report of `bun test` on the root suite has 2,049 tests in 21 files, with 0 failures and 0 tests skipped. No group has two tests with one name.
+- `bun run typecheck` passes on the final tree. `bun run verify` passes on a copy of the final tree: 2,051 tests, 0 fail, in 113 seconds.
+- Mutation check in the added lines of `src` (`evidence/mutation/` of the work session of T036): 635 mutants in the 11 files of the providers that have one, and 44 mutants in the 3 files of the worker. 602 mutants are detected. 71 survivors have a reason in `evidence/mutation/survivors.json`. 6 mutants stopped without a summary of the tests (a hang or a crash, which is a detection). 26 survivors of the first passes died after 13 new tests and new assertions. One of them was a gap and not an equal mutant: without `Math.round`, a `retry-after` value such as `1.005` gave no delay, because the product by 1,000 is a little below an integer. Two cases in the table of `retryAfterMsOf` prove the delay now.
+
+Work for later tasks:
+
+- T037 (operator): the key of Exa. The plan Starter is free and needs no payment method (documentation). The limit is 10 QPS for `/search`.
+- T038: record the answers of the live API for each part that remains unverified above, and replace the built answers by recorded answers.
+- T023: the coordinator sends its first broad search through `retrieve` with the purpose `broad`. It removes the repetitions of the normalized queries of the run before dispatch. The branch job removes them inside one task only.
+- T039: the follow-up of a gap sends `mode: "deep"` with `gap`. A critical gap sends `critical: true`, which starts the hedge.
+- A new task of round m4 (the finding `retrieval-full-content-extraction-step` of T036): no step of the worker calls `extractWithStatus`, so the worker has no passage of an inspected page of a source. The step fetches the full content of a source whose excerpt is insufficient for an important document. It is off by default, and the exit of Milestone 2 does not need it. It depends on T023 and T039.
+- T025: `reserve` is the point where the budget admits a call or refuses it. The worker gives a random handle to each call today. The result of a branch task states `refusedByBudget`.
+- T040: rank a primary source above a repetition. The policy marks the repetitions only.
+- T049: the admission control counts the calls to each provider. Exa states 10 QPS on the plan Starter for `/search` and 5 QPS for the deep types. Parallel states 600 requests in 60 seconds (T021). `RESEARCH_MAX_SEARCH_INFLIGHT` is 64 in `.env.example`. A call takes about one second, so 64 calls in flight can reach 64 queries a second. That is above the limit of each provider.
+- T050: a circuit breaker for a provider that fails on each call of a run. The policy makes one new attempt only.
+- T108: the size of the highlights of a result of Exa is not known (see the parts that remain unverified). The limit of a passage is 1,000 code points. The label of a passage for the model of extraction is "passage of source N" for a search snippet and for a full page (`src/providers/generation/prompts.ts`, line 71). The lines of the branch job that this finding cites are 110 and 111 now.
+
+Open questions:
+
+- A critical gap has two calls at the most. When its first call fails after the hedge started, no attempt is left. Is that the correct use of the second call, or must the hedge need a third?
+- The type `deep` of Exa costs $12 for 1,000 requests and takes 4 to 15 seconds. `deep-lite` has the same price and takes about 4 seconds. The configuration states `deep` for the mode `deep`. The live API must show which type gives the better results for a gap.
+- A configuration can map the mode `fast` of Parallel to `turbo`. The size of its excerpts is not stable (T021), so the documented configuration maps it to `fast`.
+- The request to Parallel keeps one query and no `objective`. The two forms share 44% to 53% of their links, and no sample has a label of relevance. A change of `SearchRequest` needs a measurement with labels.
+- A repetition is an exact text at two links. A copy with small changes is not a repetition for the policy. The independence group of the evidence domain (T040) covers that case.
+- The adapter reads the rate limit of Exa from no header. The documentation states no header of a quota, so a scheduler must count the calls itself.
