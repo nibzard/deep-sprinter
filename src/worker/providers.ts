@@ -20,8 +20,12 @@ import {
   type ProviderAttemptLedger,
   type RetrievalConfiguration,
   type RetrievalPolicy,
+  type TextModel,
+  reportWritersOf,
 } from '../providers/index';
+import type { RunPolicy } from '../research/runs/index';
 import type { WorkerProviders } from './jobs';
+import { OPERATIONS_CONFIGURATION } from './settings';
 
 /** `fixture`: the worker answers with stored test data. `live`: the worker calls the hosted providers. */
 export type ProviderMode = 'fixture' | 'live';
@@ -87,6 +91,16 @@ export interface WorkerProviderOptions {
    * which states the configuration for one provider when the worker has no adapter of Exa.
    */
   readonly retrievalConfiguration?: RetrievalConfiguration;
+  /**
+   * The policy that names the report writers of the live mode: the modes and their models. Without it, the process
+   * offers the `default` writer on its research model and no `sota` writer.
+   */
+  readonly writerPolicy?: RunPolicy;
+  /**
+   * The text models that write the reports in place of the adapters of the process. A test gives a model that it
+   * controls. Without it, the fixture mode has no text model and the live mode writes with its research model.
+   */
+  readonly textModels?: { readonly research?: TextModel; readonly frontier?: TextModel };
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
@@ -116,6 +130,11 @@ function retrievalOf(
   });
 }
 
+/** The policy of the writers of a process that has one text model: the `default` writer on that model. */
+function writerPolicyOf(provider: string, model: string): RunPolicy {
+  return { writerModes: ['default'], research: { provider, model }, frontier: null, calibration: { providerId: provider, modelId: model, version: '1', thresholds: {} } };
+}
+
 /**
  * Makes the providers of one worker process. The process gives them one ledger and one clock (T017: "one clock and
  * one ledger per process").
@@ -127,6 +146,12 @@ function retrievalOf(
  *   The error names the variable of the key and no value. The caller reports that error when the worker starts.
  * - With `EXA_API_KEY`, the live mode makes the search adapter of Exa too. Exa is then the complementary provider
  *   of the retrieval policy. Without that key, the policy has one provider and no call switches.
+ * - The live mode makes its report writers with `reportWritersOf` (T024). Without `writerPolicy`, the process offers
+ *   the `default` writer on the research model. A policy that names a writer without its adapter is a defect of the
+ *   configuration: the function throws `adapter_error` with `sent: false`, as for a missing key.
+ * - The result states the policy that made the writers (`writerPolicy`). The service of the process makes the
+ *   configuration of its runs with it, so that the writer that the configuration of a run names is a writer of the
+ *   process.
  */
 export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const { mode, ledger, now } = options;
@@ -137,11 +162,19 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     const fixture = createFixtureProviders({ environment: options.environment, ...(options.fixtures === undefined ? {} : { fixtures: options.fixtures }), ledger, now });
     // A local corpus replaces the search adapter of the fixture set. It gets the same ledger and the same clock.
     const corpus = options.corpus === undefined ? null : createLocalCorpusSearchProvider({ documents: options.corpus, ledger, now });
+    // The fixture mode has no text model. Its reports are the fallback report of the report domain. A text model that
+    // the caller gives writes them, through the same writers as the live mode.
+    const textModels = options.textModels ?? {};
+    const textPolicy =
+      textModels.research === undefined ? options.writerPolicy : (options.writerPolicy ?? writerPolicyOf(textModels.research.provider, textModels.research.model));
+    const writers = textPolicy === undefined ? null : reportWritersOf(textPolicy, textModels);
     return {
       mode,
       label: fixture.label,
       retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now),
       research: fixture.research,
+      writers,
+      writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
     };
   }
   if (options.researchProvider !== undefined && options.researchProvider.trim() !== '' && options.researchProvider.trim() !== 'cerebras') {
@@ -170,10 +203,20 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     options.exaApiKey === undefined || options.exaApiKey === ''
       ? undefined
       : createExaSearchProvider({ apiKey: options.exaApiKey, configuration: options.exaConfiguration ?? DOCUMENTED_EXA_CONFIGURATION, ledger, now, ...fetch });
+  // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
+  // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
+  const textModels = options.textModels ?? {};
+  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model);
+  const writers = reportWritersOf(policy, {
+    research: textModels.research ?? research,
+    ...(textModels.frontier === undefined ? {} : { frontier: textModels.frontier }),
+  });
   return {
     mode,
     label: null,
     retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now),
     research,
+    writers,
+    writerPolicy: policy,
   };
 }

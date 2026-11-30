@@ -87,6 +87,7 @@ import { runEventFixtures } from './fixtures/contracts';
 const ROOT = resolve(import.meta.dir, '..');
 const MIGRATIONS = join(ROOT, 'src', 'persistence', 'migrations');
 const ABSURD_SHA256 = '9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc';
+const SYNTHESIZE_SHA256 = 'da091b5530a23863f39673dd63681abba9af12c5a0cd5451b7b97a06223cb7f9';
 const SLOW = 60_000;
 const SETUP = 180_000;
 
@@ -107,7 +108,7 @@ const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1'];
+const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize'];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -853,10 +854,12 @@ function generatedBatch(dice: Dice, runId: string, index: number, batchIds: read
 }
 
 describe('the migration runner', () => {
-  it('reads the two migrations of the package in order, and the Absurd migration is the pinned file', () => {
+  it('reads the three migrations of the package in order, and the Absurd migration is the pinned file', () => {
     const migrations = readMigrations(MIGRATIONS);
     expect(migrations.map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     expect(migrations[1].checksum).toBe(ABSURD_SHA256);
+    // A database that applied the third migration refuses it with another content, so its checksum is pinned here.
+    expect(migrations[2].checksum).toBe(SYNTHESIZE_SHA256);
     const pinned = readFileSync(join(ROOT, 'spikes', 'absurd-coordinator', 'schema', 'absurd-0.5.1.sql'), 'utf8');
     expect(migrations[1].sql).toBe(pinned);
   });
@@ -882,13 +885,14 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second] = readMigrations(MIGRATIONS);
+    const [first, second, third] = readMigrations(MIGRATIONS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
     expect(table.rows).toEqual([
       { id: first.id, checksum: first.checksum, execution_ms: expect.any(Number) },
       { id: second.id, checksum: ABSURD_SHA256, execution_ms: expect.any(Number) },
+      { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -914,10 +918,11 @@ describe('the migration runner', () => {
       expect([first.status, first.error?.message, errorsOf(first)]).toEqual([0, undefined, '']);
       expect(first.stdout).toContain('applied 0001_initial_schema in');
       expect(first.stdout).toContain('applied 0002_absurd_0.5.1 in');
+      expect(first.stdout).toContain('applied 0003_provider_attempts_synthesize in');
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
-      expect(second.stdout).toContain('The database schema is up to date: 2 migrations.');
+      expect(second.stdout).toContain('The database schema is up to date: 3 migrations.');
       const cliPool = new pg.Pool({ connectionString: cli.url });
       try {
         expect((await cliPool.query('select absurd.get_schema_version() as version')).rows[0].version).toBe('0.5.1');
@@ -980,21 +985,21 @@ describe('the migration runner', () => {
     const atomic = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_atomic' });
     const atomicPool = new pg.Pool({ connectionString: atomic.url, max: 2 });
     try {
-      const [first, second] = readMigrations(MIGRATIONS);
+      const [first, second, third] = readMigrations(MIGRATIONS);
       const broken: Migration = {
-        id: '0003_probe',
+        id: '0004_probe',
         checksum: 'f'.repeat(64),
         sql: 'create table migration_probe (id integer);\nselect 1 / 0;',
       };
-      const error = await failureOf(() => migrate(atomicPool, [first, second, broken]));
-      expect(error.message).toContain('"0003_probe" failed');
+      const error = await failureOf(() => migrate(atomicPool, [first, second, third, broken]));
+      expect(error.message).toContain('"0004_probe" failed');
       const schemas = await atomicPool.query<{ nspname: string }>(`select nspname from pg_namespace where nspname = 'absurd'`);
       expect(schemas.rows).toEqual([]);
       const tables = await atomicPool.query<{ table_name: string }>(
         `select table_name from information_schema.tables where table_schema = 'public'`,
       );
       expect(tables.rows).toEqual([]);
-      expect((await migrate(atomicPool, [first, second])).applied.map((item) => item.id)).toEqual(MIGRATION_IDS);
+      expect((await migrate(atomicPool, [first, second, third])).applied.map((item) => item.id)).toEqual(MIGRATION_IDS);
       expect((await atomicPool.query('select absurd.get_schema_version() as version')).rows[0].version).toBe('0.5.1');
     } finally {
       await atomicPool.end();
@@ -1033,8 +1038,8 @@ describe('the migration runner', () => {
   }, READY_MS + limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
-    const [first, second] = readMigrations(MIGRATIONS);
-    const changed = await failureOf(() => migrate(pool, [first, { ...second, checksum: '0'.repeat(64) }]));
+    const [first, second, third] = readMigrations(MIGRATIONS);
+    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }]));
     expect(changed.message).toContain('changed after the database applied it');
     // The fault is in the files and not in the database: the runner gives a plain error, and no code of the store.
     expect(changed).not.toBeInstanceOf(PersistenceError);
@@ -1042,7 +1047,7 @@ describe('the migration runner', () => {
     expect(missing.message).toContain('the migrations have no file for it');
     expect(missing).not.toBeInstanceOf(PersistenceError);
     const count = await pool.query<{ count: number }>('select count(*)::int as count from schema_migrations');
-    expect(count.rows[0].count).toBe(2);
+    expect(count.rows[0].count).toBe(3);
   });
 });
 
@@ -2392,7 +2397,8 @@ describe('the ledger of the provider attempts', () => {
 
   it('stores each operation of the contract and each provider of the fixtures', async () => {
     const id = (await storeRun(system, newRun())).run.id;
-    const OPERATIONS: readonly ProviderOperation[] = ['search', 'extract', 'plan', 'extract_claims', 'analyze', 'classify', 'judge', 'score'];
+    // `synthesize` is the operation of a call of a report writer. The migration `0003` adds it to the constraint of the column.
+    const OPERATIONS: readonly ProviderOperation[] = ['search', 'extract', 'plan', 'extract_claims', 'analyze', 'classify', 'judge', 'score', 'synthesize'];
     const providerOf = (index: number): string => (index % 2 === 0 ? 'fixture' : 'local_corpus');
     const started: ProviderAttempt[] = [];
     for (const [index, operation] of OPERATIONS.entries()) {
@@ -3079,6 +3085,27 @@ describe('the runs', () => {
     expect((await system.runs.list({ limit: 500 })).runs.map((item) => item.run.id)).toContain('run_page_alice');
     expect(await system.forOwner('owner_nobody').runs.list()).toEqual({ runs: [], nextBefore: null });
   });
+
+  it('lists the active runs that have no coordinator task that did not end: a task that is intended, queued or running counts', async () => {
+    // An owner of this test: other tests of the file leave active runs without a coordinator task. The list is the oldest first: the two
+    // runs have the same time of creation, so their identifiers give the order.
+    const owner = system.forOwner('owner_without_coordinator');
+    const busy = (await storeRun(owner, newRun('owner_without_coordinator', 'run_a_coordinator'))).run.id;
+    const free = (await storeRun(owner, newRun('owner_without_coordinator', 'run_b_free'))).run.id;
+    const listed = async (): Promise<string[]> => (await owner.runs.listWithoutCoordinator(50)).map((stored) => stored.run.id);
+    const taskKey = 'coordinator:1';
+    expect(await listed()).toEqual([busy, free]);
+    // The process writes the intent of the coordinator task before a queue takes it. From then the run has a coordinator.
+    await owner.tasks.admit({ runId: busy, taskType: 'research.run', taskKey, attempt: 1 });
+    expect(await listed()).toEqual([free]);
+    await owner.tasks.markDispatched(busy, taskKey, { queueName: 'research.run', absurdTaskId: 'absurd_coordinator_1' });
+    expect(await listed()).toEqual([free]);
+    // A coordinator that a worker started is a coordinator of the run. The list leaves it out until that task ends.
+    await owner.tasks.start(busy, taskKey);
+    expect(await listed()).toEqual([free]);
+    await owner.tasks.fail(busy, taskKey, { code: 'claim_ended' });
+    expect(await listed()).toEqual([busy, free]);
+  });
 });
 
 describe('the cursor of the coordinator', () => {
@@ -3431,6 +3458,10 @@ describe('the transactions and the errors of the store', () => {
       expect((await refused(() => store.runs.find('run_x'))).code).toBe('unavailable');
       expect((await refused(() => store.transaction((tx) => tx.runs.lock('run_x')))).code).toBe('unavailable');
       expect((await refused(() => migrate(offline))).code).toBe('unavailable');
+      // A database that does not answer is not a lock of another writer: `locked` and `take` give the error, and not `null`.
+      const runStore = PostgresRunStore.open(offline);
+      expect((await refused(() => runStore.locked('run_x', async () => 'The work ran.'))).code).toBe('unavailable');
+      expect((await refused(() => runStore.coordinator.take('run_x'))).code).toBe('unavailable');
     } finally {
       await offline.end();
     }
@@ -3473,6 +3504,56 @@ describe('the transactions and the errors of the store', () => {
     }
     await holder;
     expect((await waiting).map((event) => event.seq)).toEqual([1]);
+  });
+
+  it('a writer that holds the lock of a run for longer than the wait makes `locked` and `take` give `null`: the work does not run and the store changes nothing', async () => {
+    const id = (await storeRun(system, newRun())).run.id;
+    const store = PostgresRunStore.open(pool);
+    const before = await fresh.runs.find(id);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reportLock!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      reportLock = resolve;
+    });
+    const holder = system.transaction(async (tx) => {
+      await tx.runs.lock(id);
+      reportLock();
+      await gate;
+    });
+    await Promise.race([locked, holder]);
+    let worked = false;
+    // Each call waits for the lock of the run row, and the holder has the lock.
+    try {
+      // The database ends the wait with 55P03. The store gives that error the code `unavailable`, and it keeps the cause.
+      const timeout = await refused(() =>
+        system.transaction(async (tx) => {
+          await tx.query(`set local lock_timeout = '50ms'`);
+          await tx.runs.lock(id);
+        }),
+      );
+      expect([timeout.code, (timeout.cause as { code?: unknown } | undefined)?.code]).toEqual(['unavailable', '55P03']);
+      // The two calls wait 250 ms each.
+      expect(
+        await store.locked(id, async () => {
+          worked = true;
+          return 'The work ran.';
+        }),
+      ).toBeNull();
+      expect(await store.coordinator.take(id)).toBeNull();
+    } finally {
+      release();
+      await holder;
+    }
+    expect(worked).toBe(false);
+    expect(await fresh.runs.find(id)).toEqual(before);
+    // The lock is gone. The work runs in its transaction, and the epoch of the coordinator increases by one.
+    expect(await store.locked(id, async (tx) => (await tx.runs.find(id))?.run.status)).toBe(before?.run.status);
+    const taken = await store.coordinator.take(id);
+    expect(taken).toEqual({ ...(before as StoredRun).coordinator, epoch: 1 });
+    expect(await store.coordinator.get(id)).toEqual(taken);
   });
 
   it('a change that lost a race of transactions, and a statement that the server stops, have a stable code', async () => {

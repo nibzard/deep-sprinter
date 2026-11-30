@@ -37,6 +37,8 @@ export interface PhaseContext {
   keepContent: boolean;
   log: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
+  /** The clock of the waits and of the quota phase, in milliseconds. The default is the clock of the machine. A test that moves time in `sleep` passes the clock of that time here. */
+  now?: () => number;
 }
 
 export interface Plan {
@@ -121,7 +123,8 @@ export interface QuotaWait {
 }
 
 export async function waitForQuota(ctx: PhaseContext, minAvailable: number, pollMs = 5_000, maxMs = 120_000): Promise<QuotaWait> {
-  const start = performance.now();
+  const now = ctx.now ?? (() => performance.now());
+  const start = now();
   const samples: QuotaWait["samples"] = [];
   let limit: number | undefined;
   for (;;) {
@@ -129,10 +132,10 @@ export async function waitForQuota(ctx: PhaseContext, minAvailable: number, poll
     const reported = Number(rec.rateLimit?.["x-ratelimit-limit-tokens-minute"]);
     if (Number.isFinite(reported)) limit = reported;
     const remaining = rec.remainingTokensMinute ?? Infinity;
-    samples.push({ atMs: Math.round(performance.now() - start), remaining });
-    if (remaining >= minAvailable || performance.now() - start > maxMs) {
+    samples.push({ atMs: Math.round(now() - start), remaining });
+    if (remaining >= minAvailable || now() - start > maxMs) {
       ctx.bucket?.reset(remaining);
-      return { waitMs: Math.round(performance.now() - start), limitTokensMinute: limit, samples };
+      return { waitMs: Math.round(now() - start), limitTokensMinute: limit, samples };
     }
     // The documentation describes a bucket that refills evenly over one minute. A small deficit needs a short sleep only.
     const refillMs = ((minAvailable - remaining) / (limit && limit > 0 ? limit : 150_000)) * 60_000;
@@ -560,18 +563,21 @@ const measured = (trial: QuotaTrial) => trial.requests.filter((r) => r.role !== 
 export async function quotaPhase(ctx: PhaseContext, trials: QuotaTrialSpec[] = QUOTA_TRIALS): Promise<QuotaResult> {
   // The client-side mirror stays off, because the phase measures the account of the provider.
   const free = { ...ctx, bucket: null };
+  const now = ctx.now ?? (() => performance.now());
   const result: QuotaResult = { at: new Date().toISOString(), endedAt: "", trials: [] };
   for (const spec of trials) {
     const body = quotaBody(spec.maxCompletionTokens, spec.schema);
     const trial: QuotaTrial = { ...spec, requests: [], releasedAfterMs: null };
-    const start = performance.now();
+    const start = now();
     const send = async (role: QuotaRequest["role"], i: number, body: ChatBody) => {
-      const atMs = performance.now() - start;
+      const dispatchedAt = now();
+      const atMs = dispatchedAt - start;
       const at = new Date().toISOString();
       const { rec } = await sendChat(free, body);
       const limit = Number(rec.rateLimit?.["x-ratelimit-limit-tokens-minute"]);
       if (Number.isFinite(limit) && limit > 0) result.limitTokensMinute = limit;
-      const ms = Math.round(rec.totalMs ?? 0);
+      // The time of the client is on the clock of the machine. A context with a clock of its own reads the duration of a request on that clock.
+      const ms = Math.round(ctx.now ? now() - dispatchedAt : (rec.totalMs ?? 0));
       trial.requests.push({
         role,
         i,

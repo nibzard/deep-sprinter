@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import type { RunEventPayload } from '../src/service/index';
 import { safeParseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
-import { ISODateTimeSchema, text } from '../src/service/validation/primitives';
+import { IdSchema, ISODateTimeSchema, text } from '../src/service/validation/primitives';
 import { CLAIM_STATUSES, FindingCardSchema, RunEventPayloadSchema, STOP_REASONS, SourceSnapshotSchema } from '../src/service/validation/schemas';
 import {
   DEFAULT_CARD_RANKING,
@@ -12,10 +12,12 @@ import {
   DOSSIER_STOP_REASONS,
   MERGE_CANDIDATE_MIN_SIMILARITY,
   PASSAGE_TEXT_CHARS,
+  QUERY_PURPOSES,
   RANKING_FACTORS,
   appendBatch,
   assessCoverage,
   bestSourceTier,
+  cardIdForAssumption,
   cardIdForClaim,
   citationIndexFor,
   claimStatus,
@@ -63,6 +65,7 @@ import {
   type SourceTier,
   type SupportLevel,
 } from '../src/research/evidence/index';
+import { QUERY_PURPOSES as RUN_QUERY_PURPOSES } from '../src/research/runs/index';
 import type { DossierStopReason, ResearchPlan, StopReason } from '../src/research/runs/index';
 
 // `bun run typecheck` fails when a type of the evidence domain drifts apart from a type of this file.
@@ -284,6 +287,12 @@ describe('module boundary', () => {
         expect(source.includes(forbidden), `${file} uses ${forbidden}`).toBe(false);
       }
     }
+  });
+
+  test('the ledger and the run domain state the same four purposes of a query', () => {
+    // The domain imports the run domain for types only, so the ledger keeps its own list of the purposes.
+    expect([...QUERY_PURPOSES].sort()).toEqual([...RUN_QUERY_PURPOSES].sort());
+    expect(QUERY_PURPOSES.size).toBe(4);
   });
 });
 
@@ -2609,6 +2618,35 @@ describe('finding cards: acceptance 7', () => {
     // The card of the first consolidation does not change.
     expect(first.ledger.cards[0]?.version).toBe(1);
     expect(cardIdForClaim('claim-12')).toBe('finding-12');
+  });
+
+  test('the card of an assumption has an identifier of at most 128 code points, and two long identifiers with one start give two cards', () => {
+    const limit = CONTRACT_LIMITS.idChars;
+    const emoji = String.fromCodePoint(0x1f600);
+    const points = (value: string): number => [...value].length;
+    const valid = (value: string): boolean => safeParseContract(IdSchema, value).success;
+    // The prefix of the card takes 11 code points. An identifier that fits after it is the identifier of the card as it is.
+    expect(cardIdForAssumption('asm-language')).toBe('assumption-asm-language');
+    const fitting = `${'a'.repeat(116)}${emoji}`;
+    expect(cardIdForAssumption(fitting)).toBe(`assumption-${fitting}`);
+    expect(points(cardIdForAssumption(fitting))).toBe(limit);
+    // A longer identifier keeps its first 100 code points and a digest of 16 hexadecimal characters. The digest is the
+    // FNV-1a of its code units in 64 bits. `b27d05aedf293e3b` and `e4452f6b80026a53` are the values of the reference.
+    const long = 'a'.repeat(118);
+    expect(cardIdForAssumption(long)).toBe(`assumption-${'a'.repeat(100)}-b27d05aedf293e3b`);
+    const astral = `${'a'.repeat(127)}${emoji}`;
+    expect(cardIdForAssumption(astral)).toBe(`assumption-${'a'.repeat(100)}-e4452f6b80026a53`);
+    // Two identifiers with one start and another end give two cards, and one identifier gives one card.
+    const start = 'a'.repeat(117);
+    const first = cardIdForAssumption(`${start}y`);
+    const second = cardIdForAssumption(`${start}z`);
+    expect(first).not.toBe(second);
+    expect(cardIdForAssumption(`${start}y`)).toBe(first);
+    for (const id of [cardIdForAssumption(long), cardIdForAssumption(astral), first, second]) {
+      expect(points(id), id).toBe(limit);
+      expect(id.startsWith(`assumption-${'a'.repeat(100)}-`), id).toBe(true);
+      expect(valid(id), id).toBe(true);
+    }
   });
 
   test('a rank change updates the cards of both claims', () => {

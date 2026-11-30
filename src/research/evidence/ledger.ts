@@ -36,6 +36,11 @@ const SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['parallel', 'exa', 'steel
 const SOURCE_CAPTURE_TYPES: ReadonlySet<string> = new Set(['search_excerpt', 'full_content']);
 const RELATIONS: ReadonlySet<string> = new Set(['supports', 'contradicts', 'insufficient']);
 const SOURCE_TIERS: ReadonlySet<string> = new Set(['primary', 'secondary', 'blog', 'forum', 'unreliable']);
+/**
+ * The purposes of a query of a branch (spec.md §4.4). This domain imports the run domain for types only, so the ledger
+ * has the copy of `QUERY_PURPOSES` of the run domain. A test of the boundary keeps the two lists equal.
+ */
+export const QUERY_PURPOSES: ReadonlySet<string> = new Set(['broad', 'semantic', 'niche', 'independent']);
 
 /** The kinds of a claim, from the kind that states the most to the kind that states the least. A merged claim keeps the kind that states the least. */
 export const CLAIM_KINDS: readonly ClaimKind[] = ['fact', 'estimate', 'inference', 'hypothesis'];
@@ -87,6 +92,17 @@ function stringListIssue(path: string, value: unknown, maxChars: number): Issue 
   for (const [index, item] of value.entries()) {
     const issue = textIssue(`${path}[${index}]`, item, maxChars);
     if (issue) return issue;
+  }
+  return null;
+}
+
+/** The rule of the purposes of the queries of a branch: each is one of the four purposes of a query. */
+function purposeListIssue(path: string, value: unknown): Issue | null {
+  if (!Array.isArray(value)) return { path, code: 'invalid_type', message: 'The purposes are not an array.' };
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== 'string' || !QUERY_PURPOSES.has(item)) {
+      return { path: `${path}[${index}]`, code: 'invalid_value', message: 'The purpose of a query is not one of the four purposes of a query.' };
+    }
   }
   return null;
 }
@@ -168,6 +184,23 @@ function planIssue(plan: unknown): Issue | null {
   const record = plan as Record<string, unknown>;
   const question = textIssue('question', record.question, CONTRACT_LIMITS.topicChars);
   if (question) return question;
+  if (record.assumptions !== undefined) {
+    if (!Array.isArray(record.assumptions)) return { path: 'assumptions', code: 'invalid_type', message: 'The assumptions are not an array.' };
+    const assumptionIds = new Set<string>();
+    for (const [index, item] of record.assumptions.entries()) {
+      const path = `assumptions[${index}]`;
+      if (item === null || typeof item !== 'object') return { path, code: 'invalid_type', message: 'The assumption is not an object.' };
+      const assumption = item as Record<string, unknown>;
+      const id = textIssue(`${path}.id`, assumption.id, CONTRACT_LIMITS.idChars);
+      if (id) return id;
+      if (assumptionIds.has(assumption.id as string)) {
+        return { path: `${path}.id`, code: 'invalid_value', message: 'Two assumptions have the same identifier.' };
+      }
+      assumptionIds.add(assumption.id as string);
+      const text = textIssue(`${path}.text`, assumption.text, CONTRACT_LIMITS.topicChars);
+      if (text) return text;
+    }
+  }
   if (!Array.isArray(record.requiredQuestions)) {
     return { path: 'requiredQuestions', code: 'invalid_type', message: 'The required questions are not an array.' };
   }
@@ -206,6 +239,14 @@ function planIssue(plan: unknown): Issue | null {
     if (questions) return questions;
     const queries = stringListIssue(`${path}.queries`, branch.queries, CONTRACT_LIMITS.topicChars);
     if (queries) return queries;
+    if (branch.queryPurposes !== undefined) {
+      const purposes = purposeListIssue(`${path}.queryPurposes`, branch.queryPurposes);
+      if (purposes) return purposes;
+      // `purposeListIssue` and `stringListIssue` passed: the two values are arrays.
+      if ((branch.queryPurposes as unknown[]).length !== (branch.queries as unknown[]).length) {
+        return { path: `${path}.queryPurposes`, code: 'invalid_value', message: 'The purposes and the queries of the branch have not the same count.' };
+      }
+    }
     if (branch.hypothesis !== undefined) {
       const hypothesis = textIssue(`${path}.hypothesis`, branch.hypothesis, CONTRACT_LIMITS.topicChars);
       if (hypothesis) return hypothesis;
@@ -217,7 +258,8 @@ function planIssue(plan: unknown): Issue | null {
 /**
  * Sets the plan of the run. The required questions of the new plan join the required questions that the ledger already
  * has (the rule `setRequiredClaims` of the upstream ledger): a question keeps its first text and its first importance,
- * and a question with a new identifier comes last. The question and the branches of the plan change to the new values.
+ * and a question with a new identifier comes last. The question, the assumptions and the branches of the plan change to
+ * the new values.
  *
  * The plan is one value: a text that is not valid refuses the whole plan, with the location of that text. A text with
  * U+0000 or a lone surrogate is one of them.
@@ -236,7 +278,8 @@ export function setPlan(ledger: EvidenceLedger, plan: ResearchPlan): SetPlanResu
     requiredQuestions.push(question);
     added = true;
   }
-  const merged: ResearchPlan = { question: plan.question, requiredQuestions, branches: plan.branches };
+  // The assumptions and the purposes of the queries of the branches are data of the plan: the ledger keeps them.
+  const merged: ResearchPlan = { question: plan.question, ...(plan.assumptions === undefined ? {} : { assumptions: plan.assumptions }), requiredQuestions, branches: plan.branches };
   const changed = added || !sameContent(ledger.plan, merged);
   return {
     success: true,
