@@ -54,14 +54,32 @@ export interface MassivelyParallelHarness {
   maxWallClockMs?: number;
 }
 
+/**
+ * Why a plan asks for a query (spec.md §4.4). The purpose selects the search provider: `broad` is a query on the
+ * topic, `semantic` is a query that needs an understanding of its meaning, `niche` is a difficult query or a query on
+ * a subject that few pages cover, and `independent` is a search for sources that do not depend on the other queries.
+ */
+export const QUERY_PURPOSES = ['broad', 'semantic', 'niche', 'independent'] as const;
+export type QueryPurpose = (typeof QUERY_PURPOSES)[number];
+
+/** An assumption that a plan makes about an ambiguous question (spec.md §4.2). The clients read each one at once. */
+export interface PlanAssumption {
+  id: Id;
+  text: string;
+}
+
 export interface ResearchPlan {
   question: string;
+  /** The assumptions that the plan makes about an ambiguous question. A question that needs none has no assumptions. */
+  assumptions?: PlanAssumption[];
   requiredQuestions: { id: Id; text: string; importance: number }[];
   branches: {
     id: Id;
     objective: string;
     requiredQuestionIds: Id[];
     queries: string[];
+    /** `queryPurposes[i]` is the purpose of `queries[i]`. A branch that states no purpose asks for `broad` queries. */
+    queryPurposes?: QueryPurpose[];
     hypothesis?: string;
   }[];
 }

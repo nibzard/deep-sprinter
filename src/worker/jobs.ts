@@ -3,22 +3,47 @@ import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
 import {
   PASSAGE_TEXT_CHARS,
   hasUnstorableText,
+  storableText,
+  unstorableTextPath,
+  type AcceptedCounts,
   type CandidateClaimInput,
   type EvidenceRejection,
   type PassageInput,
   type SourceCapture,
   type SourceSnapshot,
 } from '../research/evidence/index';
-import type { ResearchRun } from '../research/runs/index';
-import type { CallContext, ExtractionResult, ResearchModel, RetrievalAttempt, RetrievalPolicy } from '../providers/index';
-import { excerptSnapshotOf, ProviderError, uniqueQueries } from '../providers/index';
-import { ServiceError, type ResearchOperations, type StoredTask, type TaskOutcome, type TaskState } from '../service/index';
+import type { ReportChunk } from '../research/reports/index';
+import { cappedPlan, dispatchablePlan, isSearchableText, planDefect, type QueryPurpose, type ResearchRun, type RunPolicy } from '../research/runs/index';
+import {
+  excerptSnapshotOf,
+  normalizeQuery,
+  ProviderError,
+  selectReportWriter,
+  writeReport,
+  type CallContext,
+  type ExtractionResult,
+  type ReportWriter,
+  type ReportWriters,
+  type ResearchModel,
+  type RetrievalAttempt,
+  type RetrievalOutcome,
+  type RetrievalPolicy,
+  type RetrievalPurpose,
+} from '../providers/index';
+import {
+  ServiceError,
+  type ResearchOperations,
+  type RunEventPayload,
+  type StoredTask,
+  type TaskOutcome,
+  type TaskState,
+} from '../service/index';
 import type { JobTaskType } from './keys';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
 
-/** The providers of a worker process: one retrieval policy and one research model. */
+/** The providers of a worker process: one retrieval policy, one research model and the report writers. */
 export interface WorkerProviders {
   readonly mode: 'fixture' | 'live';
   /** The label of the fixture mode. `null` in the live mode. */
@@ -30,6 +55,16 @@ export interface WorkerProviders {
    */
   readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
+  /**
+   * The report writers of the process (spec.md §5.3), or `null` when the process has no text model: the fixture mode
+   * without `textModels`. The job then writes the fallback report of the report domain.
+   */
+  readonly writers: ReportWriters | null;
+  /**
+   * The policy of the deployment that made the writers. The service of the process makes the configuration of its runs
+   * with it, so that the writer that a run selects is a writer of this process.
+   */
+  readonly writerPolicy: RunPolicy;
 }
 
 const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
@@ -37,6 +72,25 @@ const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 const RETRYABLE_SERVICE_CODES: ReadonlySet<string> = new Set(['unavailable', 'conflict']);
 /** The extraction of a branch that has no passage to read. */
 const NO_CLAIMS: ExtractionResult = { claims: [] };
+/** The analysis of a branch that asks for no follow-up. */
+const NO_ANALYSIS = { followUpQueries: [], notes: '' };
+const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candidates: 0 });
+
+/**
+ * The search calls of one branch task that run at the same time (spec.md §4.3: "Prefer a bounded async pool within a
+ * durable task for cheap calls"). The prompt of the plan asks for at most 4 queries in a branch, so the queries of a
+ * branch start together. The pool of the process bounds the branch tasks that run at the same time.
+ */
+const BRANCH_SEARCH_CONCURRENCY = 4;
+/** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
+const EXTRACTION_SOURCES = 50;
+/** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
+const REPORT_DELTA_BATCH_MS = 100;
+/** The largest number of code points of the text of one batch of `report.delta`. */
+const REPORT_DELTA_BATCH_CHARS = 16_000;
+
+/** The identifier of the branch of the speculative search of a run (spec.md §4.2). */
+export const SPECULATIVE_BRANCH_ID = 'speculative';
 
 /** `true` when each text of a source snapshot can go to the store as it is. The ledger refuses the other snapshots. */
 function storableSnapshot(snapshot: SourceSnapshot): boolean {
@@ -51,16 +105,52 @@ export interface JobWork {
   readonly providers: WorkerProviders;
   /** Gives the context of a provider call: the run, the task, a trace, a reservation and a deadline. */
   readonly call: () => CallContext;
+  /** The clock of the process, in UTC milliseconds. */
+  readonly now: () => number;
 }
 
 type Job = (work: JobWork) => Promise<Readonly<Record<string, unknown>>>;
 
-/** What a branch task investigates: the branch, its objective, its queries and the round of the search (1 or 2). */
-interface BranchInput {
+/**
+ * What a branch task investigates: the branch, its objective, its queries, the purpose of each query and the round
+ * of the search. The speculative search of a run is a branch task with `speculative`. The coordinator of the run
+ * states the input, and the key of the task is the digest of the input without the number of the attempt.
+ */
+export interface BranchInput {
   branchId: string;
   objective: string;
   queries: string[];
+  /** `queryPurposes[i]` is the purpose of `queries[i]`. A task that states no purpose asks for `broad` queries. */
+  queryPurposes?: readonly QueryPurpose[];
+  /** The required questions of the plan that the branch serves. Each candidate claim of the branch states them. */
+  requiredQuestionIds?: readonly string[];
+  /**
+   * `true` when the branch covers a material part of the question: the retrieval policy then hedges a search that
+   * stays without an answer (spec.md §4.4: "selectively hedge tail latency and critical gaps").
+   */
+  critical?: boolean;
   round: number;
+  /** `true` for the speculative search of the run. It makes no analysis, so it states no follow-up query. */
+  speculative?: boolean;
+}
+
+interface PlannedQuery {
+  readonly query: string;
+  readonly purpose: RetrievalPurpose;
+}
+
+/** The evidence of one query of a branch: what the search found and what the ledger accepted. */
+interface QueryEvidence {
+  readonly index: number;
+  readonly sources: SourceCapture[];
+  readonly passages: PassageInput[];
+  readonly recorded: { readonly accepted: AcceptedCounts; readonly rejected: readonly EvidenceRejection[] };
+}
+
+/** A query of the branch that gave no evidence, with the error of its search or of its record. */
+interface FailedQuery {
+  readonly query: string;
+  readonly error: Readonly<Record<string, unknown>>;
 }
 
 function branchInputOf(task: StoredTask): BranchInput {
@@ -71,7 +161,50 @@ function branchInputOf(task: StoredTask): BranchInput {
   if (typeof branchId !== 'string' || typeof objective !== 'string' || !Array.isArray(queries) || queries.some((query) => typeof query !== 'string')) {
     throw new ServiceError('conflict', `The input of the branch task "${task.taskKey}" of run "${task.runId}" has no branch, no objective or no queries.`);
   }
-  return { branchId, objective, queries: queries as string[], round: typeof input?.round === 'number' ? input.round : 1 };
+  const purposes = input?.queryPurposes;
+  const stated = Array.isArray(purposes) ? purposes : [];
+  const questions = input?.requiredQuestionIds;
+  return {
+    branchId,
+    objective,
+    queries: queries as string[],
+    // A purpose that is not one of the four purposes is no purpose: the query is `broad`.
+    queryPurposes: (queries as string[]).map((_, index) => (isPurpose(stated[index]) ? stated[index] : 'broad')),
+    ...(Array.isArray(questions) ? { requiredQuestionIds: questions.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(input?.critical === true ? { critical: true } : {}),
+    round: typeof input?.round === 'number' ? input.round : 1,
+    ...(input?.speculative === true ? { speculative: true } : {}),
+  };
+}
+
+function isPurpose(value: unknown): value is QueryPurpose {
+  return value === 'broad' || value === 'semantic' || value === 'niche' || value === 'independent';
+}
+
+/**
+ * The queries of a branch task without their repetitions, each with its purpose. Two queries are the same when their
+ * normalized form is the same (spec.md §4.4).
+ */
+function plannedQueries(input: BranchInput, purposes: readonly QueryPurpose[]): PlannedQuery[] {
+  const seen = new Set<string>();
+  const planned: PlannedQuery[] = [];
+  input.queries.forEach((query, index) => {
+    const normalized = normalizeQuery(query);
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    planned.push({ query, purpose: purposes[index] ?? 'broad' });
+  });
+  return planned;
+}
+
+/** The captures with one capture for each identifier of a source. The first capture of a source stays. */
+function uniqueSources(captures: readonly SourceCapture[]): SourceCapture[] {
+  const seen = new Set<string>();
+  return captures.filter(({ snapshot }) => {
+    if (seen.has(snapshot.id)) return false;
+    seen.add(snapshot.id);
+    return true;
+  });
 }
 
 function versionOf(task: StoredTask): number {
@@ -82,63 +215,225 @@ function versionOf(task: StoredTask): number {
   return version;
 }
 
-/** The plan of the run. The result has the identifiers of the branches, so that a reader of the task sees what it did. */
+/**
+ * The plan of the run. The job states the plan in the form that the coordinator dispatches: each query fits a search
+ * request and has its purpose. The result has the identifiers of the branches, so that a reader of the task sees what
+ * it did.
+ */
 const planJob: Job = async ({ run, operations, providers, call }) => {
-  const plan = await providers.research.plan(run.request.topic, call());
+  const stated = await providers.research.plan(run.request.topic, call());
+  // The research model bounds no count. The coordinator caps the plan at the counts that the prompt asks for, and it
+  // states each query in the form of a search request. The limits of the run cut the plan at its dispatch.
+  const plan = dispatchablePlan(cappedPlan(stated));
+  // The research model bounds no count. A plan with no required question, no branch or a branch without a query
+  // cannot guide the research, and a new attempt gives another plan only by chance: it stays out of the ledger, and
+  // the coordinator makes the deterministic plan.
+  const defect = planDefect(plan);
+  if (defect !== null) throw new ServiceError('invalid_plan', `The plan cannot guide the research. The defect is at "${defect}".`, { path: defect });
   const { changed } = await operations.setPlan(run.id, { plan });
-  return { branchIds: plan.branches.map((branch) => branch.id), requiredQuestions: plan.requiredQuestions.length, changed };
+  return {
+    branchIds: plan.branches.map((branch) => branch.id),
+    requiredQuestions: plan.requiredQuestions.length,
+    assumptions: plan.assumptions?.length ?? 0,
+    changed,
+  };
 };
 
 /**
- * One branch: a search for each query, the claims of the sources, the batch of evidence with the key of the task, and
- * the analysis of the branch (spec.md §4.3, §4.4). The batch has the capture and one passage of each search result.
+ * The captures and the passages of the results of one search. The batch of a query has the capture and one passage of
+ * each result that the search found. The keys of the passages count from the start of the batch: the batch is the
+ * unit that a key names, and each query has its own batch.
  */
-const branchJob: Job = async ({ run, task, operations, providers, call }) => {
-  const input = branchInputOf(task);
+function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: SourceCapture[]; passages: PassageInput[] } {
   const sources: SourceCapture[] = [];
   const passages: PassageInput[] = [];
   const seen = new Set<string>();
+  for (const result of outcome.results) {
+    const snapshot = excerptSnapshotOf(
+      result,
+      { runId, retrievedAt: result.retrievedAt, provider: result.provider },
+      { provider: result.provider, operation: 'search' },
+    );
+    // The evidence ledger keeps a source once for its identifier. The policy removed the repetitions of one answer,
+    // and two results of one answer can name a source that is in the batch.
+    if (seen.has(snapshot.id)) continue;
+    seen.add(snapshot.id);
+    sources.push({ snapshot, content: result.snippet });
+    passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text: result.snippet });
+  }
+  return { sources, passages };
+}
+
+/**
+ * One branch: a search for each query, the claims of the sources, and the analysis of the branch (spec.md §4.3, §4.4).
+ *
+ * The searches of the branch run in a pool. The evidence of a query goes to the ledger when that query ends, before
+ * the other queries end. An error or a timeout of one query does not discard the results of the other queries: the
+ * result of the task names the queries that failed. When each query fails, the task fails with the first error.
+ *
+ * The job records the evidence in batches. A query records the batch `<task key>:q<number>` when that query ends.
+ * After the extraction, the job records the batch with the key of the task: each source of the task with one passage,
+ * and the candidate claims with the passages that they cite. That batch is the evidence of the task, and it is the
+ * mark that the task recorded all its evidence. A second delivery of the task makes no call when the ledger has the
+ * mark. The ledger keeps a value that another batch stated once more, so nothing is stored twice.
+ *
+ * A task that ends after the research of its run stopped (spec.md §4.6: "late results logged for diagnostics only")
+ * succeeds with the outcome `late`. The task record keeps what the task did, and the dossier does not change.
+ */
+const branchJob: Job = async ({ run, task, operations, providers, call }) => {
+  const input = branchInputOf(task);
+  const queries = plannedQueries(input, input.queryPurposes ?? []);
+  // A delivery that comes after a crash reads the mark of the first delivery before it makes a call.
+  const { ledger } = await operations.loadRun(run.id);
+  if (ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
+  if (ledger?.batchIds.includes(task.taskKey)) {
+    return {
+      round: input.round,
+      sources: 0,
+      outcome: 'duplicate',
+      accepted: NO_COUNTS,
+      rejected: [],
+      followUpQueries: [],
+      notes: '',
+      skipped: 0,
+      duplicates: 0,
+      refusedByBudget: 0,
+      retrieval: [],
+      failedQueries: [],
+    };
+  }
+  const found: QueryEvidence[] = [];
+  /** The sources that the searches found, also when the ledger refused to record them. */
+  const foundSources: SourceCapture[] = [];
+  const failedQueries: FailedQuery[] = [];
+  /** The error of each query that failed, at the index of the query. */
+  const failures: (unknown | undefined)[] = [];
   let skipped = 0;
   let duplicates = 0;
   let refusedByBudget = 0;
   const retrieval: RetrievalAttempt[] = [];
-  // spec.md §4.4: normalized queries are deduplicated before dispatch, and the fast modes serve most calls. The task
-  // input states no material gap, so each search is in the mode `fast`.
-  for (const query of uniqueQueries(input.queries)) {
-    const outcome = await providers.retrieval.retrieve({ query }, call());
+  /** `true` when the ledger refused a batch because the dossier of the run is frozen. */
+  let frozen = false;
+
+  /** The result of a task that ended after the research of its run stopped. It states what the task did until then. */
+  const late = (): Readonly<Record<string, unknown>> => ({
+    round: input.round,
+    sources: uniqueSources(foundSources).length,
+    outcome: 'late',
+    accepted: found.reduce((counts, item) => ({ sources: counts.sources + item.recorded.accepted.sources, passages: counts.passages + item.recorded.accepted.passages, candidates: 0 }), { ...NO_COUNTS }),
+    rejected: found.flatMap((item) => item.recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path: `q${item.index}.${path}`, code }))),
+    followUpQueries: [],
+    notes: 'The research of the run stopped before the task ended.',
+    skipped,
+    duplicates,
+    refusedByBudget,
+    retrieval,
+    failedQueries,
+  });
+
+  const search = async (planned: PlannedQuery, index: number): Promise<void> => {
+    // The research of the run stopped. The queries that did not start make no call.
+    if (frozen) return;
+    let outcome: RetrievalOutcome;
+    try {
+      // The purpose of the query selects the search provider. A `broad` query goes to the default provider only. A
+      // critical branch hedges a search that stays without an answer.
+      outcome = await providers.retrieval.retrieve({ query: planned.query, purpose: planned.purpose, ...(input.critical === true ? { critical: true } : {}) }, call());
+    } catch (error) {
+      failures[index] = error;
+      failedQueries.push({ query: planned.query, error: failureRecord(error) });
+      return;
+    }
     skipped += outcome.refused;
     duplicates += outcome.duplicates;
     if (outcome.refusedBy === 'budget') refusedByBudget += 1;
     retrieval.push(...outcome.attempts);
-    for (const result of outcome.results) {
-      const snapshot = excerptSnapshotOf(
-        result,
-        { runId: run.id, retrievedAt: result.retrievedAt, provider: result.provider },
-        { provider: result.provider, operation: 'search' },
-      );
-      // The evidence ledger keeps a source once for its identifier. The policy removed the repetitions of one answer.
-      // A result of another query, or another capture of a link, can name a source that is in the batch.
-      if (seen.has(snapshot.id)) continue;
-      seen.add(snapshot.id);
-      sources.push({ snapshot, content: result.snippet });
-      passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text: result.snippet });
+    const { sources, passages } = capturesOf(outcome, run.id);
+    // A search that found no source records nothing.
+    if (sources.length === 0) return;
+    foundSources.push(...sources);
+    try {
+      const recorded = await operations.recordEvidence(run.id, {
+        taskKey: task.taskKey,
+        part: `q${index}`,
+        branchId: input.branchId,
+        sources,
+        passages,
+        candidates: [],
+      });
+      found.push({ index, sources, passages, recorded });
+    } catch (error) {
+      if (isFrozen(error)) {
+        frozen = true;
+        return;
+      }
+      failures[index] = error;
+      failedQueries.push({ query: planned.query, error: failureRecord(error) });
     }
+  };
+
+  // spec.md §4.4: normalized queries are deduplicated before dispatch, and the fast modes serve most calls. The task
+  // input states no material gap, so each search is in the mode `fast`. The pool starts the next query when one ends.
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < queries.length) {
+      const index = next;
+      next += 1;
+      await search(queries[index], index);
+    }
+  };
+  await Promise.all(queries.slice(0, BRANCH_SEARCH_CONCURRENCY).map(worker));
+
+  // The research of the run stopped while the task searched. The extraction and the analysis would make calls for a
+  // dossier that is frozen, so the task ends here with what it found.
+  if (frozen) return late();
+  if ((await operations.loadRun(run.id)).run.status !== 'researching') return late();
+
+  const firstFailure = failures.findIndex((error) => error !== undefined);
+  if (found.length === 0 && firstFailure !== -1) {
+    // Each query failed. The task fails with the error of the first one, and the coordinator decides on a new attempt.
+    throw failures[firstFailure];
   }
+
   // The text of each passage goes with the sources. A source snapshot has no text, and a hosted model reads no store.
   // The model reads only a passage that the ledger accepts: the ledger refuses a longer text and a text with U+0000 or
   // a lone surrogate, in the passage or in the snapshot of its source, and a hosted model has its own limit for the
-  // text of a passage. One long search result must not fail the call. The batch keeps every search result, so the
-  // result of the task names each value that the service refuses.
+  // text of a passage. One long search result must not fail the call. The result of the task names each value that
+  // the ledger did not accept.
+  // The searches of two queries can find one source. The ledger keeps it once, by its canonical link and the hash of
+  // its content.
+  // The queries ended together, so the order of `found` is the order in which they ended. The batch of the claims
+  // keeps the order of the queries, and it has one passage for each source: the first that a query found. The search
+  // of another query, or another result, can name a source again. The key of a passage counts from the start of the
+  // batch.
+  const ordered = found.slice().sort((first, second) => first.index - second.index);
+  const sources = uniqueSources(ordered.flatMap((item) => item.sources));
+  const passages: PassageInput[] = [];
+  const seen = new Set<string>();
+  for (const item of ordered) {
+    for (const passage of item.passages) {
+      if (seen.has(passage.sourceId)) continue;
+      seen.add(passage.sourceId);
+      passages.push({ ...passage, key: `p${passages.length}` });
+    }
+  }
   const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
   const readable = passages.filter(
     (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
   );
-  const readableSources = new Set(readable.map((passage) => passage.sourceId));
+  // The extraction reads at most `EXTRACTION_SOURCES` passages, and it gets only the sources of the passages that it reads.
+  const extractionPassages = readable.slice(0, EXTRACTION_SOURCES);
+  const extractionSources = new Set(extractionPassages.map((passage) => passage.sourceId));
   const extraction =
-    readable.length === 0
+    extractionPassages.length === 0
       ? NO_CLAIMS
       : await providers.research.extract(
-          { question: run.request.topic, objective: input.objective, sources: sources.filter(({ snapshot }) => readableSources.has(snapshot.id)).map(({ snapshot }) => snapshot), passages: readable },
+          {
+            question: run.request.topic,
+            objective: input.objective,
+            sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
+            passages: extractionPassages,
+          },
           call(),
         );
   const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
@@ -146,35 +441,48 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     key: `c${index}`,
     text: claim.text,
     kind: 'fact',
-    requiredQuestionIds: [],
+    // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
+    // plan from these links.
+    requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
     evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports' }],
   }));
-  // The batch has the key of the task. A second delivery of the task gives `duplicate` and changes nothing.
-  const recorded = await operations.recordEvidence(run.id, {
-    taskKey: task.taskKey,
-    branchId: input.branchId,
-    sources,
-    passages,
-    candidates,
-  });
-  const analysis = await providers.research.analyze(
-    { objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) },
-    call(),
-  );
+  // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
+  // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
+  // evidence of the task: a batch of a query counts a source again when another query found it.
+  const recorded = await operations
+    .recordEvidence(run.id, {
+      taskKey: task.taskKey,
+      branchId: input.branchId,
+      sources,
+      passages,
+      candidates,
+    })
+    .catch((error: unknown) => {
+      if (isFrozen(error)) return null;
+      throw error;
+    });
+  if (recorded === null) return late();
+  const analysis =
+    input.speculative === true
+      ? NO_ANALYSIS
+      : await providers.research.analyze({ objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) }, call());
+  const accepted = recorded.accepted;
   // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
   // follow-up query and such notes stay out of the result.
   return {
     round: input.round,
-    sources: sources.length,
+    sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
     outcome: recorded.outcome,
-    accepted: recorded.accepted,
+    accepted,
+    // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
-    followUpQueries: analysis.followUpQueries.filter((query) => !hasUnstorableText(query)),
+    followUpQueries: analysis.followUpQueries.filter(isSearchableText),
     notes: hasUnstorableText(analysis.notes) ? '' : analysis.notes,
     skipped,
     duplicates,
     refusedByBudget,
     retrieval,
+    failedQueries,
   };
 };
 
@@ -187,10 +495,115 @@ function contextSummaryOf(found: number, recorded: { accepted: { sources: number
   ].join(' ');
 }
 
-/** One version of the draft without a report writer: the service builds it from the frozen dossier and stores it. */
-const synthesizeJob: Job = async ({ run, task, operations }) => {
-  const draft = await operations.writeFallbackReport(run.id, { version: versionOf(task) });
-  return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length };
+/**
+ * Collects the chunks of one draft and publishes them as `report.delta` in batches (spec.md §8.2). A batch is one
+ * event: `offset` is the offset of its first chunk, and `text` is the text of its chunks in their order. The batches
+ * go out when the window of a batch ends or when the buffer is full. They publish in the order of their offsets.
+ */
+class ReportDeltas {
+  private buffered: ReportChunk[] = [];
+  private size = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private publishing: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly publish: (events: readonly RunEventPayload[]) => Promise<unknown>,
+    private readonly batchMs: number,
+    private readonly batchChars: number,
+  ) {}
+
+  /** Receives one chunk. It waits only when the buffer is full. */
+  push = (chunk: ReportChunk): Promise<void> => {
+    this.buffered.push(chunk);
+    this.size += chunk.text.length;
+    if (this.buffered.length === 1) {
+      this.timer = setTimeout(() => {
+        // An error of a publish comes out at the end of the stream, from `close`.
+        this.flush().catch(() => undefined);
+      }, this.batchMs);
+    }
+    return this.size >= this.batchChars ? this.flush() : Promise.resolve();
+  };
+
+  /** Publishes the chunks that remain. An error of a publish comes out here. */
+  close = async (): Promise<void> => {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.flush();
+    await this.publishing;
+  };
+
+  private flush(): Promise<void> {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    const chunks = this.buffered.splice(0);
+    this.size = 0;
+    if (chunks.length > 0) {
+      const [first] = chunks;
+      const event: RunEventPayload = { type: 'report.delta', version: first.version, offset: first.offset, text: chunks.map((chunk) => chunk.text).join('') };
+      this.publishing = this.publishing.then(() => this.publish([event]).then(() => undefined));
+    }
+    return this.publishing;
+  }
+}
+
+/**
+ * The writer with the rule of the store on each chunk (spec.md §8.1). A model can write U+0000 or a lone surrogate, and
+ * no store keeps them. Each one becomes U+FFFD, in the draft and in the events of the chunks. The count of the code
+ * points of the chunk stays, so the offsets of the chunks after it stay right.
+ */
+function storableWriter(writer: ReportWriter): ReportWriter {
+  return {
+    async *stream(dossier, context, draft) {
+      for await (const chunk of writer.stream(dossier, context, draft)) yield { ...chunk, text: storableText(chunk.text) };
+    },
+  };
+}
+
+/**
+ * One version of the report. In the fixture mode the job writes the fallback report: the service builds it from the
+ * frozen dossier and stores it. In the live mode the job writes the report with the writer that the configuration of
+ * the run selected (spec.md §5.3), and the service stores its draft and its artifact with `report.completed`.
+ */
+const synthesizeJob: Job = async ({ run, task, operations, providers, call, now }) => {
+  const version = versionOf(task);
+  if (providers.writers === null) {
+    const draft = await operations.writeFallbackReport(run.id, { version });
+    return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length };
+  }
+  // The selection names the mode, the provider, the model and the version. After a restart, the process reads the
+  // same selection, and it writes with no other model: a process without that writer refuses here.
+  const writer = selectReportWriter(providers.writers, run.configuration.writer);
+  const { ledger } = await operations.loadRun(run.id);
+  const dossier = ledger?.dossier;
+  if (dossier === undefined) {
+    throw new ServiceError('conflict', `Run "${run.id}" has no frozen dossier. The report writer needs the dossier of a stopped research.`);
+  }
+  const context = call();
+  // The event of the start comes before the first chunk of the draft.
+  await operations.publishEvents(run.id, [{ type: 'report.started', version }]);
+  const deltas = new ReportDeltas((events) => operations.publishEvents(run.id, events), REPORT_DELTA_BATCH_MS, REPORT_DELTA_BATCH_CHARS);
+  const result = await writeReport({
+    writer: storableWriter(writer),
+    dossier,
+    context,
+    draft: { mode: run.request.mode, version },
+    identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
+    onChunk: deltas.push,
+  });
+  await deltas.close();
+  if (!result.success) {
+    if (result.error instanceof ProviderError) throw result.error;
+    throw new ServiceError('report_refused', result.error.message, { path: result.error.code });
+  }
+  const stored = await operations.storeWriterReport(run.id, { draft: result.value.draft, artifact: result.value.artifact });
+  return {
+    version: stored.version,
+    origin: result.value.draft.origin,
+    completion: result.value.draft.completion,
+    verificationStatus: stored.verificationStatus,
+    chars: [...result.value.draft.text].length,
+  };
 };
 
 /** The verification: the service checks the citations of the latest draft and stores the report with its event. */
@@ -221,32 +634,62 @@ function outcomeOf(task: StoredTask): TaskOutcome {
   return { ok: false, error: task.error ?? { code: task.state } };
 }
 
-/** The outcome of a failure. The record keeps codes and locations. It keeps no text of an answer of a provider. */
-function failureOf(error: unknown, log: WorkerLog): TaskOutcome {
+/**
+ * The outcome of a failure. The record keeps codes and locations. It keeps no text of an answer of a provider.
+ * `internal` tells that the error has no type of the application, so that the handler writes it to its log.
+ */
+function failureOf(error: unknown): { outcome: TaskOutcome; internal: boolean } {
   if (error instanceof ProviderError) {
     return {
-      ok: false,
-      error: {
-        code: error.code,
-        provider: error.provider,
-        operation: error.operation,
-        ...(error.detail === undefined ? {} : { path: error.detail }),
-        sent: error.sent,
-        retryable: error.retryable,
-        ...(error.attemptId === undefined ? {} : { attemptId: error.attemptId }),
-        ...(error.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: error.estimatedCostMicroUsd }),
+      outcome: {
+        ok: false,
+        error: {
+          code: error.code,
+          provider: error.provider,
+          operation: error.operation,
+          ...(error.detail === undefined ? {} : { path: error.detail }),
+          sent: error.sent,
+          retryable: error.retryable,
+          ...(error.attemptId === undefined ? {} : { attemptId: error.attemptId }),
+          ...(error.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: error.estimatedCostMicroUsd }),
+        },
       },
+      internal: false,
     };
   }
   if (error instanceof ServiceError) {
-    return { ok: false, error: { code: error.code, ...(error.path === '' ? {} : { path: error.path }), retryable: RETRYABLE_SERVICE_CODES.has(error.code) } };
+    return {
+      outcome: { ok: false, error: { code: error.code, ...(error.path === '' ? {} : { path: error.path }), retryable: RETRYABLE_SERVICE_CODES.has(error.code) } },
+      internal: false,
+    };
   }
-  log.error('A job ended with an error that has no type of the application.', { error: describeError(error) });
-  return { ok: false, error: { code: 'internal_error', retryable: true } };
+  return { outcome: { ok: false, error: { code: 'internal_error', retryable: true } }, internal: true };
+}
+
+/** The error of a failed query of a branch, as the result of the task states it. */
+function failureRecord(error: unknown): Readonly<Record<string, unknown>> {
+  const { outcome } = failureOf(error);
+  return outcome.ok ? {} : outcome.error;
 }
 
 function isConflict(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'conflict';
+}
+
+/** `true` when the research of the run stopped and the ledger froze its dossier. Evidence that comes now is too late for the dossier. */
+function isFrozen(error: unknown): boolean {
+  return error instanceof ServiceError && error.code === 'dossier_frozen';
+}
+
+/**
+ * The rule of the store for the record of a task (spec.md §8.1): the result and the error are values of JSON, and a
+ * text with U+0000 or a lone surrogate cannot go to the store. The jobs state no such text, and a job that states one
+ * ends its task with a failure that names the location of the text and keeps none of it.
+ */
+function storableOutcome(outcome: TaskOutcome): TaskOutcome {
+  const location = unstorableTextPath(outcome.ok ? outcome.result : outcome.error, outcome.ok ? 'result' : 'error');
+  if (location === null) return outcome;
+  return { ok: false, error: { code: 'unstorable_result', path: location, retryable: false } };
 }
 
 /**
@@ -267,7 +710,7 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
     const lease = new Lease(ctx, heartbeatMs, (message) => deps.log.warn(message, { runId, taskKey }));
     try {
       // Absurd gave the claim to this handler. The first heartbeat proves that the handler still has its claim, and
-      // the next ones keep it while the handler waits for a lock of the database or does its work.
+      // the next ones keep it while it waits for a lock of the database or does its work.
       await lease.start();
       let task: StoredTask;
       try {
@@ -298,23 +741,33 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       const { run } = await deps.operations.loadRun(runId);
       const controller = new AbortController();
       lease.onCancel(() => controller.abort());
+      const until = stageEndOf(taskType, run);
+      // The writer of a report gets the time that the wall clock of the run leaves. Its adapter bounds its own call
+      // (T024: 30 seconds for the adapter of Cerebras). Each other call ends at its budget or at the end of its stage.
+      const budgetMs = taskType === 'research.synthesize' ? Number.POSITIVE_INFINITY : deps.settings.callBudgetMs;
       let outcome: TaskOutcome;
       try {
-        outcome = { ok: true, result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller) }) };
+        outcome = {
+          ok: true,
+          result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller, until, budgetMs), now: deps.now }),
+        };
       } catch (error) {
         // A lost claim is not a failure of the task. The error of Absurd ends the handler, and nothing is written:
         // the attempt that has the claim now does the work.
         lease.assertAlive();
-        outcome = failureOf(error, deps.log);
+        const failure = failureOf(error);
+        if (failure.internal) deps.log.error('A job ended with an error that has no type of the application.', { runId, taskKey, error: describeError(error) });
+        outcome = failure.outcome;
       }
       // The work ended. The outcome is written also when the claim ended during the work: an attempt that comes
       // later then sees the outcome and does no work again.
+      outcome = storableOutcome(outcome);
       try {
         await deps.operations.endTask(runId, taskKey, outcome);
       } catch (error) {
         // The record ended before this handler, for example when the reconciler closed it. The outcome is in the log.
-        if (!isConflict(error)) throw error;
-        deps.log.warn('The record of a task ended before its handler wrote the outcome.', { runId, taskKey });
+        if (isConflict(error)) deps.log.warn('The record of a task ended before its handler wrote the outcome.', { runId, taskKey });
+        else throw error;
       }
       return outcome;
     } catch (error) {
@@ -329,14 +782,26 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
   };
 }
 
-function callOf(task: StoredTask, deps: JobHandlerDependencies, controller: AbortController): () => CallContext {
+/**
+ * The time at which the stage of the task ends, in UTC milliseconds. The research ends at the deadline of the evidence,
+ * and the synthesis and the verification end at the end of the wall clock of the run.
+ */
+function stageEndOf(taskType: JobTaskType, run: ResearchRun): number {
+  const created = Date.parse(run.createdAt);
+  const { researchDeadlineMs, maxWallClockMs } = run.configuration.limits;
+  return created + (taskType === 'research.plan' || taskType === 'research.branch' ? researchDeadlineMs : maxWallClockMs);
+}
+
+function callOf(task: StoredTask, deps: JobHandlerDependencies, controller: AbortController, until: number, budgetMs: number): () => CallContext {
   // The identifiers have at most 128 characters. A task key that is longer gives the number of its record.
   const taskId = task.taskKey.length <= 128 ? task.taskKey : `${task.taskType}:${task.id}`;
   return (): CallContext => ({
     runId: task.runId,
     taskId,
     traceId: randomUUID(),
-    deadlineMs: deps.now() + deps.settings.callBudgetMs,
+    // The deadline of the call is the end of its budget or the end of the stage of the run, whichever comes first.
+    // The stage can have ended: the deadline is then in the past, and the adapter ends the call at once.
+    deadlineMs: Math.max(1, Math.floor(Math.min(deps.now() + budgetMs, until))),
     reservationId: randomUUID(),
     signal: controller.signal,
   });

@@ -1,4 +1,4 @@
-import { cardForClaim, cardIdForClaim, cardSources, rankClaims, supportScore } from './cards';
+import { cardForAssumption, cardForClaim, cardIdForAssumption, cardIdForClaim, cardSources, rankClaims, supportScore } from './cards';
 import { claimStatus, evidentiarySupport, independentCorroboration, indexEvidence } from './claims';
 import { CLAIM_KIND_RANK } from './ledger';
 import type { Id, ResearchPlan } from '../runs/index';
@@ -229,8 +229,9 @@ function unresolvedItems(
  * 2. Stores one link for each passage and relation of a claim. The link names each raw candidate that stated it.
  * 3. Assigns a contradiction group to incompatible claims.
  * 4. Updates the coverage of the required questions and the unresolved list.
- * 5. Ranks the claims and projects one finding card for each ranked claim. The events of the result publish the new
- *    cards, the changed cards and the cards that the rank or a refutation removed.
+ * 5. Ranks the claims and projects one finding card for each ranked claim. Then it projects one compact card for each
+ *    assumption of the plan (spec.md §2.1), after the cards of the claims. The events of the result publish the new
+ *    cards, the changed cards and the cards that the rank, a refutation or a new plan removed.
  *
  * A consolidation without a new batch or plan changes nothing and returns the same ledger.
  */
@@ -333,11 +334,14 @@ export function consolidate(ledger: EvidenceLedger): ConsolidationResult {
 
   // 5. The rank and the cards.
   const importance = new Map((ledger.plan?.requiredQuestions ?? []).map((question) => [question.id, question.importance] as const));
+  // The cards of the assumptions of the plan come after the cards of the claims. The count of each kind stays in the
+  // card limit of the ledger, which is the bound of the contract for the findings of a run.
+  const assumptions = ledger.plan?.assumptions ?? [];
   const rankings = rankClaims({
     claims,
     support: new Map(states.map((state) => [state.claimId, state.support] as const)),
     importance,
-    options: ledger.ranking,
+    options: assumptions.length === 0 ? ledger.ranking : { ...ledger.ranking, cardLimit: Math.max(1, ledger.ranking.cardLimit - assumptions.length) },
   });
   const previousCards = new Map(ledger.cards.map((card) => [card.id, card] as const));
   const cardVersions: Record<string, number> = { ...ledger.cardVersions };
@@ -353,6 +357,18 @@ export function consolidate(ledger: EvidenceLedger): ConsolidationResult {
       continue;
     }
     cardVersions[next.id] = next.version;
+    cards.push(next);
+    events.push(Object.freeze({ type: 'finding.upserted', finding: next }));
+  }
+  for (const assumption of assumptions) {
+    const cardId = cardIdForAssumption(assumption.id);
+    const previous = previousCards.get(cardId);
+    const next = cardForAssumption(assumption, cards.length + 1, (cardVersions[cardId] ?? 0) + 1);
+    if (previous && sameContent(withoutVersion(previous), withoutVersion(next))) {
+      cards.push(previous);
+      continue;
+    }
+    cardVersions[cardId] = next.version;
     cards.push(next);
     events.push(Object.freeze({ type: 'finding.upserted', finding: next }));
   }

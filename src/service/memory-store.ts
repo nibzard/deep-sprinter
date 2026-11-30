@@ -220,6 +220,10 @@ export class InMemoryRunStore implements RunStore {
         const record = this.readable(runId);
         return record === null ? [] : record.events.filter((event) => event.seq > afterSeq).slice(0, limit);
       },
+      latest: async (runId, types) => {
+        const record = this.readable(runId);
+        return record === null ? null : (record.events.findLast((event) => types.includes(event.type)) ?? null);
+      },
     };
     this.evidence = {
       // `null` is a run without a ledger. A run that the store cannot read refuses, as the store on PostgreSQL does.
@@ -373,6 +377,8 @@ export class InMemoryRunStore implements RunStore {
           completedAt: at,
           updatedAt: at,
         })),
+      // The store of the memory has no coordinator that waits for an event.
+      wake: async () => undefined,
     };
   }
 

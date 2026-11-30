@@ -6,3 +6,4 @@ export * from './cards';
 export * from './ledger';
 export * from './consolidate';
 export * from './freeze';
+export * from './meaningful';

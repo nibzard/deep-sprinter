@@ -76,4 +76,17 @@ export class EventsRepository {
     );
     return result.rows.map((row) => ({ runId, seq: Number(row.seq), createdAt: row.created_at.toISOString(), ...row.payload }));
   }
+
+  /** The last event of the run that has one of `types`. The column `event_type` is a value of the payload. */
+  async latest(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null> {
+    const result = await this.store.query<EventRow & { created_at: Date }>(
+      `select seq, payload, created_at from research_run_events
+       where run_id = $2 and event_type = any($3::varchar[]) and ${OWNED}
+       order by seq desc
+       limit 1`,
+      [this.store.owner, runId, types],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : { runId, seq: Number(row.seq), createdAt: row.created_at.toISOString(), ...row.payload };
+  }
 }

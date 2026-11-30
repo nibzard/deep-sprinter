@@ -153,8 +153,13 @@ export interface StopResearchInput {
 
 /** What one branch task sends: the captures that its passages quote, the passages and the candidate claims. */
 export interface RecordEvidenceInput {
-  /** The key of the branch task that made the evidence. It is unique in the run, and it is the identifier of the batch. */
+  /**
+   * The key of the branch task that made the evidence. It is unique in the run. A task that records one batch makes
+   * the key the identifier of the batch. A task that records more than one batch states `part` for each one.
+   */
   taskKey: string;
+  /** The name of one batch of a task that records its evidence in parts, for example as each of its searches ends. */
+  part?: string;
   /** The branch that the task investigated. */
   branchId: Id;
   sources: SourceCapture[];
@@ -209,6 +214,12 @@ export interface ReportVersionInput {
   version: number;
 }
 
+/** The draft and the artifact that a report writer wrote for one version of the report. */
+export interface WriterReportInput {
+  draft: ReportDraft;
+  artifact: ReportArtifact;
+}
+
 /**
  * The operations of the coordinator and of the workers (spec.md §9: "Workers use application operations for task
  * completion, evidence freeze and report verification"). They have no owner, because the worker acts for the system.
@@ -241,6 +252,11 @@ export interface ResearchOperations {
    * The run must be active: a late event cannot overwrite a terminal state, so no event follows `run.terminal`.
    */
   publishEvents(runId: Id, payloads: readonly RunEventPayload[]): Promise<readonly RunEvent[]>;
+  /**
+   * The last event of the run that has one of `types`, or `null` when the run has none. The coordinator reads the
+   * phase and the counts that it published last, so that it publishes an event only when they change.
+   */
+  lastEvent(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null>;
   /** The run and its ledger. The ledger is `null` before the first write. */
   loadRun(runId: Id): Promise<LoadedRun>;
   /**
@@ -262,6 +278,12 @@ export interface ResearchOperations {
    * supported claim with a captured source (`path` is then `no_evidence`).
    */
   writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft>;
+  /**
+   * Stores the draft and the artifact that a report writer wrote (spec.md §5.3) with its event `report.completed`,
+   * in one transaction. The writer ran the citation checks of the artifact. A second delivery changes nothing: when
+   * the report of the version exists, the operation gives it and publishes no event again.
+   */
+  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact>;
   /**
    * Checks the citations of the latest draft against the frozen dossier, builds the report artifact and stores it with
    * its event `report.completed`, in one transaction. A draft that already has the report of its version gives that
@@ -287,7 +309,7 @@ export {
   runPolicyOf,
   type DeploymentConfiguration,
 } from './configuration';
-export { createResearchService, type ResearchServiceOptions } from './research-service';
+export { createResearchService, identityOf, type ResearchServiceOptions } from './research-service';
 export { InMemoryRunStore } from './memory-store';
 export type {
   CreateRunOutcome,
@@ -298,6 +320,7 @@ export type {
   RunCursor,
   RunIdentity,
   RunRecords,
+  RunScheduling,
   RunStore,
   RunView,
   StoreErrorCode,

@@ -48,8 +48,51 @@ export function withinLimit(text: string, maxChars: number): boolean {
  * U+0000 and a lone surrogate in JSON. In a text, it writes U+FFFD in the place of a lone surrogate, because UTF-8 has
  * no bytes for it. The contract accepts both, so a text of a provider can have them.
  */
+const NUL = String.fromCharCode(0);
+
 export function hasUnstorableText(text: string): boolean {
-  return text.includes('\u0000') || !text.isWellFormed();
+  return text.includes(NUL) || !text.isWellFormed();
+}
+
+// U+FFFD: the character that a store keeps in the place of a character that it cannot keep.
+const REPLACEMENT = String.fromCharCode(0xfffd);
+
+/** The text that a store can keep: each U+0000 and each lone surrogate becomes U+FFFD. The other characters stay. */
+export function storableText(text: string): string {
+  return hasUnstorableText(text) ? text.split(NUL).join(REPLACEMENT).toWellFormed() : text;
+}
+
+/** A copy of a value of JSON in which each text that a store cannot keep became `storableText`. The value does not change. */
+export function storableValue<T>(value: T): T {
+  if (typeof value === 'string') return storableText(value) as T;
+  if (Array.isArray(value)) return value.map(storableValue) as T;
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [storableText(key), storableValue(item)])) as T;
+  }
+  return value;
+}
+
+/**
+ * The location of the first text that a store cannot keep in a value of JSON, or `null` when each text of the value
+ * can go to the store as it is. `path` is the location of the value in the data of the caller, for example
+ * `result.notes`.
+ */
+export function unstorableTextPath(value: unknown, path = ''): string | null {
+  if (typeof value === 'string') return hasUnstorableText(value) ? path : null;
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const found = unstorableTextPath(item, `${path}[${index}]`);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const found = unstorableTextPath(item, path === '' ? key : `${path}.${key}`);
+      if (found !== null) return found;
+    }
+  }
+  return null;
 }
 
 /** The start of `text` that has at most `maxChars` code points. A longer text ends after a whole word and a whole character, with `…`. */

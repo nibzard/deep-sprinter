@@ -1267,7 +1267,7 @@ describe('module boundary', () => {
     const imports = files.flatMap((file) =>
       [...readFileSync(join(dir, file), 'utf8').matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)].map((match) => [file, match[1]] as const),
     );
-    expect(files.sort()).toEqual(['admission.ts', 'index.ts', 'lifecycle.ts', 'presets.ts', 'types.ts']);
+    expect(files.sort()).toEqual(['admission.ts', 'fallback.ts', 'index.ts', 'lifecycle.ts', 'presets.ts', 'queries.ts', 'types.ts']);
     expect(imports.length).toBeGreaterThanOrEqual(5);
     for (const [file, specifier] of imports) {
       const allowed = specifier === '../../service/validation/limits' || /^\.\/[a-z]+$/.test(specifier);

@@ -10,7 +10,7 @@ import type {
   SourceCapture,
   SourceSnapshot,
 } from '../research/evidence/index';
-import { appendBatch, consolidate, createEvidenceLedger, freezeDossier, setPlan } from '../research/evidence/index';
+import { appendBatch, consolidate, createEvidenceLedger, freezeDossier, setPlan, unstorableTextPath } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import {
   buildFallbackDraft,
@@ -70,8 +70,9 @@ import type {
   SetPlanInput,
   StopResearchInput,
   TaskDispatch,
+  WriterReportInput,
 } from './index';
-import type { RunIdentity, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
+import type { RunIdentity, RunScheduling, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
 import { parseContract, safeParseContract } from './validation/errors';
 import { CONTRACT_LIMITS, STORE_LIMITS } from './validation/limits';
 import { CountSchema, IdSchema, text } from './validation/primitives';
@@ -103,12 +104,14 @@ const AdvanceRunInputSchema = z.strictObject({
 const SetPlanInputSchema: z.ZodType<SetPlanInput> = z.strictObject({ plan: z.custom<ResearchPlan>() });
 const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject({
   taskKey: z.string(),
+  part: z.string().regex(/^[a-z][a-z0-9]{0,15}$/).optional(),
   branchId: z.string(),
   sources: z.array(z.custom<SourceCapture>()),
   passages: z.array(z.custom<PassageInput>()),
   candidates: z.array(z.custom<CandidateClaimInput>()),
 });
 const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
+const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
 const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
 const TaskDispatchSchema = z.strictObject({ queueName: z.string().min(1), absurdTaskId: z.string().min(1) });
 
@@ -116,6 +119,15 @@ const systemIdentity: RunIdentity = {
   newRunId: () => `run_${randomUUID()}`,
   now: () => new Date().toISOString(),
 };
+
+/**
+ * The identity of the runs of a process that reads its time with `now`: a random identifier, and the time of that
+ * clock. A worker gives its clock here, so that the creation time of its runs and the deadlines that the worker
+ * computes from it come from one clock.
+ */
+export function identityOf(now: () => number): RunIdentity {
+  return { newRunId: systemIdentity.newRunId, now: () => new Date(now()).toISOString() };
+}
 
 /** The run as the `/v1` contract publishes it, before the validation of its schema. */
 function snapshotOf(view: RunView): RunSnapshot {
@@ -190,6 +202,22 @@ export interface ResearchServiceOptions {
    * the contract.
    */
   cardLimit?: number;
+  /**
+   * The scheduling of the durable work of a run. With it, the use case that makes a run admits the first task of its
+   * coordinator in the transaction that makes the run (spec.md §4.1). Without it, the creation writes the run only, and
+   * the reconciler of a worker gives the run its coordinator.
+   */
+  scheduling?: RunScheduling;
+}
+
+const UNSTORABLE_TEXT = 'has a text with U+0000 or a lone surrogate. A store cannot keep it as it is.';
+
+/**
+ * The rule of the store for the value that a use case receives (spec.md §8.1). The service applies it before the store
+ * receives the value, so the refusal is typed and the record stays as it is.
+ */
+function unstorableRefusal(what: string, path: string): ServiceError {
+  return new ServiceError('invalid_request', `${what} ${UNSTORABLE_TEXT} The location is "${path}".`, { path });
 }
 
 /**
@@ -222,12 +250,14 @@ class DefaultResearchService {
   private readonly policy: RunPolicy;
   private readonly identity: RunIdentity;
   private readonly cardLimit: number;
+  private readonly scheduling: RunScheduling | undefined;
 
   constructor(options: ResearchServiceOptions) {
     this.store = options.store;
     this.policy = runPolicyOf(options.configuration);
     this.identity = options.identity ?? systemIdentity;
     this.cardLimit = options.cardLimit ?? CONTRACT_LIMITS.snapshotFindings;
+    this.scheduling = options.scheduling;
   }
 
   getCapabilities(): Promise<RunCapabilities> {
@@ -246,13 +276,31 @@ class DefaultResearchService {
       const idempotencyKey = this.parse(CreateRunInputSchema.shape.idempotencyKey, input.idempotencyKey, 'idempotencyKey');
       // The hash covers the effective request, so that a repeated request finds the run of its first delivery.
       const requestHash = requestHashOf(paramsOf(admitted.run));
-      const created = await store.runs.create({ run: admitted.run, idempotencyKey, requestHash });
+      const record = { run: admitted.run, idempotencyKey, requestHash };
+      const scheduling = this.scheduling;
+      const created =
+        scheduling === undefined
+          ? { ...(await store.runs.create(record)), firstTask: null }
+          : // The run and the record of its first task exist together or not at all (spec.md §4.1). The scheduler states
+            // the task, and the service knows no queue.
+            await store.transaction(async (tx) => {
+              const outcome = await tx.runs.create(record);
+              if (outcome.outcome !== 'created') return { ...outcome, firstTask: null };
+              const intent = scheduling.firstTask(outcome.stored.run);
+              const location = unstorableTextPath(intent.input, 'input');
+              if (location !== null) throw unstorableRefusal(`The input of the task "${intent.taskKey}"`, location);
+              const { task, created: admittedTask } = await tx.tasks.admit(intent);
+              return { ...outcome, firstTask: admittedTask ? task : null };
+            });
       if (created.outcome === 'conflict') {
         throw new ServiceError(
           'idempotency_conflict',
           `The idempotency key "${idempotencyKey}" was used before with another request. Send that request again with its values, or use another key.`,
         );
       }
+      // The queue receives the task after the commit. The run exists, so a start that fails is no error of this use
+      // case: the record of the task stays, and the reconciler of a worker sends it.
+      if (created.firstTask !== null) await scheduling?.dispatch(created.firstTask).catch(() => undefined);
       return this.snapshot(created.stored);
     });
   }
@@ -305,7 +353,10 @@ class DefaultResearchService {
     return this.use(() =>
       this.owned(ownerId, runId).transaction(async (tx) => {
         // The store applies the rule to the run that it locked, so a change of another writer is not lost.
-        const { after } = await tx.runs.update(runId, finalize);
+        const { before, after } = await tx.runs.update(runId, finalize);
+        // The coordinator reads the new status in its next round. The wake starts that round at once, also when a
+        // provider call is in flight and no task ends (spec.md §4.1).
+        if (before.run.status !== after.run.status) await tx.tasks.wake(runId);
         return this.snapshot(after);
       }),
     );
@@ -351,10 +402,11 @@ class DefaultResearchService {
         const { run, ledger } = await this.ledgerOf(tx, runId);
         // A capture above the limit of the store is one rejection. The batch goes on without that source.
         const storable = withinStoreLimit(batch.sources);
-        // The identifier of the batch is the key of the branch task. A task key is unique in the run, so a second
-        // delivery of the task gives `duplicate` and changes nothing.
+        // The identifier of the batch is the key of the branch task, with the name of its part when the task records
+        // more than one batch. A task key is unique in the run, so a second delivery of the task gives `duplicate`
+        // and changes nothing.
         const result = appendBatch(ledger, {
-          id: batch.taskKey,
+          id: batch.part === undefined ? batch.taskKey : `${batch.taskKey}:${batch.part}`,
           runId,
           branchId: batch.branchId,
           sources: storable.sources,
@@ -435,6 +487,14 @@ class DefaultResearchService {
     );
   }
 
+  lastEvent(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null> {
+    return this.use(async () => {
+      // The read refuses a run that the store cannot read.
+      await this.view(this.store, runId);
+      return this.store.events.latest(runId, types);
+    });
+  }
+
   loadRun(runId: Id): Promise<LoadedRun> {
     return this.use(async () => ({
       run: (await this.view(this.store, runId)).run,
@@ -469,6 +529,10 @@ class DefaultResearchService {
     return this.use(() =>
       this.store.transaction(async (tx) => {
         this.parse(TaskKeySchema, taskKey, 'taskKey');
+        // The result and the error of a task are data of JSON. A text of a provider in them passes the rule of the
+        // store here, before the store receives it.
+        const location = unstorableTextPath(outcome.ok ? outcome.result : outcome.error, outcome.ok ? 'result' : 'error');
+        if (location !== null) throw unstorableRefusal(`The ${outcome.ok ? 'result' : 'error'} of the task "${taskKey}"`, location);
         // The lock of the run row comes first, as in each writer of a run. The store gives the completion its sequence.
         await tx.runs.lock(runId);
         return outcome.ok ? tx.tasks.complete(runId, taskKey, outcome.result) : tx.tasks.fail(runId, taskKey, outcome.error);
@@ -514,21 +578,49 @@ class DefaultResearchService {
         if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
         const stored = await tx.reports.saveReport(built.value);
         // The event of the report comes before the terminal status of the run: the coordinator ends the run after this call.
-        await tx.events.append(
-          runId,
-          [
-            {
-              type: 'report.completed',
-              artifactId: stored.id,
-              version: stored.version,
-              revised: stored.revised,
-              verificationStatus: stored.verificationStatus,
-            },
-          ],
-          { at: this.identity.now() },
-        );
+        await this.publishReport(tx, stored);
         return stored;
       }),
+    );
+  }
+
+  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        const { draft, artifact } = this.parse(WriterReportInputSchema, input);
+        const { run } = await tx.runs.lock(runId);
+        this.refuseTerminal(run);
+        // The report of the version exists: a second delivery gives it and publishes no event again.
+        const previous = await tx.reports.findLatestReport(runId);
+        if (previous !== null && previous.version === artifact.version) return previous;
+        if (draft.runId !== runId || artifact.runId !== runId || draft.version !== artifact.version) {
+          throw new ServiceError('invalid_request', 'The draft and the artifact must belong to this run and have the same version.');
+        }
+        // The text of the draft came from the writer. The store keeps no text with U+0000 or a lone surrogate.
+        const location = unstorableTextPath(draft, 'draft');
+        if (location !== null) throw unstorableRefusal('The draft of the report', location);
+        await tx.reports.saveReportDraft(draft);
+        const stored = await tx.reports.saveReport(artifact);
+        await this.publishReport(tx, stored);
+        return stored;
+      }),
+    );
+  }
+
+  /** Appends `report.completed`. The coordinator ends the run after this event, and the two agree (spec.md §5.3). */
+  private async publishReport(tx: RunStore, stored: ReportArtifact): Promise<void> {
+    await tx.events.append(
+      stored.runId,
+      [
+        {
+          type: 'report.completed',
+          artifactId: stored.id,
+          version: stored.version,
+          revised: stored.revised,
+          verificationStatus: stored.verificationStatus,
+        },
+      ],
+      { at: this.identity.now() },
     );
   }
 
