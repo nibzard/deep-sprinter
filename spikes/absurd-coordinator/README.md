@@ -17,7 +17,7 @@ Run the commands from the repository root.
 
 1. Install: `bun install --frozen-lockfile`.
 2. Typecheck: `./node_modules/.bin/tsc --noEmit -p spikes/absurd-coordinator/tsconfig.json`. `bun run typecheck` at the root also checks the files of this directory.
-3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes 26 to 30 seconds. `bun run test` at the root also runs these files.
+3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes 35 to 39 seconds, and about 36 seconds when each file starts its own cluster. `bun run test` at the root also runs these files.
 4. Start one coordinator process by hand: `bun run spikes/absurd-coordinator/lib/process.ts --database URL --run RUN_ID --worker-id NAME`. The process stops with exit code 0 when its run is terminal.
 
 ## Private database
@@ -28,6 +28,7 @@ Each test file uses a database that only it uses. The database name starts with 
 - With `TEST_DATABASE_URL`, each test file creates its database on that server and drops it at the end. `absurd-coordinator.test.ts` uses `<prefix>_absurd`. `testing/pg.test.ts` uses `<prefix>_harness`, and its checks use `<prefix>_probe`.
 - PostgreSQL 15 and later create the database with the strategy `wal_log`. The server writes the template database to the write-ahead log, and it copies no file. A server before 15 has no strategy and copies the files.
 - Each `drop database` of a database that exists forces a checkpoint of the server, and the statement waits for the end of that checkpoint. A stall of the disk of the machine makes that wait long: one checkpoint took 32.019 seconds on 2026-11-28. So a test or a hook adds 60 seconds to its limit for each of its statements that create or drop a database (`STALL_MS` in `testing/pg.ts`). A long duration of one of these tests comes from the disk, and not from the coordinator.
+- The helper waits for the first connection of the server, or of a new cluster, during `READY_MS` in `testing/pg.ts`: 20 seconds for the start of the server, and 60 seconds for one stall of the disk. A server that runs can accept its first connection late when the disk stalls. The helper runs its statements on that connection, and it opens no other connection before them. So a test or a hook that calls `createPrivateDatabase` also has `READY_MS` in its limit. A server that stays absent gives an error after the wait, so each test file that calls the helper waits 80 seconds. The error says to start the server, or to unset `TEST_DATABASE_URL`.
 - The test applies `schema/absurd-0.5.1.sql` to the new database. That file is a copy of `sql/absurd.sql` at tag `0.5.1` of the Absurd repository, which uses the Apache-2.0 license. Apply it once to each database. A second application fails, because the file has plain `create function` statements.
 - Each session of the private database has `synchronous_commit` set to `off`. The throwaway cluster has the same setting. A commit then returns without a wait for the write-ahead log on the disk. The tests measure when a coordinator wakes, so a slow disk adds its latency to each commit. With the setting `on`, one deadline wake came 1.95 seconds late on a loaded machine, and the limit is 1 second. A crash of the server can lose the last commits of that database. The tests stop only the processes of the node, and each run starts with a new database.
 
@@ -76,17 +77,22 @@ The run uses two queues: `spike_c_<run ID>` for the coordinator and `spike_w_<ru
 | Replay history | The checkpoint rows that each wake loads, for three coordinator styles. |
 | Absurd primitives | A task spawn shares the transaction of an application write. A rollback leaves no task. A repeated key returns the first task and ignores the new parameters. An event keeps the payload of its first emit. |
 
-`testing/pg.test.ts` has thirteen tests: five for the private database and eight for the throwaway cluster. The root command `bun run test` runs them also.
+`testing/pg.test.ts` has nineteen tests: nine for the private database and ten for the throwaway cluster. The root command `bun run test` runs them also.
 
 - `TEST_DATABASE_URL` names the server of the test. The test refuses a server on another host before it connects: in the URL, in the `host` parameter of the URL, and in `PGHOST`.
 - The test creates its database on the local server and drops it at the end. On PostgreSQL 15 and later, the helper sends `create database` with the strategy `wal_log`.
 - The test keeps a database of another operation. It replaces a database of the same name that belongs to this operation, which an interrupted run left.
 - The registered cleanup block drops the database of an interrupted test. It runs with Bun as its only tool, so it needs no `psql`. The entry of the block passes without output when the server stopped. It reports a database that it cannot drop on a running server.
 - The statement of the creation has the strategy `wal_log` from PostgreSQL 15 on, and no strategy before 15.
+- The wait for the first connection is 20 seconds and the time of one stall of the disk (`READY_MS`).
+- The helper waits for a server that accepts its first connection late. A proxy in front of the server gives its answer after 3 seconds, so the first attempt of the helper fails. The helper makes the database on the first connection that the server accepted, and it opens no second connection before that.
+- A port without a server gives an error at the end of the wait. The error has the time of the wait, and it says to start the server or to unset `TEST_DATABASE_URL`.
+- With the default wait, the error comes when `READY_MS` passed. The test makes the clock of `Date.now` run 80 times as fast, so the wait takes one second.
 
-The eight tests of the throwaway cluster:
+The ten tests of the throwaway cluster:
 
 - A new cluster starts under a `SPIKE_TMPDIR` with a path of 250 characters or more. The connection goes through `127.0.0.1`, and the cluster has no Unix socket. At the end, each process of the cluster ended, and its directory is gone.
+- The helper waits for a cluster that accepts its first connection late. The postmaster starts 3 seconds after the helper started its program.
 - When a statement fails after the cluster started, the helper stops the cluster with a fast shutdown, removes its directory and reports the error of the statement. The real `initdb` and the real postmaster of the machine run behind a script that writes each signal that it gets.
 - When the helper cannot remove the directory of the cluster after that failure, the cluster stops and the error is still the error of the statement. The helper reports the directory that stays.
 - When `initdb` fails, the helper removes its directory. The error has the reason.
@@ -94,8 +100,9 @@ The eight tests of the throwaway cluster:
 - When the postmaster stops at its start, the helper removes its directory. The error has the last lines of the log of the postmaster.
 - When the program of the postmaster is missing, the helper removes its directory. The error has the reason.
 - When the postmaster is not ready in time, the helper stops each process of the cluster and removes its directory. The error has the last lines of the log of the postmaster.
+- With the default wait, a cluster that never accepts a connection gives its error when that wait passed. The test makes the clock of `Date.now` run 80 times as fast, so the wait takes one second.
 
-The first three tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last five tests use fake `initdb` and `postgres` programs, so they need no binaries. The time limit of the start of a cluster is 20 seconds. The option `readyTimeoutMs` of `createPrivateDatabase` makes it shorter for a test.
+The first four tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last six tests use fake `initdb` and `postgres` programs, so they need no binaries. The time limit of the wait for the first connection is `READY_MS` (see the section "Private database"). The option `readyTimeoutMs` of `createPrivateDatabase` changes that limit for a test, for the server and for the cluster.
 
 The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
 

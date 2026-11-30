@@ -30,7 +30,7 @@ export interface PrivateDatabaseOptions {
   serverUrl?: string;
   /** A suffix that tells databases of parallel test files apart. */
   suffix?: string;
-  /** The time that a new cluster gets to accept its first connection. The default is 20 seconds. */
+  /** The time that the server, or a new cluster, gets to accept its first connection. The default is `READY_MS`. */
   readyTimeoutMs?: number;
 }
 
@@ -39,8 +39,6 @@ const OWNER = "looper-resource";
 
 /** A connection URL of a local test server. With it, the test needs no PostgreSQL server binaries. */
 const SERVER_VARIABLE = "TEST_DATABASE_URL";
-const SERVER_READY_MS = 20_000;
-const CLUSTER_READY_MS = 20_000;
 /** The lines at the end of the log of the postmaster that the error of a cluster that does not start has. */
 const LOG_TAIL_LINES = 20;
 /** A fast shutdown of a postmaster: it stops each child process at once, and it does not wait for its clients. */
@@ -56,6 +54,14 @@ export const ADMIN_CONNECT_MS = 5_000;
  * a database.
  */
 export const STALL_MS = 60_000;
+/**
+ * The time that the server, or a new cluster, gets to accept its first connection: the time of its start and the
+ * time of one stall of the disk. A server that runs can accept its first connection late when the disk stalls. A
+ * check of Looper failed that way on 2026-11-30 with a wait of 20 seconds: the hook `beforeAll` of
+ * `tests/worker.test.ts` failed, and the tests of that file did not run. A test or a hook that calls
+ * `createPrivateDatabase` has this time in its limit.
+ */
+export const READY_MS = 20_000 + STALL_MS;
 /** The first version of PostgreSQL that has the strategy `wal_log` for `create database`. */
 const WAL_LOG_VERSION = 150_000;
 /** Drops a private database for the Looper cleanup script. */
@@ -124,18 +130,18 @@ function checkServerUrl(connectionString: string): URL {
 }
 
 /**
- * Waits until the server accepts a connection. `stopped` returns the reason why the server ended. A postmaster
- * that ended cannot accept a connection later, so the wait stops at once.
+ * Waits until the server accepts a connection, and returns the client of that connection. Each attempt ends after
+ * 2 seconds without an answer, so the wait tries again until `timeoutMs` passed. `stopped` returns the reason why
+ * the server ended. A postmaster that ended cannot accept a connection later, so the wait stops at once.
  */
-async function waitForServer(connectionString: string, timeoutMs: number, stopped?: () => string | undefined): Promise<void> {
+async function waitForServer(connectionString: string, timeoutMs: number, stopped?: () => string | undefined): Promise<pg.Client> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = new Error(`PostgreSQL did not accept a connection in ${timeoutMs} ms`);
   while (Date.now() < deadline) {
     const client = new pg.Client({ connectionString, connectionTimeoutMillis: 2_000 });
     try {
       await client.connect();
-      await client.end();
-      return;
+      return client;
     } catch (error) {
       lastError = error;
       await client.end().catch(() => {});
@@ -196,10 +202,16 @@ function sleepSync(ms: number): void {
 
 /**
  * Starts a throwaway cluster under its own directory. `name` tells the clusters of test files apart. The cluster
- * listens on `127.0.0.1` only. When it does not start, its processes stop, its directory goes, and the error has
- * the last lines of the log of the postmaster.
+ * listens on `127.0.0.1` only. The result has the cluster and the client of the first connection that it accepted.
+ * When the cluster does not start, its processes stop, its directory goes, and the error has the last lines of
+ * the log of the postmaster.
  */
-async function startOwnCluster(prefix: string, logDir: string, name: string, readyTimeoutMs: number): Promise<OwnCluster> {
+async function startOwnCluster(
+  prefix: string,
+  logDir: string,
+  name: string,
+  readyTimeoutMs: number,
+): Promise<{ cluster: OwnCluster; client: pg.Client }> {
   const bin = postgresBinDir();
   if (!bin) {
     throw new Error(
@@ -296,7 +308,8 @@ fi
     stopped = `PostgreSQL did not start: ${error.message}`;
   });
   try {
-    await waitForServer(cluster.adminUrl, readyTimeoutMs, () => stopped);
+    const client = await waitForServer(cluster.adminUrl, readyTimeoutMs, () => stopped);
+    return { cluster, client };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const tail = logTail(log);
@@ -305,7 +318,6 @@ fi
       cause: error,
     });
   }
-  return cluster;
 }
 
 /** Stops a cluster of this test and removes its directory. */
@@ -395,12 +407,36 @@ async function serverVersion(client: pg.Client): Promise<number> {
 }
 
 /**
+ * Makes the private database `name` on `client`, and ends the connection. A database of this operation that an
+ * interrupted run left is replaced. A database of another operation stays, and the error says so.
+ */
+async function createDatabaseOn(client: pg.Client, name: string, owner: string): Promise<void> {
+  try {
+    const previous = await ownerOf(client, name);
+    if (previous !== null) {
+      if (previous !== owner) throw new Error(`database ${name} exists and belongs to another operation`);
+      await client.query(`drop database "${name}" with (force)`);
+    }
+    await client.query(createDatabaseStatement(name, await serverVersion(client)));
+    await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
+    // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
+    // makes each wake as slow as the disk. The setting ends with the database.
+    await client.query(`alter database "${name}" set synchronous_commit = off`);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * Creates a database with a name that starts with the resource prefix.
  *
  * The server is `options.serverUrl`, or else the server in `TEST_DATABASE_URL`. That server must be
  * on this machine. With a server, only the database is private, and `close` drops it. Without a
  * server, a throwaway PostgreSQL cluster starts under the temporary directory. Cleanup is
  * registered before each resource is created.
+ *
+ * The helper waits `readyTimeoutMs`, or else `READY_MS`, for the first connection of the server or of the cluster.
+ * The statements run on that connection.
  *
  * When a statement fails after the cluster started, the helper stops the cluster and removes its
  * directory. The error is the error of the statement.
@@ -409,26 +445,31 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
   const prefix = resourcePrefix();
   const name = `${prefix}_${options.suffix ?? "absurd"}`.slice(0, 63);
   const owner = `${OWNER}:${prefix}`;
+  const readyMs = options.readyTimeoutMs ?? READY_MS;
 
   let cluster: OwnCluster | null = null;
   let adminUrl = options.serverUrl ?? serverFromEnvironment();
+  let client: pg.Client;
   if (!adminUrl) {
-    cluster = await startOwnCluster(
+    const started = await startOwnCluster(
       prefix,
       process.env.SPIKE_TMPDIR ?? process.env.TMPDIR ?? tmpdir(),
       name,
-      options.readyTimeoutMs ?? CLUSTER_READY_MS,
+      readyMs,
     );
+    cluster = started.cluster;
     adminUrl = cluster.adminUrl;
+    client = started.client;
   } else {
     const server = checkServerUrl(adminUrl);
     registerCleanup(`${name}-db`, databaseCleanupBlock(adminUrl, name, owner));
-    // The server can be a database container that started a moment ago.
+    // The server can be a database container that started a moment ago. It can also be a server that runs and
+    // accepts its first connection late, because the disk stalls.
     try {
-      await waitForServer(adminUrl, SERVER_READY_MS);
+      client = await waitForServer(adminUrl, readyMs);
     } catch (error) {
       throw new Error(
-        `The test server ${displayUrl(server)} did not accept a connection in ${SERVER_READY_MS} ms. ` +
+        `The test server ${displayUrl(server)} did not accept a connection in ${readyMs} ms. ` +
           `Start it, or unset ${SERVER_VARIABLE} so that the test starts a throwaway cluster from the PostgreSQL server binaries.`,
         { cause: error },
       );
@@ -437,19 +478,10 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
 
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
+  // The statements run on the first connection that the server accepted. The helper opens no connection between
+  // the wait and its statements, so a stall of the disk cannot delay a connection there.
   try {
-    await withAdmin(adminUrl, async (client) => {
-      const previous = await ownerOf(client, name);
-      if (previous !== null) {
-        if (previous !== owner) throw new Error(`database ${name} exists and belongs to another operation`);
-        await client.query(`drop database "${name}" with (force)`);
-      }
-      await client.query(createDatabaseStatement(name, await serverVersion(client)));
-      await client.query(`comment on database "${name}" is '${owner.replaceAll("'", "''")}'`);
-      // The timings of the spike count the wakes of a coordinator. A commit that waits for its fsync
-      // makes each wake as slow as the disk. The setting ends with the database.
-      await client.query(`alter database "${name}" set synchronous_commit = off`);
-    });
+    await createDatabaseOn(client, name, owner);
   } catch (error) {
     // No test receives this cluster, so its `close` cannot stop it. When the stop fails, the error of the
     // statement must stay the error of the helper. The cleanup block removes what stays.

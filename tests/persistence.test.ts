@@ -78,7 +78,7 @@ import {
   type StoredTask,
 } from '../src/persistence/index';
 import { insertForRun } from '../src/persistence/postgres/internal';
-import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { runEventFixtures } from './fixtures/contracts';
 
 // Each test of this file runs on a private PostgreSQL database. The name of the database starts with the resource
@@ -99,7 +99,8 @@ const SETUP = 180_000;
  * 2026-11-29, in an emulation with 60 seconds on each checkpoint, a test of this file timed out after 60000 ms,
  * its limit at that time. Each statement now has the time of `STALL_MS`, and the rest of the test has `SLOW`.
  * A comment above each limit counts the statements of that test or of the two hooks, also a statement that runs
- * only after an interrupted run.
+ * only after an interrupted run. A test that calls `createPrivateDatabase` also adds `READY_MS`, the wait for the
+ * first connection of the server.
  */
 const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
 const OWNER = 'owner_alice';
@@ -246,7 +247,8 @@ let fresh: PostgresStore;
 let appliedInSetup: readonly string[] = [];
 
 // Each statement which creates or drops a database has the time of a stall of the disk in the limit of a hook.
-// The base time of a hook is `SETUP`, and `limitFor` above has the cause of a long duration.
+// The base time of a hook is `SETUP`, and `limitFor` above has the cause of a long duration. That base time has
+// the wait for the first connection of the server, which is `READY_MS`.
 // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
 beforeAll(async () => {
   database = await createPrivateDatabase({ suffix: 'persistence' });
@@ -936,7 +938,7 @@ describe('the migration runner', () => {
     } finally {
       await cli.close();
     }
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   it('the migration table prevents the second application of the Absurd schema', async () => {
     const sql = readFileSync(join(MIGRATIONS, '0002_absurd_0.5.1.sql'), 'utf8');
@@ -970,7 +972,7 @@ describe('the migration runner', () => {
       await racePool.end();
       await race.close();
     }
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
   // `drop database` at `close`.
@@ -998,7 +1000,7 @@ describe('the migration runner', () => {
       await atomicPool.end();
       await atomic.close();
     }
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
   // `drop database` at `close`.
@@ -1028,7 +1030,7 @@ describe('the migration runner', () => {
       await order.close();
       await rm(directory, { recursive: true, force: true });
     }
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
     const [first, second] = readMigrations(MIGRATIONS);
@@ -2946,7 +2948,7 @@ describe('the order of the rows that a reader gives', () => {
       await reader.end();
       await own.close();
     }
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 });
 
 describe('the runs', () => {

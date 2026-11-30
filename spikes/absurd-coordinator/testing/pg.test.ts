@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -12,10 +13,20 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import pg from "pg";
-import { createDatabaseStatement, createPrivateDatabase, freePort, postgresBinDir, STALL_MS, type PrivateDatabase, type PrivateDatabaseOptions } from "./pg";
+import {
+  createDatabaseStatement,
+  createPrivateDatabase,
+  freePort,
+  postgresBinDir,
+  READY_MS,
+  STALL_MS,
+  type PrivateDatabase,
+  type PrivateDatabaseOptions,
+} from "./pg";
 import { resourcePrefix, sh } from "./resources";
 
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
@@ -23,6 +34,17 @@ const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 let server: PrivateDatabase;
 /** The checks start Bun and wait for a server. */
 const SLOW = 30_000;
+/**
+ * The time before a server that delays its answer gives it. It is longer than the 2 seconds of one attempt of the
+ * helper, so at least one attempt fails before the server answers.
+ */
+const LATE_MS = 3_000;
+/**
+ * The factor of the clock of `Date.now` in the tests of the default wait. The wait of the helper reads that clock,
+ * and the limit of a Bun test counts the time of the machine. A clock that runs 80 times as fast makes the default
+ * wait of `READY_MS` pass in one second.
+ */
+const FAST_CLOCK = 80;
 
 /**
  * The time limit of a test or of a hook with `statements` statements which create or drop a database.
@@ -31,19 +53,24 @@ const SLOW = 30_000;
  * defect of the coordinator. Each `drop database` of a database that exists forces a checkpoint of PostgreSQL,
  * and the statement waits for the end of that checkpoint. On 2026-11-28 one checkpoint took 32.019 seconds, so
  * the limit of 30 seconds of the test ended it. Each statement now has 60 seconds, and the rest of the test has
- * `SLOW`.
+ * `SLOW`. A test or a hook that calls `createPrivateDatabase` also has `READY_MS` in its limit, the wait for the
+ * first connection of the server.
  */
 const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
-/** A test that starts a real cluster has the time of `initdb`, of the first connection, and of the stop. */
+/**
+ * A test that starts a real cluster has the time of `initdb` and of the stop. The wait for the first connection of
+ * the cluster is `READY_MS`.
+ */
 const REAL_CLUSTER_MS = 60_000;
 /** A test network of RFC 5737. No server has this address. */
 const OTHER_HOST = "192.0.2.1";
 const OWNER_PREFIX = "looper-resource";
 
-// Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
+// The wait for the first connection of the server, and two statements: `create database`, and the `drop database`
+// of a database that an interrupted run left.
 beforeAll(async () => {
   server = await createPrivateDatabase({ suffix: "harness" });
-}, limitFor(2));
+}, READY_MS + limitFor(2));
 
 // One statement: `drop database if exists` at `close`.
 afterAll(async () => {
@@ -64,6 +91,19 @@ async function withEnvironment<T>(variables: Record<string, string | undefined>,
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+  }
+}
+
+/** Runs `run` with a clock of `Date.now` that runs `factor` times as fast. `realNow` reads the clock of the machine. */
+async function withFastClock<T>(factor: number, run: (realNow: () => number) => Promise<T>): Promise<T> {
+  const realNow = Date.now.bind(Date);
+  const start = realNow();
+  const clock = spyOn(Date, "now").mockImplementation(() => start + (realNow() - start) * factor);
+  try {
+    return await run(realNow);
+  } finally {
+    // Bun does not restore a spy at the end of a test.
+    clock.mockRestore();
   }
 }
 
@@ -138,6 +178,79 @@ async function runWithoutPsql(command: string[], path: string): Promise<{ code: 
   return { code, output };
 }
 
+/** A server that delays its answer. `serverThatDelaysItsAnswer` makes it. */
+interface DelayedServer {
+  /** The URL of the server of this file, with the port of the proxy. */
+  url: string;
+  /** The number of connections that arrived at the proxy. */
+  connections(): number;
+  /** From then on, the proxy gives an answer to each connection. Before that, it gives an answer to one connection. */
+  answerAll(): void;
+  close(): Promise<void>;
+}
+
+/**
+ * A server that delays its answer: a proxy in front of the server of this file, at a new port. A connection that
+ * arrives before `delayMs` passed gets no answer until that time. The proxy then gives an answer to one connection.
+ * The helper runs its statements on the first connection that the server accepted, so the test fails when the
+ * helper opens a second connection before `answerAll`.
+ */
+async function serverThatDelaysItsAnswer(serverUrl: string, delayMs: number): Promise<DelayedServer> {
+  const target = new URL(serverUrl);
+  const answersAfter = Date.now() + delayMs;
+  const sockets = new Set<Socket>();
+  let connections = 0;
+  let answered = 0;
+  let answerAll = false;
+  const proxy = createServer((socket) => {
+    connections += 1;
+    // The client sends its first message at once. The proxy keeps that message until it connects the server. The
+    // socket is in the flowing mode, so it ends when a client that gave up closes its side.
+    const first: Buffer[] = [];
+    const keep = (chunk: Buffer) => first.push(chunk);
+    socket.on("data", keep);
+    socket.on("close", () => sockets.delete(socket));
+    // A client that ended its attempt can still cause an error of its socket. That error must not end the test.
+    socket.on("error", () => undefined);
+    sockets.add(socket);
+    setTimeout(() => {
+      // The client ended its attempt, because the server gave no answer in 2 seconds.
+      if (socket.destroyed) return;
+      if (answered > 0 && !answerAll) {
+        socket.destroy();
+        return;
+      }
+      answered += 1;
+      socket.removeListener("data", keep);
+      const upstream = connect({ host: target.hostname, port: Number(target.port) });
+      sockets.add(upstream);
+      upstream.on("close", () => sockets.delete(upstream));
+      upstream.on("error", () => socket.destroy());
+      socket.on("error", () => upstream.destroy());
+      for (const chunk of first) upstream.write(chunk);
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    }, Math.max(0, answersAfter - Date.now()));
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const address = proxy.address();
+  if (address === null || typeof address === "string") throw new Error("The proxy has no port.");
+  const url = new URL(serverUrl);
+  url.port = String(address.port);
+  return {
+    url: url.toString(),
+    connections: () => connections,
+    answerAll: () => {
+      answerAll = true;
+    },
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((done) => proxy.close(() => done()));
+    },
+  };
+}
+
 describe("the private test database", () => {
   test("TEST_DATABASE_URL names the server, and the test refuses a server on another host", async () => {
     // Each form lets `pg` connect to another host. The check must stop it before a connection.
@@ -204,7 +317,7 @@ describe("the private test database", () => {
         await probe.close();
       }),
     );
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   // Six statements: `drop database if exists` and `create database` of the test, `drop database` and
   // `create database` in the helper, and `drop database if exists` at `close` and in the `finally`.
@@ -235,7 +348,7 @@ describe("the private test database", () => {
         expect(await ownerComment(name)).toBeNull();
       }),
     );
-  }, limitFor(6));
+  }, READY_MS + limitFor(6));
 
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
   // `drop database` in the first run of the cleanup block.
@@ -284,7 +397,7 @@ describe("the private test database", () => {
         await probe.close();
       });
     });
-  }, limitFor(3));
+  }, READY_MS + limitFor(3));
 
   test("creates its database without a copy of the files of the template database on PostgreSQL 15 and later", () => {
     const name = `${resourcePrefix()}_probe`;
@@ -293,6 +406,76 @@ describe("the private test database", () => {
     // An older server has no strategy. It copies the files of the template database.
     expect(createDatabaseStatement(name, 140_017)).toBe(`create database "${name}"`);
   });
+
+  test("the wait for the first connection has the time of the start of a server and of one stall of the disk", () => {
+    expect(READY_MS).toBe(20_000 + STALL_MS);
+  });
+
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`. The limit has `READY_MS`: the test does not shorten the wait.
+  test("waits for a server that accepts its first connection late", async () => {
+    const delayed = await serverThatDelaysItsAnswer(server.adminUrl, LATE_MS);
+    try {
+      await withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          const started = Date.now();
+          const database = await createPrivateDatabase({ serverUrl: delayed.url, suffix: "probe" });
+          // The server gave no answer during the first attempt, so the helper tried again.
+          expect(Date.now() - started).toBeGreaterThanOrEqual(LATE_MS);
+          expect(delayed.connections()).toBeGreaterThan(1);
+          expect(await ownerComment(database.name)).toBe(`${OWNER_PREFIX}:${resourcePrefix()}`);
+          // The proxy gives no answer to a second connection, so the helper made the database on the first
+          // connection that the server accepted. The `close` of the database opens a new connection.
+          delayed.answerAll();
+          await database.close();
+          expect(await ownerComment(database.name)).toBeNull();
+        }),
+      );
+    } finally {
+      await delayed.close();
+    }
+  }, READY_MS + limitFor(3));
+
+  test("a server that stays absent gives an error at the end of the wait, and the error says what to do", async () => {
+    const port = await freePort();
+    const serverUrl = `postgresql://postgres@127.0.0.1:${port}/postgres`;
+    await withScratch((dir) =>
+      withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+        const started = Date.now();
+        const outcome = await attempt({ serverUrl, suffix: "probe", readyTimeoutMs: 1_000 });
+        const elapsed = Date.now() - started;
+        expect(outcome).toBeInstanceOf(Error);
+        const error = outcome as Error;
+        expect(error.message).toBe(
+          `The test server ${serverUrl} did not accept a connection in 1000 ms. ` +
+            "Start it, or unset TEST_DATABASE_URL so that the test starts a throwaway cluster from the PostgreSQL server binaries.",
+        );
+        expect(String(error.cause)).toContain(`PostgreSQL is not ready: Error: connect ECONNREFUSED 127.0.0.1:${port}`);
+        // The helper tried until the end of the wait. Its last attempt can last 2 seconds more.
+        expect(elapsed).toBeGreaterThanOrEqual(1_000);
+        expect(elapsed).toBeLessThan(1_000 + 3_000);
+      }),
+    );
+  }, SLOW);
+
+  // The limit has no `READY_MS`: a clock that runs fast makes the wait short.
+  test("with the default wait, a server that stays absent gives its error when that wait passed", async () => {
+    const port = await freePort();
+    const serverUrl = `postgresql://postgres@127.0.0.1:${port}/postgres`;
+    await withFastClock(FAST_CLOCK, () =>
+      withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          const outcome = await attempt({ serverUrl, suffix: "probe" });
+          expect(outcome).toBeInstanceOf(Error);
+          // The server path of the helper has `READY_MS` as its default wait, and the error keeps its guidance.
+          expect((outcome as Error).message).toBe(
+            `The test server ${serverUrl} did not accept a connection in ${READY_MS} ms. ` +
+              "Start it, or unset TEST_DATABASE_URL so that the test starts a throwaway cluster from the PostgreSQL server binaries.",
+          );
+        }),
+      ),
+    );
+  }, SLOW);
 });
 
 /** True when the machine has the PostgreSQL server binaries for a new cluster. */
@@ -310,6 +493,9 @@ for line in {1..30}; do echo "LOG:  line $line"; done
 echo "FATAL:  the fake postmaster cannot start"
 exit 1
 `;
+
+/** A postmaster that never accepts a connection. It has no child process, and SIGINT ends it at once. */
+const POSTMASTER_THAT_SLEEPS = "#!/bin/sh\nexec sleep 60\n";
 
 /**
  * A postmaster that never accepts a connection. Its children stand for the processes of a cluster, and each has
@@ -503,8 +689,39 @@ describe("the throwaway cluster", () => {
         );
       });
     },
-    // Two statements: `create database` and `drop database` at `close`.
-    limitFor(2),
+    // The wait for the first connection of the cluster, and two statements: `create database` and `drop database`
+    // at `close`.
+    READY_MS + limitFor(2),
+  );
+
+  test.skipIf(!HAS_SERVER_BINARIES)(
+    "waits for a cluster that accepts its first connection late",
+    async () => {
+      await withScratch(async (scratch) => {
+        const record = join(scratch, "record");
+        // The postmaster of the machine starts 3 seconds after the helper started its program. No process listens
+        // at the port of the cluster before that, so the first attempts of the helper fail.
+        await withFakeCluster(
+          scratch,
+          { initdb: initdbOfTheMachine(), postgres: postmasterThatRecords(record, `sleep ${LATE_MS / 1_000}\n`) },
+          async (_bin, root) => {
+            const started = Date.now();
+            const database = await createPrivateDatabase({ suffix: "late" });
+            try {
+              expect(Date.now() - started).toBeGreaterThanOrEqual(LATE_MS);
+              expect(database.ownsServer).toBe(true);
+            } finally {
+              await database.close();
+            }
+            // The cluster stopped, and its directory is gone.
+            expect(readdirSync(root)).toEqual([]);
+          },
+        );
+      });
+    },
+    // The wait for the first connection of the cluster, and two statements: `create database` and `drop database`
+    // at `close`.
+    READY_MS + limitFor(2),
   );
 
   test.skipIf(!HAS_SERVER_BINARIES)(
@@ -526,7 +743,8 @@ describe("the throwaway cluster", () => {
         });
       });
     },
-    REAL_CLUSTER_MS,
+    // The wait for the first connection of the cluster is `READY_MS`, and `REAL_CLUSTER_MS` has the rest.
+    READY_MS + REAL_CLUSTER_MS,
   );
 
   test.skipIf(!HAS_SERVER_BINARIES)(
@@ -566,7 +784,8 @@ describe("the throwaway cluster", () => {
         }
       });
     },
-    REAL_CLUSTER_MS,
+    // The wait for the first connection of the cluster is `READY_MS`, and `REAL_CLUSTER_MS` has the rest.
+    READY_MS + REAL_CLUSTER_MS,
   );
 
   test("when initdb fails, the helper removes its directory and the error has the reason", async () => {
@@ -627,6 +846,26 @@ describe("the throwaway cluster", () => {
         expect(processesWith(bin)).toEqual([]);
         expect(processesWith(marker)).toEqual([]);
       }),
+    );
+  }, SLOW);
+
+  // The limit has no `READY_MS`: a clock that runs fast makes the wait short.
+  test("with the default wait, a cluster that never accepts a connection gives its error when that wait passed", async () => {
+    await withFastClock(FAST_CLOCK, async (realNow) =>
+      withScratch((scratch) =>
+        withFakeCluster(scratch, { initdb: INITDB_THAT_MAKES_DIRECTORY, postgres: POSTMASTER_THAT_SLEEPS }, async (_bin, root) => {
+          const started = realNow();
+          const outcome = await attempt({ suffix: "never" });
+          const elapsed = realNow() - started;
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toContain(
+            "The throwaway PostgreSQL cluster does not start. PostgreSQL is not ready: Error: connect ECONNREFUSED 127.0.0.1:",
+          );
+          expect(readdirSync(root)).toEqual([]);
+          // The cluster path of the helper has `READY_MS` as its default wait, so the error came when that wait passed.
+          expect(elapsed).toBeGreaterThanOrEqual(READY_MS / FAST_CLOCK);
+        }),
+      ),
     );
   }, SLOW);
 
