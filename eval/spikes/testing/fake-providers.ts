@@ -63,6 +63,8 @@ export interface FakeCerebrasOptions {
   bucketCapacity?: number;
   /** Time in milliseconds in which an empty token bucket refills. The value 0 makes the account full at each request. */
   refillMs?: number;
+  /** The clock of the token account in milliseconds. The default is the clock of the machine. A test can pass a clock that moves only when the test moves it, so that the refill of the account does not depend on the speed of the machine. */
+  now?: () => number;
   chunkDelayMs?: number;
   /** Time in milliseconds that the server holds the reservation of a response without streaming. The value `Infinity` holds the reservation until `stopHolding` runs. */
   holdMs?: number;
@@ -108,15 +110,16 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
   const holds = new Set<() => void>();
   const models = options.models ?? ["qwen-3.8-27b", "gpt-oss-120b"];
   const state: FakeCerebrasState = { requests: 0, rejected: 0, serverErrors: 0, open: 0, peak: 0, held: 0, failures: [], ignoreEffortNone: false, bodies: [] };
+  const now = options.now ?? (() => performance.now());
   let bucket = capacity;
-  let updatedAt = performance.now();
+  let updatedAt = now();
   let sequence = 0;
 
   const refill = () => {
-    const now = performance.now();
+    const at = now();
     // A refill time of 0 makes the account full at each request.
-    bucket = refillMs > 0 ? Math.min(capacity, bucket + ((now - updatedAt) / refillMs) * capacity) : capacity;
-    updatedAt = now;
+    bucket = refillMs > 0 ? Math.min(capacity, bucket + ((at - updatedAt) / refillMs) * capacity) : capacity;
+    updatedAt = at;
   };
   const rateHeaders = (): Headers => ({
     "x-ratelimit-limit-requests-minute": "450",
