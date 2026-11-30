@@ -1,4 +1,8 @@
+import type { z } from 'zod';
 import type { ApiDepth, MassivelyParallelHarness, OptimizeFor, ReportWriterMode } from '../research/runs/index';
+import type { CreateRunInput } from '../service/index';
+import { safeParseContract } from '../service/validation/errors';
+import { CreateRunInputSchema } from '../service/validation/schemas';
 import { ProblemError } from './problems';
 
 const DEPTHS: Record<ApiDepth, true> = { quick: true, deep: true };
@@ -149,6 +153,27 @@ export function requireIdempotencyKey(request: Request): string {
     throw new ProblemError('bad_request', `Idempotency-Key must be at least ${IDEMPOTENCY_KEY_MIN_LENGTH} characters`);
   }
   return value;
+}
+
+/** Validates a value of a request with a schema of the contract. A value that the schema refuses is a bad request with the issues of the schema. */
+function contractInput<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = safeParseContract(schema, input);
+  if (result.success) return result.data;
+  const { message, issues } = result.error;
+  const [first] = issues;
+  // The problem has `path` when each issue names the same value.
+  const path = first !== undefined && issues.every((issue) => issue.path === first.path) ? first.path : '';
+  throw new ProblemError('bad_request', message, { ...(path === '' ? {} : { path }), issues });
+}
+
+/**
+ * Reads a create request. The checks of the media type, the JSON, the body and the key come first, and then the
+ * schema of the contract checks the request with its defaults. The service receives the trimmed `Idempotency-Key`.
+ */
+export async function readCreateRunInput(request: Request): Promise<CreateRunInput> {
+  const { topic, depth, optimizeFor, harness } = validateCreateRunRequest(await readJsonBody(request));
+  const idempotencyKey = requireIdempotencyKey(request);
+  return contractInput(CreateRunInputSchema, { topic, depth, optimizeFor, harness, idempotencyKey });
 }
 
 function digitsOnly(value: string): number | null {

@@ -27,6 +27,7 @@ import {
   requestFinalize,
   stopResearch,
   transition,
+  type DossierStopReason,
   type Id,
   type ResearchPlan,
   type ResearchRun,
@@ -36,7 +37,6 @@ import {
   type RunRuleError,
   type RunStopReason,
   type RunTransitionResult,
-  type StopReason,
   type TerminalRunStatus,
 } from '../research/runs/index';
 import {
@@ -74,12 +74,13 @@ import type {
 import type { RunIdentity, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
 import { parseContract, safeParseContract } from './validation/errors';
 import { CONTRACT_LIMITS, STORE_LIMITS } from './validation/limits';
-import { CountSchema, IdSchema, ISODateTimeSchema, text } from './validation/primitives';
+import { CountSchema, IdSchema, text } from './validation/primitives';
 import {
   CreateRunInputSchema,
   ReportArtifactSchema,
   RUN_LIFECYCLE_STATUSES,
   RunCapabilitiesSchema,
+  RunCursorSchema,
   RunEventPayloadSchema,
   RunEventSchema,
   RunSnapshotSchema,
@@ -90,8 +91,7 @@ import {
 const PAGE_LIMIT = Object.freeze({ default: 20, max: 100 });
 const PageLimitSchema = z.int().min(1).max(PAGE_LIMIT.max);
 
-const CursorSchema = z.strictObject({ createdAt: ISODateTimeSchema, id: IdSchema });
-const ListRunsInputSchema = z.strictObject({ limit: PageLimitSchema.optional(), cursor: CursorSchema.optional() });
+const ListRunsInputSchema = z.strictObject({ limit: PageLimitSchema.optional(), cursor: RunCursorSchema.optional() });
 const ListEventsInputSchema = z.strictObject({ afterSeq: CountSchema.optional(), limit: PageLimitSchema.optional() });
 // The domain validates the stop reason, the plan and the batch. These schemas check that the use case received an input of the right shape.
 const StopResearchInputSchema = z.strictObject({ reason: z.string() });
@@ -125,8 +125,7 @@ function snapshotOf(view: RunView): RunSnapshot {
     status: run.status,
     ...paramsOf(run),
     limits: limitsOf(run),
-    // The contract has five stop reasons. The validation refuses the sixth reason of the run domain until the contract publishes it.
-    ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason as StopReason }),
+    ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
     eventWatermark: view.eventWatermark,
     findings: [...view.cards],
     createdAt: view.createdAt,
@@ -394,7 +393,7 @@ class DefaultResearchService {
         const { stopReason } = this.parse(FreezeDossierInputSchema, input);
         const { run, ledger } = await this.ledgerOf(tx, runId);
         // The evidence domain validates the stop reason and the time. It reads no clock, so the service passes the time of the freeze.
-        const result = freezeDossier(ledger, { frozenAt: this.identity.now(), stopReason: stopReason as StopReason });
+        const result = freezeDossier(ledger, { frozenAt: this.identity.now(), stopReason: stopReason as DossierStopReason });
         if (!result.success) throw evidenceRefusal(result.error);
         // A second freeze changes nothing and returns the dossier of the first freeze.
         if (result.frozen) await this.commit(tx, run, result.ledger, result.events);

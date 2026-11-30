@@ -4,7 +4,7 @@
     "title": "Deep Sprinter API",
     "summary": "Durable web research runs with streamed findings and one verified Markdown report.",
     "version": "1.0.0",
-    "description": "Deep Sprinter runs durable web research. A client creates a run, follows the progress by polling or by a stream, and reads one verified Markdown report. The web client, a command-line client and other services use this same contract.\n\n## Authentication\n\nEach operation except `GET /healthz` and `GET /v1/openapi.json` requires the API key of the deployment.\n\n- Send the key in the header `Authorization: Bearer <key>`. The deployment sets the key in the variable `DEEP_SPRINTER_API_KEY`.\n- With a configured key, a missing or wrong key gives `401 unauthorized`.\n- Without a configured key, the API is open and each caller is the owner `default`. In production (`NODE_ENV=production`) a key is mandatory. Without a key, each request gives `401 unauthorized`.\n- A caller reads only its own runs. The run of another owner gives `404 not_found`.\n\n## Errors\n\nEach error response is an RFC 9457 problem details document with the media type `application/problem+json`. The body has the members `type`, `title`, `status`, `detail` and `instance`. `instance` is the path of the request. The `type` URI is stable for each error class. The tables below name a class by the last part of its `type` URI.\n\n| Status | `type` | Cause |\n| --- | --- | --- |\n| 400 | `https://durable-researcher.local/problems/bad_request` | Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, unknown route, unknown API version |\n| 400 | `https://durable-researcher.local/problems/harness_unavailable` | The request names a harness, or a `reportWriterMode`, that this deployment cannot run |\n| 401 | `https://durable-researcher.local/problems/unauthorized` | Missing or wrong API key |\n| 404 | `https://durable-researcher.local/problems/not_found` | Unknown run, or run of another owner |\n| 405 | `https://durable-researcher.local/problems/method_not_allowed` | The path exists, but the method is not supported. The header `Allow` lists the supported methods |\n| 409 | `https://durable-researcher.local/problems/conflict` | The `Idempotency-Key` was used with a different request body |\n| 415 | `https://durable-researcher.local/problems/unsupported_media_type` | `Content-Type` is not `application/json` |\n| 500 | `https://durable-researcher.local/problems/internal_error` | Unexpected server failure |\n\n## Harness selection\n\nThis deployment runs the `massively_parallel` harness only. Set `harness.type` to `massively_parallel` in each create request.\n\n- An omitted `harness` selects `campaign_pulses` for every `depth`. With `optimizeFor` `latency` or `quality`, it selects `fixed_team` or `redundant_fanout`. This is the rule of the API that this contract continues. This deployment cannot run these harnesses, so the request gives `400 harness_unavailable`.\n- A harness type that this deployment cannot run also gives `400 harness_unavailable`. The members `harness` and `supportedHarnesses` name the requested type and the types that run here.\n- An unknown `harness.type` gives `400 bad_request`.\n\n## Idempotent creation\n\n`POST /v1/research-runs` requires the header `Idempotency-Key`. The key must have at least 8 characters.\n\n- The key is scoped to the owner and to the request body.\n- The same key with the same body returns the original run. It does not start the run again.\n- The same key with a different body gives `409 conflict`.\n- A replayed create request never restarts an inactive run. To run the research again, send a new key.\n\n## Event cursor\n\nEvent identifiers are per-run sequence numbers. They start at 1 and increase in commit order.\n\n- `after` is an exclusive lower bound on the event `id`. The response has the events with an `id` greater than `after`, in ascending order, up to `limit`.\n- `after` is a non-negative integer. An omitted or empty value means 0.\n- `limit` is an integer from 1 to 100. The default is 20.\n- The response has no next cursor. Pass the `id` of the last event as the next `after`.\n\n## Stream\n\n`GET /v1/research-runs/{id}/stream` returns `text/event-stream`.\n\n- Each event is one frame with the lines `id: <event id>` and `data: <JSON ResearchEvent>`. The `data` value is the same `ResearchEvent` object that the events operation returns. A frame has no `event` line. Read the type from `data.type`.\n- A comment line (`: heartbeat`) keeps the connection open when the run sends no event.\n- To replay, send the identifier of the last applied event in the header `Last-Event-ID` or in the query parameter `after`. Both have the `after` semantics. `after` wins when the request has both. Without a cursor, the stream replays from the first event.\n- The stream sends `run.terminal` as its last event and then closes.\n- Send the API key in the `Authorization` header of a fetch-based client. Never put the key in the query string.\n"
+    "description": "Deep Sprinter runs durable web research. A client creates a run, follows the progress by polling or by a stream, and reads one verified Markdown report. The web client, a command-line client and other services use this same contract.\n\n## Authentication\n\nEach operation except `GET /healthz` and `GET /v1/openapi.json` requires the API key of the deployment.\n\n- Send the key in the header `Authorization: Bearer <key>`. The deployment sets the key in the variable `DEEP_SPRINTER_API_KEY`.\n- With a configured key, a missing or wrong key gives `401 unauthorized`.\n- Without a configured key, the API is open and each caller is the owner `default`. In production (`NODE_ENV=production`) a key is mandatory. Without a key, each request gives `401 unauthorized`.\n- A caller reads only its own runs. The run of another owner gives `404 not_found`.\n\n## Errors\n\nEach error response is an RFC 9457 problem details document with the media type `application/problem+json`. The body has the members `type`, `title`, `status`, `detail` and `instance`. `instance` is the path of the request. The `type` URI is stable for each error class. The tables below name a class by the last part of its `type` URI. A `400 bad_request` response can also have the members `path`, `issues` and `minimum` of the schema `BadRequestProblem`. A `500 internal_error` response can also have the member `issues` of the schema `InternalErrorProblem`, when a result of the service does not agree with the contract.\n\n| Status | `type` | Cause |\n| --- | --- | --- |\n| 400 | `https://durable-researcher.local/problems/bad_request` | Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, unknown route, unknown API version |\n| 400 | `https://durable-researcher.local/problems/harness_unavailable` | The request names a harness, or a `reportWriterMode`, that this deployment cannot run |\n| 401 | `https://durable-researcher.local/problems/unauthorized` | Missing or wrong API key |\n| 404 | `https://durable-researcher.local/problems/not_found` | Unknown run, or run of another owner |\n| 405 | `https://durable-researcher.local/problems/method_not_allowed` | The path exists, but the method is not supported. The header `Allow` lists the supported methods |\n| 409 | `https://durable-researcher.local/problems/conflict` | The `Idempotency-Key` was used with a different request body |\n| 415 | `https://durable-researcher.local/problems/unsupported_media_type` | `Content-Type` is not `application/json` |\n| 500 | `https://durable-researcher.local/problems/internal_error` | Unexpected server failure, or a result of the service that does not agree with the contract |\n\n## Harness selection\n\nThis deployment runs the `massively_parallel` harness only. Set `harness.type` to `massively_parallel` in each create request.\n\n- An omitted `harness` selects `campaign_pulses` for every `depth`. With `optimizeFor` `latency` or `quality`, it selects `fixed_team` or `redundant_fanout`. This is the rule of the API that this contract continues. This deployment cannot run these harnesses, so the request gives `400 harness_unavailable`.\n- A harness type that this deployment cannot run also gives `400 harness_unavailable`. The members `harness` and `supportedHarnesses` name the requested type and the types that run here.\n- An unknown `harness.type` gives `400 bad_request`.\n\n## Idempotent creation\n\n`POST /v1/research-runs` requires the header `Idempotency-Key`. The key must have at least 8 characters.\n\n- The key is scoped to the owner and to the request body.\n- The same key with the same body returns the original run. It does not start the run again.\n- The same key with a different body gives `409 conflict`.\n- A replayed create request never restarts an inactive run. To run the research again, send a new key.\n\n## Event cursor\n\nEvent identifiers are per-run sequence numbers. They start at 1 and increase in commit order.\n\n- `after` is an exclusive lower bound on the event `id`. The response has the events with an `id` greater than `after`, in ascending order, up to `limit`.\n- `after` is a non-negative integer. An omitted or empty value means 0.\n- `limit` is an integer from 1 to 100. The default is 20.\n- The response has no next cursor. Pass the `id` of the last event as the next `after`.\n\n## Stream\n\n`GET /v1/research-runs/{id}/stream` returns `text/event-stream`.\n\n- Each event is one frame with the lines `id: <event id>` and `data: <JSON ResearchEvent>`. The `data` value is the same `ResearchEvent` object that the events operation returns. A frame has no `event` line. Read the type from `data.type`.\n- A comment line (`: heartbeat`) keeps the connection open when the run sends no event.\n- To replay, send the identifier of the last applied event in the header `Last-Event-ID` or in the query parameter `after`. Both have the `after` semantics. `after` wins when the request has both. Without a cursor, the stream replays from the first event.\n- The stream sends `run.terminal` as its last event and then closes.\n- Send the API key in the `Authorization` header of a fetch-based client. Never put the key in the query string.\n"
   },
   "servers": [
     {
@@ -621,7 +621,7 @@
         }
       },
       "BadRequestProblem": {
-        "description": "Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, unknown route, or unknown API version.",
+        "description": "Invalid or unknown field, invalid parameter, missing `Idempotency-Key`, a limit that cannot cover the minimum work, unknown route, or unknown API version.",
         "allOf": [
           { "$ref": "#/components/schemas/ProblemDetails" },
           {
@@ -629,7 +629,28 @@
             "properties": {
               "type": { "const": "https://durable-researcher.local/problems/bad_request" },
               "title": { "const": "Bad Request" },
-              "status": { "const": 400 }
+              "status": { "const": 400 },
+              "path": {
+                "type": "string",
+                "description": "Location of the rejected value, for example `harness.maxCostUsd` or `cursor`. The member is absent when the error is not about one value."
+              },
+              "issues": {
+                "type": "array",
+                "description": "The values that a contract schema refused in the request. The member is absent when the error names no value of a schema.",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "reason", "message"],
+                  "properties": {
+                    "path": { "type": "string", "description": "Location of the rejected value. It is an empty string for the whole value." },
+                    "reason": { "type": "string", "description": "Stable reason code, for example `blank_text` or `too_big`." },
+                    "message": { "type": "string", "description": "Explanation of the rejected value." }
+                  }
+                }
+              },
+              "minimum": {
+                "type": "number",
+                "description": "The least value that the service accepts. The member is present when a limit cannot cover the minimum work."
+              }
             }
           }
         ]
@@ -737,7 +758,20 @@
             "properties": {
               "type": { "const": "https://durable-researcher.local/problems/internal_error" },
               "title": { "const": "Internal Error" },
-              "status": { "const": 500 }
+              "status": { "const": 500 },
+              "issues": {
+                "type": "array",
+                "description": "The values that a contract schema refused in a result of the service. The member is absent when the failure is of another kind.",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "reason", "message"],
+                  "properties": {
+                    "path": { "type": "string", "description": "Location of the refused value in the result." },
+                    "reason": { "type": "string", "description": "Stable reason code." },
+                    "message": { "type": "string", "description": "Explanation of the refused value." }
+                  }
+                }
+              }
             }
           }
         ]
@@ -873,8 +907,8 @@
       },
       "StopReason": {
         "type": "string",
-        "enum": ["sufficient", "deadline", "budget", "user_finalize", "degraded"],
-        "description": "Why the research stopped. `sufficient`: the coverage is adequate. `deadline`: the time limit ended. `budget`: the spend limit ended. `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result."
+        "enum": ["sufficient", "low_expected_value", "deadline", "budget", "user_finalize", "degraded"],
+        "description": "Why the research stopped. `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer. `deadline`: the time limit ended. `budget`: the spend limit ended. `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result."
       },
       "RunLimits": {
         "type": "object",

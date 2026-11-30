@@ -1180,8 +1180,8 @@ describe('stop reasons: acceptance 8', () => {
 
   test('the stop reasons of a run are the stable values of the specification', () => {
     expect([...RUN_STOP_REASONS]).toEqual(['sufficient', 'low_expected_value', 'deadline', 'budget', 'user_finalize', 'degraded']);
-    // The stop reasons that the contract publishes are a part of them.
-    for (const reason of STOP_REASONS) expect(RUN_STOP_REASONS.includes(reason as RunStopReason), reason).toBe(true);
+    // The contract publishes each stop reason of a run.
+    expect([...STOP_REASONS]).toEqual([...RUN_STOP_REASONS]);
     const inSchema: string[] = [...STOP_REASONS];
     const inOpenapi: string[] = openapiDocument.components.schemas.StopReason.enum;
     expect(inSchema.sort()).toEqual(inOpenapi.sort());

@@ -1,3 +1,12 @@
+import type {
+  ApiResearchEvent,
+  ApiResearchEvents,
+  ApiResearchRun,
+  ApiResearchRunList,
+  ApiResearchRunReport,
+  ApiSource,
+  ApiSourceList,
+} from '../../src/api/responses';
 import type { FindingCard, SourceSnapshot, Visual } from '../../src/research/evidence/index';
 import type { ReportArtifact } from '../../src/research/reports/index';
 import type { RunCapabilities } from '../../src/research/runs/index';
@@ -203,3 +212,123 @@ export const createRunInputFixture: CreateRunInput = {
   ...createRunPayloadFixture,
   idempotencyKey: '4f9d2c7a-8e1b-4c3a-9d6f-2b7e5a1c8d40',
 };
+
+const RUN_PATH = `/v1/research-runs/${RUN_ID}`;
+const RUN_LINKS = {
+  self: RUN_PATH,
+  report: `${RUN_PATH}/report`,
+  sources: `${RUN_PATH}/sources`,
+  events: `${RUN_PATH}/events`,
+  stream: `${RUN_PATH}/stream`,
+};
+
+/**
+ * `ResearchRun` in the published document: a run that waits for its research. It has no event, so it has no phase.
+ * Each nullable member is `null`, so that the sweep of the tests can replace each other member with `null`.
+ */
+export const apiRunFixture: ApiResearchRun = {
+  id: RUN_ID,
+  kind: 'massively_parallel',
+  status: 'queued',
+  phase: null,
+  topic: runSnapshotFixture.topic,
+  params: {
+    topic: runSnapshotFixture.topic,
+    depth: runSnapshotFixture.depth,
+    optimizeFor: runSnapshotFixture.optimizeFor,
+    harness: runSnapshotFixture.harness,
+  },
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+  stopReason: null,
+  eventWatermark: 0,
+  findings: [],
+  stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+  limits: runSnapshotFixture.limits,
+  links: RUN_LINKS,
+};
+
+/** The same run while it researches: it has a phase, stats and cards at its event watermark. */
+export const apiRunningRunFixture: ApiResearchRun = {
+  ...apiRunFixture,
+  status: 'running',
+  phase: 'investigating',
+  updatedAt: '2026-11-27T12:37:08.500Z',
+  eventWatermark: runSnapshotFixture.eventWatermark,
+  findings: runSnapshotFixture.findings,
+  stats: { activeBranches: 6, sourcesExamined: 14, findings: 3 },
+};
+
+/** `ResearchRunList` in the published document: the last page has no cursor for a next page. */
+export const apiRunListFixture: ApiResearchRunList = { data: [apiRunFixture], nextCursor: null };
+
+/** `Source` in the published document: the metadata of the source. The reference to the captured content stays in the service. */
+export const apiSourceFixture: ApiSource = {
+  id: sourceSnapshotFixture.id,
+  runId: RUN_ID,
+  url: sourceSnapshotFixture.url,
+  canonicalUrl: sourceSnapshotFixture.canonicalUrl,
+  title: sourceSnapshotFixture.title,
+  retrievedAt: TIMESTAMP,
+  publishedAt: sourceSnapshotFixture.publishedAt,
+  provider: sourceSnapshotFixture.provider,
+  captureType: sourceSnapshotFixture.captureType,
+  contentHash: sourceSnapshotFixture.contentHash,
+  independenceGroup: sourceSnapshotFixture.independenceGroup,
+};
+
+export const apiSourceListFixture: ApiSourceList = { data: [apiSourceFixture] };
+
+/** `ResearchRunReport` in the published document: the run has no report. */
+export const apiReportFixture: ApiResearchRunReport = {
+  id: RUN_ID,
+  status: 'finalizing',
+  report: null,
+  verificationStatus: null,
+  links: RUN_LINKS,
+};
+
+/** One valid public event for every event type. Each one is the event of `runEventFixtures` in the public envelope. */
+export const apiEventFixtures: Record<RunEventPayload['type'], ApiResearchEvent> = {
+  'run.started': { id: 1, runId: RUN_ID, type: 'run.started', payload: { startedAt: TIMESTAMP }, createdAt: TIMESTAMP },
+  'run.phase': { id: 2, runId: RUN_ID, type: 'run.phase', payload: { phase: 'investigating' }, createdAt: TIMESTAMP },
+  'run.stats': {
+    id: 3,
+    runId: RUN_ID,
+    type: 'run.stats',
+    payload: { activeBranches: 6, sourcesExamined: 14, findings: 3 },
+    createdAt: TIMESTAMP,
+  },
+  'finding.upserted': {
+    id: 4,
+    runId: RUN_ID,
+    type: 'finding.upserted',
+    payload: { finding: findingCardFixtures.chart },
+    createdAt: TIMESTAMP,
+  },
+  'finding.removed': {
+    id: 5,
+    runId: RUN_ID,
+    type: 'finding.removed',
+    payload: { findingId: 'finding_cost_dispute', version: 2 },
+    createdAt: TIMESTAMP,
+  },
+  'report.started': { id: 6, runId: RUN_ID, type: 'report.started', payload: { version: 1 }, createdAt: TIMESTAMP },
+  'report.delta': {
+    id: 7,
+    runId: RUN_ID,
+    type: 'report.delta',
+    payload: { version: 1, offset: 0, text: '# Deep research cost\n\n' },
+    createdAt: TIMESTAMP,
+  },
+  'report.completed': {
+    id: 8,
+    runId: RUN_ID,
+    type: 'report.completed',
+    payload: { artifactId: 'report_0b7f3c2a', version: 1, revised: true, verificationStatus: 'verified' },
+    createdAt: TIMESTAMP,
+  },
+  'run.terminal': { id: 9, runId: RUN_ID, type: 'run.terminal', payload: { status: 'completed' }, createdAt: TIMESTAMP },
+};
+
+export const apiEventsFixture: ApiResearchEvents = { data: Object.values(apiEventFixtures) };
