@@ -6,6 +6,42 @@
 - Keep finding data in the public contract and json-render mapping in the web client. The API and worker can run without the web client.
 - Open questions for implementation include stream behavior through the deployment proxy and schema parity between the client and API. See the [research notes](/notes/deep-sprinter-api-architecture.md).
 
+### Development setup
+
+Verified on 2026-11-27 (T001), on 2026-11-28 (T090) and on 2026-11-29 (T093 and T094). The [development setup research notes](/notes/deep-sprinter-dev-setup.md) have the commands, the probes and the open questions.
+
+Setup and quickstart, 2026-11-27 (T001):
+
+- The system PostgreSQL 16 cluster owns `127.0.0.1:5432`. No task of Deep Sprinter started it, so it stays running. Do not stop it.
+- The compose database publishes `127.0.0.1:${POSTGRES_PORT:-}:5432`. An empty `POSTGRES_PORT` makes Docker select a free port on the loopback interface. `docker compose port postgres 5432` prints that host port.
+- `bun test` starts the Bun test runner. It does not run the `test` script of `package.json`. `bun run test` runs the script. For that reason, the quickstart and CI (continuous integration) use `bun run test`.
+- `web` is a separate Bun package with its own lockfile, `web/bun.lock`. `bun install --frozen-lockfile --cwd web` installs it from the root directory.
+
+Listen address of the API (application programming interface), 2026-11-28 (T090):
+
+- Since T090, `src/api/index.ts` passes `hostname` to `Bun.serve`. `HOST` sets the listen address, and an empty `HOST` gives `127.0.0.1`. `PORT` sets the port, and the default is `3001`. The start-up log line is `deep-sprinter API listening on` and then `server.url.origin`.
+- Bun 1.4.4 without a `hostname` option binds each IPv4 interface. `ss -ltnH` shows `*:PORT`. `server.hostname` reports `localhost` in that case, so `server.url` does not prove the address of the socket.
+- An empty `hostname` also binds each interface. A probe with `process.env.HOST ?? '127.0.0.1'` put the socket on `*` when `HOST` was empty. For that reason the entry point uses `||` and not `??`, and one configuration of the test has `HOST=''`.
+- Bun 1.4.4 reads no variable `HOST` or `HOSTNAME` for `Bun.serve`. The entry point reads `HOST` itself.
+- `server.url.origin` names the requested address in each form: `http://127.0.0.1:PORT`, `http://0.0.0.0:PORT`, `http://127.0.0.2:PORT`, `http://[::]:PORT` and `http://[::1]:PORT`.
+- `tests/api.listen.test.ts` has 9 tests in 3 configurations: the default configuration, an empty `HOST`, and `HOST=127.0.0.2`. Each configuration proves three things: the start-up line, the answer of `/healthz` on the address of that line, and the socket table of the port. The test proves the start-up line and the socket table on Linux. Only Linux has `ss` and `127.0.0.2`, so the other platforms skip the tests that need them.
+
+Test database, 2026-11-29 (T093):
+
+- `.env.example` has a line for `TEST_DATABASE_URL` directly after the line for `DATABASE_URL`. The two variables take the same value: the Compose database of the quickstart.
+- `bun run test` reads the variable from `.env`. It creates and drops its test databases on that server, so the machine needs no PostgreSQL server binaries.
+- To use the server binaries of the machine, remove the line or set an empty value. The tests then start a throwaway cluster.
+
+Typecheck, 2026-11-29 (T094):
+
+- `bun run typecheck` at the root runs `tsc --noEmit` for `src`, `tests`, `spikes` and `eval`. Then it runs the typecheck of `web`.
+- Before T094, the root command checked only the files of `src` and `tests`. It also checked two files of the spike, because `tests/persistence.test.ts` imports one of them.
+- The two spike directories have their own `tsconfig.json` for editors: `./node_modules/.bin/tsc --noEmit -p spikes/absurd-coordinator/tsconfig.json` and the same command with `eval/spikes/tsconfig.json`.
+- `include` of the root `tsconfig.json` names directories by hand. A new directory with TypeScript needs an entry there.
+- `include` matches `.ts` files only. A file with another TypeScript extension is in the root check only when an included file imports it.
+- `out/` in a spike directory is local trial output. The root typecheck does not read it.
+- `bun test` runs the tests without a type check.
+
 ### Benchmark design
 
 - Reuse Durable Researcher's evaluator and add an HTTP runner for Deep Sprinter. Keep report generation and grading as separate stages. The upstream revision passed 125 offline tests. [Evaluation harness](https://github.com/nibzard/durable-researcher/tree/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/eval)
@@ -30,7 +66,7 @@
 Checked on 2026-11-27 at revision `6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840`. The [upstream inventory](docs/upstream-inventory.md) records the pin and each `spec.md` §10.1 path with its tests and treatment. It also records the `/v1` behavior and the evaluation baseline. The check was static. No upstream file was copied.
 
 - The source repository is `steel-experiments/durable-researcher`. `nibzard/durable-researcher` is its fork. `spec.md` §10.2 states the reverse. Both serve the same commit.
-- All 16 paths of `spec.md` §10.1 exist at the pin. The treatment today is reference only, except for the datasets.
+- All 16 paths of `spec.md` §10.1 exist at the pin. The treatment on 2026-11-27 was reference only, except for the datasets. The decision of T003 on that day permits a copy or an adaptation with the attribution that it names. See [Decision of 2026-11-27](#decision-of-2026-11-27).
 - The default harness through the upstream API is `campaign_pulses` for every depth. The deep case of the selector applies only to direct service calls.
 - The upstream bearer key maps each caller to one owner, `default`. A foreign owner gets 404.
 
@@ -61,7 +97,7 @@ Other differences that the table does not list:
 - `internal_error`: upstream returns the raw error message in `detail`. The contract returns the fixed text `Unexpected error` and writes the cause to the log.
 - Run body: the contract has no `campaignId` and no `links.pulses`. It adds `phase`, `eventWatermark`, `findings`, `stats`, `limits`, `timings` and `coverage`. `usage` adds `reportedCostUsd` and `pendingReservationCostUsd`.
 - Source: the contract has no `contentRef`.
-- Pending operations: ten operations answer `501 not_implemented` until tasks T015 and T016 connect them to the service. The contract does not publish this class.
+- Pending operations: ten operations answer `501 not_implemented` until tasks T015 and T016 connect them to the service. The contract does not publish this class. Update of 2026-11-30 (T015): nine of the ten answer with the data of the research service. They answer `501 not_implemented` only when the handler has no research service. The stream waits for T016.
 
 Evaluation facts, for T030, T031, T032 and T043. The full data is in inventory section 7.
 
@@ -73,15 +109,27 @@ Evaluation facts, for T030, T031, T032 and T043. The full data is in inventory s
 
 ### Upstream licensing and attribution
 
-Checked on 2026-11-27. Commands, counts and open questions are in the [licensing research notes](/notes/deep-sprinter-licensing.md). Task T003 holds the operator decision.
+Checked on 2026-11-27. Commands, counts and open questions are in the [licensing research notes](/notes/deep-sprinter-licensing.md). The decision of T003 is in the part [Decision of 2026-11-27](#decision-of-2026-11-27) below.
 
 - Upstream code has no license grant in writing. At revision `6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840` the `README.md` ends with `## License` and the word `MIT` only. No `LICENSE`, `COPYING` or `NOTICE` file exists on any of the 21 branches. The `package.json` has no `license` field, and GitHub reports no license. [README](https://github.com/nibzard/durable-researcher/blob/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/README.md#L350-L352) · [Package manifest](https://github.com/nibzard/durable-researcher/blob/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/package.json) · [License endpoint](https://api.github.com/repos/nibzard/durable-researcher/license)
 - No copyright holder is named. The source repository belongs to the `steel-experiments` organization ("Steel Labs"). GitHub user `nibzard` is the only contributor. `nibzard/durable-researcher` is a fork with an identical tree. [Source repository](https://github.com/steel-experiments/durable-researcher) · [Fork](https://github.com/nibzard/durable-researcher)
 - The datasets are safe to use now. DRACO is under the MIT license with "Copyright 2026 Perplexity AI, Inc." [DRACO license](https://huggingface.co/datasets/perplexity-ai/draco/blob/ce076749809027649ebd331bcb70f42bf720d387/LICENSE). ResearchRubrics declares the MIT license on its Hugging Face card and in its GitHub `LICENSE` file. The copyright line in that file is a placeholder. [ResearchRubrics card](https://huggingface.co/datasets/ScaleAI/researchrubrics/blob/85de3115053d1453ed612caacf4a405edc1ad756/README.md) · [ResearchRubrics license](https://github.com/scaleapi/researchrubrics/blob/2dc80e2d4c38ddd80439517c259d93c6954b193f/LICENSE). Download both datasets from Hugging Face at the pinned revisions and keep the notices.
-- The stored outputs wait for the operator: 208 verdict files, 211 reports, 5 usage sidecars and the four `modegolden` tasks. They are part of the upstream repository. [Verdicts](https://github.com/nibzard/durable-researcher/tree/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/eval/results) · [Reports](https://github.com/nibzard/durable-researcher/tree/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/eval/responses). Cite the published scores and read these files in place.
-- Copying or adapting upstream code, prompts, tests or the evaluator also waits for the operator. A root `LICENSE` file waits too. Until then, read upstream as a reference and write independent code from the written behavior.
-- Safe now without that decision: reading and citing upstream, and using the two datasets. Running the unmodified upstream checkout outside this repository for local benchmarking is also safe now. Commit no upstream file.
+- The stored outputs stay out of this repository: 208 verdict files, 211 reports, 5 usage sidecars and the four `modegolden` tasks. The decision of 2026-11-27 made that rule. They are part of the upstream repository. [Verdicts](https://github.com/nibzard/durable-researcher/tree/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/eval/results) · [Reports](https://github.com/nibzard/durable-researcher/tree/6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840/eval/responses). Cite the published scores and read these files in place.
+- Copying or adapting upstream code, prompts, tests or the evaluator is permitted since the decision of 2026-11-27, with the attribution that the decision names. Independent code written from the behavior is preferred. A root `LICENSE` file still waits for T083 in Milestone 4. Its default values are MIT, 2026 and `Deep Sprinter authors` (T088).
+- Reading and citing upstream, and using the two datasets, are safe. Running the unmodified upstream checkout outside this repository for local benchmarking is also safe. Commit no stored output. Give each committed copy or adaptation the attribution of the decision.
 - Three drafts that are not published are in `docs/attribution/`. They are a license text, an attribution notice and an inquiry to the upstream maintainer. Task T003 uses the inquiry. Task T083 uses the license and notice drafts.
+
+#### Decision of 2026-11-27
+
+T003 made the decision on 2026-11-27. The delegate of the operator made each point on that day under a written authorization of the operator, and the operator can overrule each one. The record is the section [Operator decision (2026-11-27)](/notes/deep-sprinter-licensing.md#operator-decision-2026-11-27) of the licensing research notes. The record is not legal advice.
+
+- License grant. Deep Sprinter relies on the declaration in the upstream `README.md` as the license grant. The declaration is at revision `6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840`. So the license of the upstream material is MIT.
+- Commercial redistribution is permitted under the MIT terms, with the attribution below.
+- Attribution. Part 2 (variant B) of `docs/attribution/notice-draft.md` comes first, and then the full MIT license text. The notice names both repositories and the revision.
+- Code, prompts, tests and the evaluator. A copy or an adaptation is permitted with that attribution. Independent code written from the behavior is preferred.
+- Stored outputs. They stay out of this repository: 208 verdict files, 211 reports, 5 usage sidecars and the 4 `modegolden` tasks. Read them in place. Run the unmodified upstream checkout outside this repository for benchmarking.
+- License of Deep Sprinter. The license, the year and the copyright holder are on T088 as default values for T083: MIT, 2026 and `Deep Sprinter authors`.
+- Limits of the record. A line in a `README.md` is a weaker record than a license file with a copyright line, and the upstream owner can correct the declaration later. The inquiry to the upstream maintainer in `docs/attribution/upstream-inquiry-draft.md` is not sent. A written confirmation replaces this decision with written evidence.
 
 ### Hosted provider measurement
 
@@ -111,7 +159,7 @@ Capacity, errors and price.
 - At admission, the account reserves the prompt estimate plus the completion limit, up to 16,384 tokens. An omitted limit also reserves 16,384 tokens. Send a small `max_completion_tokens` on each call.
 - A burst of 256 requests on 32 streams got 140 answers with HTTP 200 and 116 answers with HTTP 429. A 429 answer has the code `token_quota_exceeded` and `retry-after` of 59 or 60 seconds.
 - A request that the API rejects after admission keeps its reservation. After three such requests, the account was full again about 18 seconds later. Validate the request fields and the schema on the client before a call.
-- Jev answers arrive in 174 to 186 ms at p50 and in 194 to 250 ms at p95. This holds up to 32 streams. A batch of three questions in one request has the same latency.
+- Jev answers arrive in 167 to 186 ms at p50 and in 180 to 250 ms at p95. The range covers the 17 measured groups and holds up to 32 streams. Without the four groups on 4 streams, the range is 174 to 186 ms at p50. At p95 it is 194 to 250 ms. The groups on 4 streams for judge and for score were faster: 173 / 200 and 167 / 180. A batch of three questions in one request has the same latency. T007 corrected the range on 2026-11-28.
 - The live prices on 2026-11-27 are $0.99 per million Qwen input tokens and $1.49 per million Qwen output tokens. Jev costs $0.042 per million input tokens. These rates are 1.5 to 2 times the illustrative Qwen rates of `spec.md` §12.2.
 
 Assumptions of `spec.md` that the measurement confirmed or showed as incomplete.
@@ -175,7 +223,11 @@ Test database of the spike.
 - `TEST_DATABASE_URL` names a PostgreSQL server on the same machine for the private database of the test. `bun run test` reads the variable from the `.env` file, and an exported variable has priority. With the variable, the test creates and drops its database on that server and needs no PostgreSQL server binaries. The compose database of the quickstart is one option. [Bun environment variables](https://bun.com/docs/runtime/environment-variables)
 - The test refuses a server on another host before it connects. It reads the host with `pg`, so the `host` parameter of the URL and `PGHOST` cannot avoid the check.
 - The cleanup of an interrupted test runs `spikes/absurd-coordinator/testing/drop-database.ts` with Bun. It needs no `psql`. `testing/pg.test.ts` has thirteen tests: five for the private database and its cleanup, and eight for the throwaway cluster. So `bun run test` at the root runs 22 spike tests.
-- `.github/workflows/ci.yml` starts a PostgreSQL 17 service and sets `TEST_DATABASE_URL`. The steps of the workflow passed in a local rehearsal in a clean checkout. GitHub Actions did not run the workflow on 2026-11-27.
+- The throwaway cluster has no Unix socket. A Unix socket path has a limit of 107 bytes in Linux. The directory of the cluster is under `SPIKE_TMPDIR` or `TMPDIR`. With the option `-k`, PostgreSQL 16.15 stopped with `FATAL: could not create any Unix-domain sockets` under a path of 281 characters. The test then failed after 20 seconds with `PostgreSQL is not ready: Error: connect ECONNREFUSED`. The helper now starts the cluster with `-c unix_socket_directories=`, and the tests connect through `127.0.0.1`. The cluster needs that option or `-k`. Without an option, PostgreSQL uses `/var/run/postgresql`, and the user of the test cannot write there.
+- The helper stops the cluster with SIGINT, the fast shutdown of PostgreSQL. SIGTERM is a smart shutdown: the postmaster waits for each client. With two connected clients, the postmaster ran for more than 5 seconds after SIGTERM. With SIGINT, the postmaster and its 7 child processes ended in 54 milliseconds. The postmaster stops its children, so the helper does not look for them.
+- When the cluster does not start, the helper stops it and removes its directory. The error has the last 20 lines of the log of the postmaster. The wait for the first connection ends at once when the postmaster ends. Before the change, a cluster that did not start gave an error only after 20 seconds. That error had only `ECONNREFUSED`, and the directory of the cluster stayed. Source: `/notes/2026-11-28-t101-throwaway-cluster-unix-socket.md`.
+- `.github/workflows/ci.yml` starts a PostgreSQL 17 service and sets `TEST_DATABASE_URL`. The steps of the workflow passed in a local rehearsal in a clean checkout. GitHub Actions did not run the workflow on 2026-11-27. No run existed for the line of this run before 2026-11-29.
+- On 2026-11-29, the workflow `CI` ran on GitHub Actions for commit `3be909a` of the line and passed at about 13:03 UTC (run 46265286039, job `verify` in 1 minute 25 seconds), after a push to `main`. The run for `be78a5e` (run 46265974798) also passed. GitHub Actions also ran the workflow for the bootstrap commit `0889907` on 2026-11-27 at 09:31:44 UTC (run 45974459889, `success`). The runs print one warning about `actions/checkout@v4` and Node.js 20. T026 owns that change. [First run](https://github.com/nibzard/deep-sprinter/actions/runs/46265286039). Record: `/notes/2026-11-29-push-to-main-ci-run.md`.
 - Bun 1.4.4 prints no line for a test that passes. The lines `N pass` and `N fail`, the line `Ran N tests across M files`, and the exit code show the result of a run. A check that needs a `(pass)` line fails for each passing run.
 - The private database has `synchronous_commit` off, as the throwaway cluster has. A commit then returns without a wait for the write-ahead log on the disk. With the setting `on`, one terminal round came 1954 ms after the deadline on a loaded machine, and the limit is 1000 ms. In the same hour, a monitor of the host disk measured fsync waits of 1.9 to 5.1 seconds, and the statement log of the database container showed a commit of 2680 ms. In a private test container with a delay of 1500 ms on each flush of the log, the deadline scenario gave these results. Without the setting, the terminal round came 5053 to 9536 ms after the deadline in 3 rounds. With the setting, it came 17 to 113 ms after the deadline in 6 rounds. With the setting, the two spike test files passed on that server. [PostgreSQL: synchronous_commit](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)
 - Absurd stores the result of a handler after the commit of its last round. A test that reads the state of a task must wait for the exit of the process. The test of the coalesced completions read the state too early in 3 of 6 runs on the compose database. It now waits for the exit of the node. Its assertions did not change.
@@ -183,6 +235,7 @@ Test database of the spike.
 - When a test ends at its limit, Bun 1.4.4 sends SIGTERM to each process that the test file started and that still runs. It prints `killed N dangling process`. When the file starts its own cluster, that process is the postmaster. SIGTERM is the smart shutdown of PostgreSQL. The server then refuses each new connection with `the database system is shutting down`. So one test that waits too long makes each later test of the file fail also. Two experiments of 2026-11-29 show the signal and its effect. Record: `/notes/2026-11-29-t100-private-database-tests-disk-stall.md`. [PostgreSQL: Shutting down the server](https://www.postgresql.org/docs/17/server-shutdown.html)
 - `create database` has the strategy `wal_log` on PostgreSQL 15 and later, and that strategy is the default. The server writes the template database block by block to the write-ahead log. It copies no file, and the creation forces no checkpoint. The strategy `file_copy` forces a checkpoint before and after the creation. A server before 15 has no strategy, and it copies the files. `createPrivateDatabase` sends `with strategy = wal_log` on PostgreSQL 15 and later. The clause has no parentheses: PostgreSQL refuses `with (strategy = wal_log)` with the code `42601`. In a probe with an emulated stall of 3 s on each checkpoint, the creation with `file_copy` took 6027 ms, and the creation with `wal_log` took 12 ms. [PostgreSQL: CREATE DATABASE](https://www.postgresql.org/docs/17/sql-createdatabase.html)
 - When a statement fails after the throwaway cluster started, `createPrivateDatabase` stops the cluster with a fast shutdown and removes its directory. The error is the error of the statement. When the stop fails, the helper reports the reason on `console.error`. The error is still the error of the statement. Before 2026-11-29, the cluster stayed up with its directory in that case.
+- `tests/persistence.test.ts` has the same limit for a stall of the disk since 2026-11-29. Its five tests that create a database with `createPrivateDatabase` have the limit `limitFor(3)`: `SLOW` plus three times `STALL_MS`, which is 240000 ms. The three statements are `create database`, the drop of a database that an interrupted run left, and the drop at `close`. The hook `beforeAll` has `SETUP + 2 * STALL_MS`, which is 300000 ms, and the hook `afterAll` has `SETUP + STALL_MS`, which is 240000 ms. In an emulation of that stall, with 60 s on each forced checkpoint, the base revision timed out after 60000 ms in its first test of this kind and ended with 5 pass and 78 fail of 83 tests. The new limits pass 83 of 83 tests in 366 s on the clusters that the file starts, in 366 s on PostgreSQL 16.15 and in 370 s on PostgreSQL 17.12 in Docker. With six databases that an interrupted run left on the server, each test waits two times and passes in about 120 s. Record: `/notes/2026-11-29-t106-persistence-tests-disk-stall.md`.
 
 Assumptions of `spec.md` §7.1 that the spike confirmed or showed as incomplete.
 
@@ -195,6 +248,21 @@ Assumptions of `spec.md` §7.1 that the spike confirmed or showed as incomplete.
 - Not needed for PostgreSQL writes: `spec.md` §7.1 asks for a transactional outbox wherever an enqueue and an application write cannot share a transaction. `bindToConnection` puts the spawn in the application transaction. An outbox is needed only for writes outside PostgreSQL.
 - Missing in `spec.md` §7.1: a fence for a coordinator that lost its lease. `ctx.heartbeat()` does not check the holder of the claim.
 - Missing in `spec.md` §7.1: each crash uses one attempt of the task, the claim timeout sets the recovery time, and `fatalOnLeaseTimeout` stops the worker process by default.
+
+### Shared worker pools (T022)
+
+Built on 2026-11-29 (task T022). The tests and the probes of T022 support the ten facts below. The mutation check of T022 did not run on its final code. The [research note](/notes/2026-11-29-t022-worker-pools.md) has the sources and the commands.
+
+- One `Absurd` client serves one queue in each process. The five queues have the names of the five task types. A process makes a queue only when `absurd.list_queues()` does not have it, and under one advisory lock. `absurd.create_queue` runs `create index if not exists` on each table of the queue also when the queue exists. That statement takes a shared lock on the table. A process that starts while workers run can then deadlock with a worker (40P01). Measured on 2026-11-29: the old start gave 4 deadlocks in 200 rounds, and the new start passed 150 rounds with 0 failures.
+- `ctx.awaitEvent` and `ctx.sleepUntil` of `absurd-sdk` 0.5.1 end the invocation when the event or the time is not there. Absurd starts the handler again at the wake. Each start is a new invocation: it takes the epoch, sends a heartbeat and reads the committed state. A handler keeps no state in a closure after its first wait.
+- The coordinator goes on in a new task after 50 rounds. The count starts at the wake generation that the admission of the task stored. A count from the start of the handler never reaches the limit, because each wait starts the handler again.
+- A wait puts the Absurd run to `sleeping`, and `absurd.extend_claim` then raises `Run "…" is not currently running in queue "…"`. That refusal is not an error of the database. The lease of the handler ends without a warning when a heartbeat meets it.
+- A handler ends the record of its task before Absurd completes the task of its queue. A test that reads the state of Absurd waits for both.
+- The branch job makes one passage for each search result. A result above 1,000 characters gives a source with no passage.
+- A setting that a process gives to an SDK needs a test of the wiring. Each handler of the worker sends its heartbeats, so a run ends well with `fatalOnLeaseTimeout: true`, with a wrong timeout of a claim or with a wrong concurrency. A test reads the options that each worker got (`spyOn` on `startWorker` of the client).
+- A close that reports an error must still end the connections of the process. The handle of the worker awaited the close of the pools and then the end of the pool. A rejection of the first call left the second out. The end is now in a `finally`.
+- A handler that ends the run in one transaction must end its own record in that transaction. The reconciler closes each open record of an ended run with `run_terminal`. A record that the handler ends after its transaction is open for a pass of the reconciler in between. In the loops of the tests, it came one time in 90 runs.
+- `bun test --bail` stops at the first test that fails and then runs no `afterAll` hook. The file of the tests of the worker cleans its processes in `afterEach`, so no process stays. Its private database stays on the server until the next run makes its own.
 
 ### V1 API contract
 
@@ -227,25 +295,25 @@ Layout:
 - `src/api/schemas.ts` validates the create request, the `Idempotency-Key`, `after` and `limit`. The validators are hand-written, because Zod is not installed at this revision (task T008 is blocked).
 - `src/api/problems.ts` has the error classes and writes the RFC 9457 body.
 - `src/api/auth.ts` has the bearer key boundary. The key is in the variable `DEEP_SPRINTER_API_KEY`. Without a key the API is open, and the owner is `default`. In production, a missing key refuses each request with 401.
-- `src/api/routes.ts` has one handler for each operation. `/healthz`, `/v1/openapi.json` and `/v1/capabilities` are complete. Each other handler validates the request and then answers `501 not_implemented`.
+- `src/api/routes.ts` has one handler for each operation. `/healthz`, `/v1/openapi.json` and `/v1/capabilities` are complete. Each other handler validates the request and then answers `501 not_implemented`. Correction of 2026-11-30 (T015): nine handlers answer with the data of the research service, and they answer `501 not_implemented` only when the handler has no research service. `/v1/capabilities` returns the capabilities of the service when the handler has a service. Only the stream always answers `501 not_implemented`.
 
 Evidence:
 
 - `tests/api.openapi.test.ts` has 37 tests. They check the structure of the document, each endpoint of the table, the parity of the document with the router, the error classes, the authentication and the request rules. A request that follows the document reaches the handler of each operation.
 - The test reads the contract through HTTP and through the document. From `src/api` it imports only `createApiHandler` with the options `apiKey` and `environment`, `API_OPERATIONS`, `PROBLEM_STATUS`, `ProblemError` and `problemResponse`. It does not import the request validators. For that reason it stays green when tasks T015 and T016 connect the handlers and change the validators. It also tolerates the removal of the class `not_implemented`.
 - 25 deliberate defects in the contract and in the code each made at least one test fail. Examples are a removed header, a changed limit, a removed operation and a plain 404 for an unknown route.
-- One defect is not in that count: a changed default of `limit`. No test can see the default before a handler returns a page. Task T015 must prove the defaults through HTTP.
+- One defect is not in that count: a changed default of `limit`. No test can see the default before a handler returns a page. Task T015 must prove the defaults through HTTP. T015 proved the defaults on 2026-11-30, in `tests/api.http.test.ts`.
 - The official OpenAPI 3.1 schema (version 2022-10-07) reports no error for the document. Each example agrees with the schema next to it. The check used Python `jsonschema` 4.10.3 in isolated mode on 2026-11-27. [OpenAPI 3.1 schema](https://spec.openapis.org/oas/3.1/schema/2022-10-07)
 - `tsc --noEmit` passes.
 
-Staging of the run type. Five members of `ResearchRun` are optional: `usage`, `deadlineAt`, `limits`, `timings` and `coverage`. The service returns their data in task T025. The adapter omits a member until the service has its data. It does not return a zero or a placeholder.
+Staging of the run type. Five members of `ResearchRun` are optional: `usage`, `deadlineAt`, `limits`, `timings` and `coverage`. The service returns their data in task T025. The adapter omits a member until the service has its data. It does not return a zero or a placeholder. Update of 2026-11-30 (T015): each run response has `limits`. The other four members wait for T025.
 
 Work for later tasks:
 
-- T014: the run snapshot must return the effective configuration (`topic`, `depth`, `optimizeFor`, `harness`). `params` is a required member of `ResearchRun`, and events do not carry these values. The request hash of the idempotency key covers the same values.
-- T015: replace each `throw notImplemented(...)` in `src/api/routes.ts`, except the stream. Pass `principal.ownerId` to each service call. Map the application statuses to the public `status`. Read `stats` and `phase` from the events up to `eventWatermark`, so that the snapshot stays consistent. Map the typed error for an unavailable writer mode to `harness_unavailable`. Prove the defaults through HTTP: `limit` 20, `depth` `quick`, `optimizeFor` `balanced` and a trimmed `topic`. Keep `tests/api.openapi.test.ts` green when the contract changes. The planned write paths of T015 do not contain that file.
+- T014 (done on 2026-11-29): the run snapshot must return the effective configuration (`topic`, `depth`, `optimizeFor`, `harness`). `params` is a required member of `ResearchRun`, and events do not carry these values. The request hash of the idempotency key covers the same values.
+- T015 (done on 2026-11-30): replace each `throw notImplemented(...)` in `src/api/routes.ts`, except the stream. Pass `principal.ownerId` to each service call. Map the application statuses to the public `status`. Read `stats` and `phase` from the events up to `eventWatermark`, so that the snapshot stays consistent. Map the typed error for an unavailable writer mode to `harness_unavailable`. Prove the defaults through HTTP: `limit` 20, `depth` `quick`, `optimizeFor` `balanced` and a trimmed `topic`. Keep `tests/api.openapi.test.ts` green when the contract changes. The planned write paths of T015 do not contain that file.
 - T016: implement the stream as the document describes it. Each frame has the lines `id:` and `data:` and no `event:` line. `after` wins over `Last-Event-ID`. The stream is the last pending handler. Remove the class `not_implemented` and the function `notImplemented` with it. The planned write paths of T016 do not contain `tests/api.openapi.test.ts`.
-- After T015 and T025: return `usage`, `deadlineAt`, `limits`, `timings` and `coverage` in each run response, and make the five members required. No task after T025 has `src/api` in its planned write paths. `GET /v1/capabilities` must also return the capabilities of the service (acceptance 7 of T025). At this revision the handler returns the constant `DEFAULT_CAPABILITIES`.
+- After T015 and T025: return `usage`, `deadlineAt`, `limits`, `timings` and `coverage` in each run response, and make the five members required. No task after T025 has `src/api` in its planned write paths. `GET /v1/capabilities` must also return the capabilities of the service (acceptance 7 of T025). At this revision the handler returns the constant `DEFAULT_CAPABILITIES`. Correction of 2026-11-30 (T015): the item waits for T025 for four members: `usage`, `deadlineAt`, `timings` and `coverage`. Each run response has `limits` since T015. `GET /v1/capabilities` returns the capabilities of the service when the handler has a service.
 - T026: the README and `.env.example` must document `DEEP_SPRINTER_API_KEY`. Acceptance 4 needs a JSON Schema validator for OpenAPI 3.1 in `bun test`. The package has no dependency for it.
 - T027: import `src/api/openapi.json` to derive the client types.
 
@@ -253,7 +321,7 @@ Open questions:
 
 - The test suite has no JSON Schema validator, because the package has no dependency for it. `bun test` does not compare the examples of the document with their schemas. Task T026 needs this check for its acceptance 4.
 - Stream behavior through the deployment proxy is open. See the [API architecture research notes](/notes/deep-sprinter-api-architecture.md).
-- The Zod schemas of task T008 and the document describe the same public types. No test compares the two.
+- The Zod schemas of task T008 and the document describe the same public types. No test compares the two. Update of 2026-11-30 (T015): three tests in the block "published OpenAPI document" of `tests/contracts.validation.test.ts` compare the members of each public response type with the members of the document. The same tests prove that the shared objects of a public run are the schemas of the service. The other schemas of T008 are not the subject of these tests.
 
 ### Verify command
 
@@ -317,7 +385,7 @@ Evidence:
 
 Work for later tasks:
 
-- T014 and T025: change the schema, the fixture and the test in one change when `RunSnapshot` gets a member. Validate the result of a use case with `parseContract` before the service returns it.
+- T014 (done on 2026-11-29) and T025: change the schema, the fixture and the test in one change when `RunSnapshot` gets a member. Validate the result of a use case with `parseContract` before the service returns it. T014 changed the three together for the effective configuration of the snapshot, and each use case validates its result before the service returns it. T025 does the same for the budget members.
 - T015: apply the defaults of a create request before `CreateRunInputSchema`. Map a `ContractValidationError` to `400 bad_request` for a request and to `500 internal_error` for a response.
 - T013: each column of PostgreSQL must accept at least the limit of `CONTRACT_LIMITS`. One code point is one character for PostgreSQL.
 - T017: `url` and `canonicalUrl` of a fixture source and of a local corpus source must be an absolute `http` or `https` URL. A path or a `file:` URL does not pass.
@@ -638,6 +706,85 @@ Open questions:
 - The account reserves the estimate of the prompt plus the limit of the completion, and 16,384 tokens at the most for the limit (T004). A call of the hard reasoning reserves 8,192 tokens and its prompt. The limit of 150,000 tokens a minute admits at most 18 such calls at once, and fewer with a longer prompt.
 - The header `x-ratelimit-remaining-tokens-hour` stated about 45,000,000 in each of the four answers. The header `x-ratelimit-limit-tokens-hour` states 9,000,000. One of the two headers has another meaning, so do not compute the use of the hour from the two.
 
+### Report writers
+
+Built on 2026-11-29 (task T024). `src/providers/writing` has the report writers of spec.md §5.3: the `default` writer on the research model of the run, and the optional `sota` writer on the frontier model of the deployment. The writer receives the frozen dossier as a context with a citation index, and it streams one Markdown report with citations in the form `[S1]`. A fake model that writes text answers each test. The adapter of Cerebras talks to a fake server on the loopback interface, and no test reaches another host. The live smoke used a synthetic dossier. The [research note](/notes/2026-11-29-t024-report-writers.md) has the sources, the commands and the evidence.
+
+Layout:
+
+- `src/providers/writing/context.ts` has `writerContextOf` and `writerContextBlocks`: the `WriterContext` and its blocks of data.
+- `src/providers/writing/prompts.ts` has `WRITER_RULES`, `WRITER_SYSTEM`, `writerTask` and `writerMessages`.
+- `src/providers/writing/limits.ts` has `WRITER_BUDGETS` and `desiredWords`.
+- `src/providers/writing/writer.ts` has `reportChunksOf` and `createModelReportWriter`.
+- `src/providers/writing/report.ts` has `writeReport`: the draft and the artifact of one call of a writer.
+- `src/providers/writing/selection.ts` has `reportWritersOf` and `selectReportWriter`.
+- `src/providers/index.ts` has the ports `TextModel`, `TextRequest`, `WriterDraft` and `ReportWriter`, and `caller.stream` is in `src/providers/call.ts`.
+- `src/research/reports/citations.ts` has `checkUrls` and `withoutTrailingPunctuation`. `src/research/reports/fallback.ts` has `claimLinksByClaim`.
+- `tests/writers.test.ts` has 89 tests. `tests/reports.test.ts` has 9 tests on the addresses that a writer wrote.
+
+Decisions:
+
+- `TextModel` has `provider`, `model`, the optional `version` and `streamText(request, context)`. The adapter of Cerebras has `streamText` since T024. The request has no `response_format`.
+- The `default` writer is `createModelReportWriter(research)`. The research model of Cerebras has the text call `streamText` since T024. The request of that call has no `response_format`. It reads `delta.content` of the stream.
+- The `sota` writer is `createModelReportWriter(frontier)` on any `TextModel`. No adapter of a hosted frontier provider exists. A deployment that names a frontier writer needs that adapter.
+- `reportWritersOf(policy, { research, frontier })` makes the writers of a process. `selectReportWriter(writers, run.configuration.writer)` gives the writer of the selection of a run. The process writes with no other model after a restart.
+- Fast sends the effort `low` and 4,096 completion tokens. Deep sends the effort `medium` and 12,288 completion tokens. The desired output is 1,000 to 2,500 tokens for Fast and 2,500 to 6,000 tokens for Deep. The instructions ask for 750 to 1,900 words and for 1,900 to 4,500 words.
+- The context of the writer has a budget of 150,000 characters, which is about 50K tokens. The contested claims are always in the context. The tables, the calculations and the unresolved items take at most one half of the budget, or as much as the contested claims took when those took more than one half. The findings take the rest of the budget in the order of the dossier. A part that the budget cut states how many items stayed out.
+- The citation index of the context is a subset of the index of the dossier. `sourcesFromDossier(dossier)` gives the identifiers. A draft that cites an identifier outside the index gives `unknown_citation`.
+- Each piece of the model is one `ReportChunk`. The `offset` counts Unicode code points from the start of the draft. `reportChunksOf` is the only place that makes the chunks.
+- The instructions have 11 rules. They ask for a title as a heading of level 1, for the sections `Executive summary` and `Direct answer`, and for citations in the form `[S1]`. They forbid a link, an autolink and a bare address. Each recommendation starts with "Recommendation:". The structure of the report follows the question.
+- The stream goes through `caller.stream`. Each piece passes through one slot to the consumer. The attempt stays `pending` until the consumer reads the last piece. When the signal fires, the record keeps the usage that the provider stated before.
+- A writer that stops after it wrote text gives a `partial` artifact. The report states that the writing was interrupted. A writer that wrote no text gives a failure without a report.
+- `buildReportArtifact` refuses an address that is not the address of a captured source. The error is `unknown_url`. The citations are checked first.
+- A call of a writer records the operation `synthesize` in the attempt ledger. The table `provider_attempts` of migration `0001` refuses that operation on PostgreSQL until a migration adds it.
+
+The live smoke of 2026-11-29, from 07:59 to 08:01 UTC. The worker sent 4 requests to the deployed model `qwen-3.8-27b`, with temperature 0.2 and a stream. Each answer had HTTP 200 and the finish reason `stop`. Each call had one request. The 4 calls cost 27,275 micro-USD in estimate, which is $0.027. The dossier is synthetic, so its passages are not from the web.
+
+| Run | Mode | `reasoning_effort` | `max_completion_tokens` | Prompt tokens, estimate / reported | Completion tokens (reasoning) | Chunks | Time to the first chunk / to the end |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Fast | low | 4,096 | 3,174 / 2,648 | 1,667 (311) | 132 | 602 / 1,268 ms |
+| 1 | Deep | medium | 12,288 | 3,174 / 2,623 | 3,997 (698) | 326 | 614 / 2,247 ms |
+| 2 | Fast | low | 4,096 | 3,218 / 2,674 | 2,052 (348) | 161 | 524 / 1,328 ms |
+| 2 | Deep | medium | 12,288 | 3,218 / 2,649 | 3,548 (585) | 300 | 530 / 2,026 ms |
+
+- Run 1 used the first form of the instructions, and run 2 used the final form. The Fast report of run 1 had 28 citations, with none in its executive summary and none in its direct answer. The instructions then got a rule for the two sections. The Fast report of run 2 had 44 citations, with 10 in the executive summary and 5 in the direct answer.
+- Each of the 4 drafts gave a `verified` artifact. Each cites the 10 sources of the citation index. Each draft starts with two line breaks before its title, and the artifact starts with the title.
+- The stream gave 201 to 203 chunks in one second, with 45.1 to 48.9 code points in a chunk.
+- The estimate of the prompt stayed above the tokens that the provider reported. It was 20 to 21 percent higher in the 4 calls.
+
+Parts that remain unverified. Each item needs more calls to the live application programming interface (API).
+
+- A truncated draft, a 429, a 5xx and a cut stream on the live API, in answer to a request of the text call. The tests use scripted streams.
+- The `sota` writer on a hosted frontier model. The tests use a fake frontier model, and no adapter of a frontier provider exists.
+- The latency and the length of the report with a real dossier. The smoke used one synthetic dossier with 2,674 prompt tokens.
+- The budgets of the writer. One sample exists for each mode.
+
+Evidence:
+
+- `tests/writers.test.ts` has 89 tests in 8 groups. `tests/reports.test.ts`, `tests/providers.test.ts` and `tests/providers.cerebras.test.ts` pass with it: 524 tests and 11,566 calls of `expect()`.
+- `bun run verify` passed on the tree of this result merged with the tip `3be909a` of the run. It ran 1,614 tests in 64 seconds with Docker Compose, and in 59 seconds with a private cluster.
+- The record of the smoke is in `evidence/earlier-session/live` and `evidence/earlier-session/live-2` in the directory of the work session of the attempt of T024.
+
+Work for later tasks:
+
+- T023: the coordinator calls `selectReportWriter` and `writeReport`, and it publishes each chunk as a `report.delta` event. The ledger of PostgreSQL refuses the operation `synthesize` until a migration adds it.
+- T027: a `report.delta` event has the number of the draft in `version`. A new number starts a new draft.
+- T041: the context of the writer follows the order of the dossier. No rank exists.
+- T061 and T066: the frontier writer and the local writer need an adapter that implements `TextModel`.
+
+### Jev decision adapter
+
+Built on 2026-11-29 (task T034). The [research note](/notes/2026-11-29-t034-jev-decision-adapter.md) has the sources, the commands and the open questions.
+
+- `src/providers/jev` has the hosted Jev decision adapter for the endpoint `POST /v1/systemone` of TypeSafe since 2026-11-29. `src/providers/decisions` has the types of the decisions, the deterministic filters and the fallback. `tests/providers.jev.test.ts` has 128 tests.
+- One request holds one state and several questions. The provider answers a batch in the time of one question: a batch of 100 questions answered in 199.9 ms on 2026-11-29.
+- The alias `jev-latest` answers with the model `jev-1.14.0`. A threshold applies only when the `model` of the response is the version of the calibration.
+- The thresholds are not calibrated. Each decision type has 0.7. On the 834 answers of T004, 226 judgments (27.1 percent) are uncertain at that threshold, and 67 of the 134 scores are uncertain.
+- When the decision provider fails, a rule in code makes the judgment when it can. Three judgments then go to the research model: the relation of a passage to a claim, the entailment of a citation, and the correctness of a pivotal answer. The fallback skips the other judgments. A run has at most 8 calls to the research model for that.
+- The records of the fallback are in the memory of a worker process. The attempts of the research model are in the ledger of providers.
+- The rule that finds a contradiction knows two forms only: a clause that denies the claim, and a clause with the same subject words where each statement states a number that the other lacks. Its result is a candidate for a verification, and not a verdict.
+- The estimate of the tokens of a request stays above each measured count: a fixed part of 256 tokens, one token for 3 ASCII characters that are not digits, and 2 tokens for a digit or for a character of another script.
+
 ### Exa search adapter and retrieval policy
 
 Built on 2026-11-29 and on 2026-11-30 (task T036). `src/providers/exa` has the complementary search adapter of spec.md §4.4 for Exa. `src/providers/retrieval` has the retrieval policy of spec.md §4.4. The policy selects the search provider of a query, it bounds the new attempts after a failure, and it removes the repetitions after retrieval. The worker makes the policy in `makeProviders`, and its branch job calls `retrieve`. The same result closes two findings on the adapter of Parallel. A link that an extraction could not read has a typed status. The request of an extraction bounds the content of each page. The third finding (the form of the request and its fast mode) is a decision: the request to Parallel keeps one query and no `objective`, and each search of a branch is in the mode `fast`. No test reaches a network. No call went to the API of Exa, because the environment had no `EXA_API_KEY`. T037 provides the key, and T038 validates the contract on the live API. The [research notes on Exa and on the retrieval policy](/notes/2026-11-30-t036-exa-and-retrieval-policy.md) have the sources, the commands and the open questions.
@@ -768,3 +915,295 @@ Open questions:
 - The request to Parallel keeps one query and no `objective`. The two forms share 44% to 53% of their links, and no sample has a label of relevance. A change of `SearchRequest` needs a measurement with labels.
 - A repetition is an exact text at two links. A copy with small changes is not a repetition for the policy. The independence group of the evidence domain (T040) covers that case.
 - The adapter reads the rate limit of Exa from no header. The documentation states no header of a quota, so a scheduler must count the calls itself.
+
+## 2026-11-28
+
+### Run domain
+
+Built on 2026-11-28 (task T010). The numbers below are those of that day.
+
+Decisions:
+
+- `src/research/runs` is pure domain code. It reads no file, no network and no clock. Its one import from outside the directory is `CONTRACT_LIMITS` from `src/service/validation/limits.ts`, which imports nothing.
+- A run has the statuses `queued`, `researching`, `synthesizing` and `verifying`, and then one terminal status: `completed`, `partial`, `failed` or `cancelled`. A client can cancel a run in each status that is not terminal. `researching` cannot change to `partial`, because a partial result needs a report. `queued` cannot change to `failed`.
+- A terminal run is frozen. Each transition gives `terminal_immutable`. A change to the status that the run already has changes nothing, so a durable replay can apply an event two times.
+- A run changes to `synthesizing` only with a stop reason (`stopResearch`). The stop reason is written once.
+- A retry of a terminal run is a new queued run with `retryOfRunId`. The earlier run does not change. The retry passes admission again.
+- Admission (`admitRun`) checks a create request in a fixed order: owner, request, topic, mode, `optimizeFor`, harness, tuning values, writer mode, cost limit, wall clock, research deadline. Each rejection has a stable `code` and a `path`. A limit that is too low also has `minimum`, the least accepted value.
+- The topic rule of admission is the topic rule of the contract. The length counts Unicode code points, and a topic without a visible character is not valid.
+- Each effective limit is the lower of the preset value and the value of the client. A value that the client omits gives the preset value. The research deadline also leaves the time for synthesis and verification inside the wall clock.
+- Admission rejects a limit that cannot cover the minimum work and the finalization reserve. The least wall clock is the minimum research time plus the time budget for synthesis and verification. The least cost is the minimum research cost plus the estimated synthesis of the selected writer plus the estimated verification. The cost compares in micro-dollars.
+- The run stores its request and its configuration (the research model, the writer mode with its model, the effective limits and the calibration settings) as sealed objects.
+- The domain has six stop reasons: `sufficient`, `low_expected_value`, `deadline`, `budget`, `user_finalize` and `degraded`. The contract publishes five of them. It has no `low_expected_value`.
+- `RunPolicy` has the writer modes, the research model, the SOTA writer model, the calibration settings and optional ceilings by mode. The default writer uses the research model. The `sota` writer needs a model in `frontier` of the policy.
+
+Evidence:
+
+- `tests/runs.test.ts` has 143 tests for the 8 acceptance items of T010. Types in that file make `bun run typecheck` fail when a status, a stop reason or the input of the service drifts apart from the domain.
+- A mutation check changed one rule at a time in the four files of the domain. Each of the 142 changes made at least one test fail.
+- The ceiling limits of the presets equal the example of `/v1/capabilities` in `src/api/openapi.json` and `capabilitiesFixture.limits`. A test compares the three sources.
+- The record is the [research note of T010](/notes/2026-11-28-t010-run-domain.md).
+
+Work for later tasks:
+
+- T014: the service calls `admitRun`, `requestFinalize`, `cancelRun`, `stopResearch` and `transition`. It builds `RunPolicy` from the deployment configuration and supplies the identifier and the creation time of a new run. The service has no second copy of a rule. The HTTP API of spec.md §8.3 has no retry endpoint. `retryRun` is in the domain for a later use case.
+- T015: the contract gets a stop reason for low expected value, or the specification defines a conversion at the boundary of the dossier. Until then, the adapter cannot return a run with `low_expected_value`.
+- T025 and T059: the values `minimumResearchMs`, `minimumResearchCostUsd`, `synthesisCostUsd` and `verificationCostUsd` in `presets.ts` are proposals. Tune them with measured prices and latencies, and change the tables `LEAST_COST` and `LEAST_WALL_CLOCK` in `tests/runs.test.ts` in the same result.
+
+Open questions:
+
+- A cancelled run has no stop reason. The contract has no value for a cancel action.
+- A run can fail only from `researching`. A queued run that cannot start must pass through `researching`.
+- `DEFAULT_CAPABILITIES` in `src/api/index.ts` is a copy of the ceiling limits of the presets (acceptance 3 of T096).
+
+Later results:
+
+- 2026-11-29, T014: the research service calls `admitRun`, `requestFinalize`, `cancelRun`, `stopResearch` and `transition`. See the section "Research service".
+- 2026-11-30, T015: the contract has six stop reasons. `low_expected_value` is a reason of a run and not of a dossier. The type `DossierStopReason` has the other five.
+
+### Report domain
+
+Built on 2026-11-28 (task T012). The numbers below are those of that day.
+
+Decisions:
+
+- `src/research/reports` is pure domain code. It reads no file, no network and no clock. Its one import of a value from outside the directory is `CONTRACT_LIMITS` from `src/service/validation/limits.ts`. The run domain and the evidence domain supply types only.
+- The `offset` of a chunk of a draft counts Unicode code points from the start of the draft. `reassembleDraft` takes the chunks in any order. A chunk that the draft already has changes nothing, so a replay gives the same text. A gap, an overlap with other text and a chunk of another version are errors.
+- A draft has one of four statuses: `unverified`, `pending`, `verified` and `partial`. A draft is `verified` only when the result of the pass is finished, no material unsupported claim is open, each citation resolves and the text is complete. The contract publishes `verified` and `partial` only. An artifact of an `unverified` or `pending` draft is `partial` and has the label `unverified`.
+- A fallback report has the label `degraded`. It is `verified` only after the same citation checks that a report of a writer passes.
+- A citation is `S` and a number without a leading zero, in brackets: `[S1]`. A group, a range or a lowercase form resolves to no source. A bracket in code is text.
+- `buildReportArtifact` gives an artifact only when each citation resolves (`unknown_citation`) and at least one citation exists (`no_citations`). A complete draft has a section `Executive summary` and a section `Direct answer` with text (`missing_section`).
+- The title is the first heading of level 1 that is not a required section. Without such a heading, the question is the title.
+- The report domain writes the sections `Caveats`, `Coverage limitation`, `Sources` and `Research date`. It removes the sections `Sources`, `Source list`, `References`, `Bibliography` and `Research date` of the writer. The source list has each cited source one time, in the order of its number.
+- A report states a coverage limitation when the writing was interrupted, or when the research stopped for `deadline`, `budget`, `user_finalize` or `degraded`.
+- Each line that the report domain writes is plain text. Inline markup stays text, and a URL stays text.
+
+Evidence:
+
+- `tests/reports.test.ts` has 61 tests for the 5 acceptance items of T012. One test builds 196 artifacts from all the combinations of origin, completion, result and stop reason.
+- A mutation check changed one rule at a time in the seven files of the domain. Each of the 324 changes made at least one test fail.
+- The record is the [research note of T012](/notes/2026-11-28-t012-report-domain.md).
+
+Work for later tasks:
+
+- T024: the instructions of the writer follow the contract of the report domain. The writer adapter yields chunks with offsets in code points and makes the draft with `draftFromChunks`. It builds the artifact with `buildReportArtifact` only.
+- T016: a batch of `report.delta` sends each chunk unchanged, and the contract names the unit of the offset.
+- T027: the reducer of the web client counts the offsets in code points.
+- T023: the terminal status of a run agrees with its final report.
+
+Open questions:
+
+- The report domain has no rule for a URL that the writer model wrote and that is not the URL of a captured source.
+- The scan of Markdown does not recognize an indented code block, a setext heading and an HTML heading.
+- The citation checks of Milestone 1 are in `citationVerification`. The claim checks of `research.verify` arrive with T042.
+
+Later results:
+
+- 2026-11-29, T024: the writer adapter yields chunks with offsets in code points. It makes the draft with `draftFromChunks` and builds the artifact with `buildReportArtifact`. See the section "Report writers".
+- 2026-11-29, T024: the report domain refuses an address that is not the address of a captured source. The error is `unknown_url`. That closes the first open question above.
+
+### Evidence domain
+
+Built on 2026-11-28 (task T011). The numbers below are those of that day.
+
+Decisions:
+
+- `src/research/evidence` is pure domain code. It reads no file, no network and no clock. Its imports from outside the directory are `CONTRACT_LIMITS` from `src/service/validation/limits.ts` and types from `src/research/runs/index`.
+- A run has one evidence ledger. `appendBatch` appends the sources, the passages and the raw candidate claims of one branch worker. Only `consolidate` changes the canonical claims. `freezeDossier` makes the dossier of version 1, and no contribution changes it after the freeze.
+- A claim is identified by its normalized text (no whitespace at the ends, one space for each run of whitespace, lower case). Only an exact match merges. The lexical similarity proposes candidates for a semantic check and merges nothing. The decision provider makes that check.
+- Statements that differ in date, value, unit, denominator, negation, entity or geography stay separate claims.
+- The replay of a batch changes nothing. A batch identifier that the ledger applied gives `duplicate`. A source is its canonical link with its content hash. A passage is its source, its page and its normalized text. A branch stores a candidate claim once.
+- A passage must occur in the captured content of its source. Only whitespace can differ. A rejected passage rejects each candidate claim that cites it and no other claim.
+- The status of a claim is `refuted`, `contested`, `supported` or `open`. The same excerpt of more than 40 UTF-16 code units counts once on all hosts. Two independent sources of tier `primary` or `secondary` give high support, unless the newest source is more than 5 years old.
+- Incompatible claims get one contradiction group with the passages that make them incompatible. The ledger averages nothing. A group keeps its identifier while it grows, and no identifier names two groups in a run.
+- `consolidate` compares each value of its result with the ledger. A change can come without a card event: a link that gets one more candidate claim, or a new value of a factor of the rank.
+- The rank of a finding card is the sum of four weighted factors: novelty, materiality, diversity and support. A refuted claim has no card. A changed claim updates its card in place with the next version.
+- The citation index of a frozen dossier is `citations[i]` with the identifier `S<i + 1>` for `sources[i]`. The report domain gives the same identifiers.
+- Each length and each offset of the domain counts Unicode code points, as the contract does. The 40-unit rule of the independence key counts UTF-16 code units, as the upstream ledger does.
+
+Evidence:
+
+- `tests/evidence.test.ts` has 194 tests for the 9 acceptance items of T011 and for the rules of the upstream ledger. Types in that file make `bun run typecheck` fail when a type of the domain drifts apart from the contract.
+- A mutation check changed one rule at a time in the nine files of the domain. Each of the 312 changes made at least one named test fail.
+- The record is the [research note of T011](/notes/2026-11-28-t011-evidence-domain.md).
+
+Work for later tasks:
+
+- T013: the tables of the evidence use the identity keys of the ledger. The ledger and the card events of one consolidation commit in one transaction.
+- T014: the application operations for evidence call `appendBatch`, `setPlan`, `consolidate` and `freezeDossier`. The service copies no rule of the domain, and it sets `cardLimit` at the creation of the ledger.
+- T018: the `quote` and the text of a claim of an extraction answer follow the rules and the bounds of the ledger.
+- T023: the coordinator runs the consolidation for a group of batches. Its cost grows with the size of the ledger. A result that arrives after the freeze is for diagnostics only.
+- T040: `independenceGroup` of a source snapshot makes the independence group. `proposeMergeCandidates` proposes pairs and merges nothing.
+
+Open questions:
+
+- The interface `ResearchDossier` of spec.md section 6 lists neither `contradictionGroups` nor `citations`.
+- `independenceGroup` of a source snapshot is not part of the independence key (T040).
+- Each identifier of the ledger follows the commit order of the batches. The identifier of a contradiction group follows the commit order of the consolidations.
+
+Later results:
+
+- 2026-11-28, T102: section 6 of `spec.md` lists `contradictionGroupIds`, `contradictionGroups` and `citations` as required members of the dossier. The types in `src/research/evidence/types.ts` have the three members as optional until T104.
+- 2026-11-28, T013, and 2026-11-29, T014: the store on PostgreSQL and the research service put the domain to use. See the sections "Store on PostgreSQL" and "Research service".
+
+### Provider adapters
+
+Verified on 2026-11-28 by T017. The adapters are in `src/providers`. Source: the [research note of T017](/notes/2026-11-28-t017-provider-adapters.md).
+
+- `SearchProvider.search` and `extract` take the `CallContext` as the second argument, and not a signal that spec.md §9 shows. The context has the deadline, the signal, the run, the task, the trace and the reservation of the call.
+- Each call of each adapter goes through `createProviderCaller`. It checks the `CallContext`, records the attempt and its reservation in the ledger before the call, ends the call at the earlier one of the deadline of the stage and the limit of the adapter, and records the outcome, the usage and the charge after the call. An adapter does not retry, queue or schedule.
+- Each adapter throws a `ProviderError` with one of seven codes: `invalid_input`, `invalid_context`, `cancelled`, `timeout`, `invalid_response`, `ledger_unavailable` and `adapter_error`. Only `timeout` is retryable, and the scheduler decides.
+- A charge is `reported`, `estimated`, `uncertain` or `none`. A reported charge replaces an estimate. A call that reached the provider and stated no charge keeps its reservation as an uncertain charge. `UsageSummary` keeps reported charges, estimates, uncertain charges and pending reservations apart. Each amount is an integer count of micro-USD.
+- Each source snapshot passes `SourceSnapshotSchema`. A link must be an absolute http or https link without a user name or a password.
+- `createFixtureProviders` gives deterministic adapters for a fixture set. The set has an answerable question, an ambiguous question and a question with insufficient evidence. The mode is labeled `FIXTURE MODE: stored test fixtures, not live providers`, and it throws `FixtureModeRefusedError` in production.
+- The clock of the fixture mode stays at 2026-11-27T12:00:00.000Z. A test or a process that measures time with another clock passes that clock with the option `now`, and it gives the same clock to each adapter that it combines.
+- `createLocalCorpusSearchProvider` reads a corpus from memory and makes no network call. Its calls reserve zero.
+- `InMemoryProviderAttemptLedger` loses its records at a restart.
+- Update of 2026-11-28 (T019): `ProviderErrorCode` has four more codes: `provider_rejected`, `authentication_failed`, `rate_limited` and `provider_unavailable`. `ProviderError` has the member `retryAfterMs`. The retryable codes are `timeout`, `rate_limited` and `provider_unavailable`.
+- Update of 2026-11-29 (T024): `createProviderCaller` also has `stream` for a call that streams its answer. The attempt stays `pending` until the consumer reads the last piece.
+
+### Store on PostgreSQL
+
+T013 made the schema, the migrations and the repositories of Deep Sprinter on PostgreSQL on 2026-11-28. The store is in `src/persistence`. The research note is [the note of T013 on the store](/notes/2026-11-28-t013-persistence.md).
+
+- `bun run db:migrate` applies the migrations of `src/persistence/migrations`. Run it before the API and before each worker starts. The command is safe to repeat, and one run is one transaction. A change of the schema is a new file with a new number. The command stops with an error when a migration that the database applied has another checksum.
+- `0001_initial_schema.sql` makes 15 tables and one sequence. `0002_absurd_0.5.1.sql` is a byte-for-byte copy of `spikes/absurd-coordinator/schema/absurd-0.5.1.sql`, with the SHA-256 `9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc`. After the migrations, `absurd.get_schema_version()` returns `0.5.1`, and `absurd.queues` is the only table of Absurd.
+- Each table has `owner_id`. `PostgresStore.open(pool)` is the store of the system, and it reads each run. `store.forOwner(ownerId)` is the store of one owner. Each statement receives the owner as `$1`.
+- Each writer of a run takes the lock of the run row first (`runs.lock`). The sequence of the events and the sequence of the completions are columns of the run row. So they have no gap, and a reader misses no event. Write the evidence and its public events in one `store.transaction`.
+- An error of the store is a `PersistenceError` with a stable code: `not_found`, `conflict`, `too_large`, `invalid` or `unavailable`. Select the answer with the code, and not with the text of the message.
+- The full text of a source is in the table `source_contents` only. One capture has at most 1,048,576 bytes. `refuseSecrets` in `src/persistence/guards.ts` stops a secret or a prompt before the store writes a limit, a configuration or the input of a task.
+- `PostgresProviderAttemptLedger` has the operations and the records of `InMemoryProviderAttemptLedger`. An attempt that is `pending` after a restart of the process stays `pending` with its reservation. The budget counts that reservation and counts no charge for it.
+- The work that remains for later tasks: the API and the coordinator put the store to use. The reconciliation of a charge that is uncertain is on T049.
+- Update of 2026-11-29: the research service (T014) and the shared worker pools (T022) use the store. See the sections "Research service" and "Shared worker pools (T022)".
+
+### Pre-Milestone-1 acceptance
+
+The record of the round pre-m1 is [the acceptance record](docs/acceptance/pre-m1.md). Each of the six acceptance items of T007 passes on the committed evidence and on the checks of 2026-11-28. No item is relaxed. No check called a hosted provider.
+
+Checks of 2026-11-28:
+
+- A script computed the figures of the provider report again from the raw data. Its 36 assertions pass. The command `bun run eval/spikes/provider-throughput.ts report` wrote the committed report again, with no difference.
+- The spike tests passed three times. Two runs had 13 tests: on a PostgreSQL 16 cluster and on a Compose database with PostgreSQL 17. One run had the 9 tests of `absurd-coordinator.test.ts`. Each committed result applied exactly once after each forced crash.
+- The quickstart of `README.md` passed from a clean checkout with only Git, Docker with Compose and Bun. `bun run verify` passed five times, with 520 tests.
+
+Changes that `spec.md` needed after the round. The record `docs/acceptance/pre-m1.md` lists them with evidence:
+
+- §5.1 must require `reasoning_effort` on each call. Without the field, the model uses the effort `high` by default. Then 9 of 12 extraction answers stop at 1,536 tokens.
+- §7.1 must state the capacity of one account next to the cap of 32 research model calls in flight. The limit of 150,000 tokens per minute permits about 134 extraction calls per minute.
+- §12.2 must state the live Qwen prices of 2026-11-27 as the measured values. They are 1.98 times and 1.49 times the illustrative rates.
+- §7.1 must require one Absurd event name for each wake generation. An event name holds one payload.
+- §7.1 must state that only a continuation into a new task bounds the replay history. A state checkpoint does not bound it.
+- §7.1 must require an epoch fence for a coordinator that lost its lease. `ctx.heartbeat()` does not check which worker holds the claim.
+- §7.1 must state how a crash changes the attempts of a task. Each crash uses one attempt. The claim timeout sets the recovery time, and `fatalOnLeaseTimeout` stops the worker process by default.
+- §7.1 must state that a transactional outbox is needed only for writes outside PostgreSQL. `bindToConnection` puts a task spawn in the application transaction.
+
+No change relaxes a target, a budget or a release gate of `spec.md`.
+
+Warning. The package `absurd-sdk` 0.5.1 says of itself: "this is an early experiment and should not be used in production."
+
+Rule for the reading of a report. The reading of a report is hand-written text before the generated block. The `report` command keeps that text as it is. No command checks its numbers against the raw data. So check each number of a reading with a script before a result. On 2026-11-27, the summary of the T004 report gave the range of 13 of the 17 groups of Jev. T004 corrected the summary on 2026-11-28. The record is the [research note of T004 on that range](/notes/2026-11-28-t004-jev-latency-range.md).
+
+Work for later tasks:
+
+- Check that the eight changes above are in `spec.md`. Apply the changes that are missing. Done on 2026-11-28: T102 applied the eight changes as dated notes. A second result of T102 added a tenth note in section 16 on 2026-11-29.
+- T034: the latency of Jev is 167 to 186 ms at p50. At p95 it is 180 to 250 ms. The range covers all 17 groups. T034 used that range on 2026-11-29.
+- T056: one account of the provider permits about 134 extraction calls per minute.
+- Milestone 3: the product coordinator needs three of these rules. They are the epoch fence, one event name for each wake generation and a bounded replay history.
+
+Open questions:
+
+- The upstream maintainer gave no written confirmation of the license. The decision of 2026-11-27 relies on the declaration in the upstream `README.md`.
+- The workflow of GitHub Actions did not run. Its steps passed only in a local rehearsal. It ran on the line on 2026-11-29 and passed. See the dated bullet of 2026-11-29 in the section "Absurd coordinator spike".
+- The spike does not cover shared queues, or more than two processes for one run. It does not cover a long run with many results, or the cancellation of a coordinator task.
+
+### Spec notes of the Pre-Milestone-1 round
+
+T102 applied the eight changes of the record `docs/acceptance/pre-m1.md` to `spec.md` on 2026-11-28. The changes are nine dated notes and new members in the sketch of section 6. A second result of T102 on 2026-11-29 added a tenth note in section 16. `spec.md` has ten dated notes now. The notes add lines only: no target, no budget and no release gate changed. The [research note of T102](/notes/2026-11-28-t102-spec-pre-m1-notes.md) has the sources and the checks.
+
+- A note stands directly after the paragraph that it qualifies. Its label has the date of the measurement and the task that made it, for example `**Note 2026-11-27 (T004).**`.
+- Three notes come from the hosted provider measurement (T004): one in section 5.1, one in section 7.1 and one in section 12.2. Each note names `eval/reports/pre-m1-provider-throughput.md`.
+- Five notes come from the Absurd coordinator spike (T005), all in section 7.1. Each note names `spikes/absurd-coordinator/README.md` and the section "Absurd coordinator spike" above.
+- One note comes from the evidence domain (T011) in section 6. The sketch of the dossier now lists `contradictionGroupIds`, `contradictionGroups` and `citations` as required members.
+- One note comes from both measurements (T004 and T005) in section 16. It corrects the sentence that no integration was executed or benchmarked. It names the report and the README of the spike.
+- A note that corrects a sentence keeps that sentence. It names the phrase that it corrects, for example `continuation/state checkpoints` in section 7.1.
+- A note names each file that holds the facts that it states. Three facts of T005 are in this file and not in the README of the spike: `ctx.heartbeat()`, `maxAttempts` and `fatalOnLeaseTimeout`.
+- The types in `src/research/evidence/types.ts` have the three members as optional on this date. The specification has them as required.
+
+## 2026-11-29
+
+### Research service
+
+Built on 2026-11-29 (task T014). The [research note](/notes/2026-11-29-t014-research-service.md) has the sources, the commands and the open questions.
+
+- `createResearchService({ store, configuration, identity?, cardLimit? })` in `src/service/research-service.ts` makes the service. `ResearchService` has the 10 use cases of a client: `getCapabilities`, `createRun`, `getRun`, `listRuns`, `listSources`, `listEvents`, `getReport`, `finalizeRun`, `cancelRun` and `deleteRun`. The first argument of each use case of a client that makes a run or names one is the identifier of the authenticated owner. `getCapabilities` takes no argument. `ResearchOperations` has the 7 operations of the coordinator and of the workers: `advanceRun`, `stopResearch`, `recordEvidence`, `setPlan`, `consolidateEvidence`, `freezeDossier` and `publishEvents`.
+- The service has one outbound port: `RunStore` in `src/service/ports.ts`. `src/persistence/postgres/service-store.ts` and `InMemoryRunStore` in `src/service/memory-store.ts` implement it. `src/service` imports no adapter, because `src/persistence` imports the validation schemas of `src/service/validation`. Two tests in `tests/contracts.test.ts` check the imports of each file of `src/research` and of `src/service`.
+- Each use case returns a value that passed `parseContract`, or a `ServiceError`. `code` of the error is stable and keeps the name of the reason of the domain. `path`, `minimum` and `issues` stay on the error. A run of another owner and a run that does not exist both give `not_found`.
+- The request hash of an idempotency key is the SHA-256 of the effective request (`topic`, `depth`, `optimizeFor`, `harness`) in a canonical JSON form. Two requests with the same values in another form give the same run. The same key with another request gives `idempotency_conflict`.
+- The finalize action stops the research of a run in research in one transaction. A run that is queued keeps the request, and its research stops with the reason `user_finalize` when it starts. A cancel appends `run.terminal` in the transaction that writes the status. After a terminal status, `publishEvents` refuses with `run_terminal`.
+- The operations for the evidence read the ledger under the lock of the run, call one function of the evidence domain, and write the ledger with its card events in one transaction. The identifier of a batch is the key of the branch task. A second delivery of a task gives `duplicate` and changes nothing.
+- `nextCursor` of the list is `null` on the last page, also when the page is full.
+- A test that proves that a writer waits for the lock of a run starts the writer after the holder reports its lock. Two requests of the lock that start in the same tick reach the server in no fixed order. The plan check of the first result of T014 failed on that race, in the test "the lock of the port stops the writers of one run until the transaction releases it". The outcome depends on the history of the connections, so a test with that structure can pass many runs before it fails.
+- A test that needs rows of a table in another physical order needs a page with room. `heap_update` of PostgreSQL keeps a new version of a row on its page only when the page has room for it. Without room, the new version goes to another page, and the old order stays. In the loops of the repair of T014, the test "cardsOf gives the cards of a run in the order of their rank, whatever the order of the rows and the plan" failed in 1 of 421 runs for that reason. A `truncate` of the table in a transaction that rolls back gives the test an empty page, and the rows of the other tests stay.
+- The run snapshot returns the effective configuration (`topic`, `depth`, `optimizeFor`, `harness`) and the limits in force. The schema, the fixture and the test changed in the same result.
+
+### V1 HTTP endpoints
+
+Built on 2026-11-29 and 2026-11-30 (task T015). The nine operations of the runs in `src/api/openapi.json`, except the stream, run through `createApiHandler` and the research service. The web client was off. The tests use the service with in-memory adapters. The [research note](/notes/2026-11-29-t015-v1-http-endpoints.md) has the sources, the commands and the open questions.
+
+Layout:
+
+- `src/api/responses.ts` is between the router and the service. It has the public types, the functions that build a response from a result of the service, the cursor of the list, `jsonBody` and `problemOf`. The public schemas use the schemas of the contract for the shared objects.
+- `src/api/routes.ts` has the nine handlers. Each one validates the request, calls the service with `principal.ownerId`, and validates the response with the schema of its public type.
+- `src/api/schemas.ts` checks a create request in this order: media type (415), JSON syntax (400), body (400), `Idempotency-Key` (400), then `CreateRunInputSchema` (400 with `issues`).
+- A handler that has no research service answers `501 not_implemented` after the checks of the request. `tests/api.openapi.test.ts` builds its handler in that way.
+
+Decisions:
+
+1. The defaults of the request are `depth: quick` and `optimizeFor: balanced`. Fast is `quick` and Deep is `deep`. An omitted `harness` selects `campaign_pulses`, and the answer is `400 harness_unavailable`, because only `massively_parallel` runs here.
+2. The public `status` of a run comes from the status of the lifecycle. `researching` is `running`. `synthesizing` and `verifying` are `finalizing`.
+3. `phase` and `stats` of a run come from the events. The adapter reads the pages of the events from the watermark of the snapshot, and it stops when it has the last `run.phase` and the last `run.stats`. A run that ended has the phase `null`. An event above the watermark does not show.
+4. The cursor of the list is opaque. It is the base64url of the JSON of `{ createdAt, id }`. A text that does not decode gives `400 bad_request` at `cursor`.
+5. A public event is `{ id, runId, createdAt, type, payload }`. `id` is the `seq` of the service.
+6. One table in `problemOf` maps each of the 23 codes of an error of the service to one class of the document. An error that no class describes gives `500 internal_error`, and the response hides the cause.
+7. The contract has six stop reasons. `low_expected_value` is a reason of a run and not of a dossier. The type `DossierStopReason` has the other five.
+8. The create response is `202` with a relative `Location` and `Retry-After: 5`. The delete response is `204` without a body.
+
+Evidence:
+
+- `tests/api.http.test.ts` has 56 tests. The test over a socket sends the requests through `Bun.serve`.
+- `tests/api.openapi.test.ts` has no change and passes. `tests/contracts.validation.test.ts` proves that the members of each public type are the members of the document.
+- `bun run verify` passed in two rehearsals on the final files (1919 pass, 0 fail).
+- The tip of the line moved during the session: Looper integrated T021 at 00:36 CET on 2026-11-30. Two rehearsals on the merged tree passed (1931 pass, 0 fail), and one failed on a test of the evaluation spike of T004. A rehearsal on the worktree alone does not prove the check after a new integration.
+- The official schema of OpenAPI 3.1 reports no error for the changed document.
+- 429 mutants: 364 detected, 48 survivors with a reason, 2 endless and 15 that change types only.
+
+Four items of the section "V1 API contract" of 2026-11-27 needed a correction. The section has the dated correction of 2026-11-30 in each item. The line numbers below are those of `learnings.md` at the revision `656df58`:
+
+1. Line 230 says that each other handler in `src/api/routes.ts` answers `501 not_implemented`. Since T015, nine handlers answer with the data of the service. They answer `501` only when the handler has no service.
+2. The item for T015 in "Work for later tasks" (line 246) is complete. The phase and the stats come from the events, as the item asks.
+3. The item "After T015 and T025" (line 248) waits for T025 for four members: `usage`, `deadlineAt`, `timings` and `coverage`. Each run response has `limits` since T015. `GET /v1/capabilities` returns the capabilities of the service when the handler has a service.
+4. The open question at line 256 is "No test compares the two": the Zod schemas of T008 and the document. Three tests in the block "published OpenAPI document" (lines 1181, 1192 and 1202) now compare the members of each public response type with the members of the document. The same tests prove that the shared objects of a public run are the schemas of the service. The other schemas of T008 are not the subject of these tests.
+
+Work for later tasks:
+
+- T016: `withService` in `src/api/routes.ts` makes nine operations answer `501` without a service. The removal of the class covers these nine paths and the stream.
+- T025 and T096: a read of a run walks the events back to the last `run.phase`. T025 keeps `phase` and `stats` in the snapshot, and T096 removes the walk from the adapter.
+- T026: the entry of the API (`bun run dev:api`) passes no service to the handler. It must make the research service on `DATABASE_URL`.
+- T004: the test "429, 5xx, a timeout and a rejected key are recorded, not thrown" of `eval/spikes/provider-throughput.test.ts` failed once in seven rehearsals of `bun run verify`. Its limit of 80 milliseconds and the order of two of its requests depend on the machine.
+
+## Method of work
+
+### Proportionate evidence for a result
+
+Decided on 2026-11-30. The delegate of the operator made the rule under the written mandate of the operator of 2026-11-27. The operator can overrule it with one message.
+
+1. After the last test passes, the research note and its checks take about 30 minutes.
+2. Each number that the summary of the result, the followups and the acceptance record cite has one check.
+3. The other numbers of the note are read once against their record while the note is written. A statement that has no record is marked as not verified.
+4. No sweep over all the numbers of the note, and no test of the checker with copies that have wrong numbers.
+5. The tests, the mutation check and the evidence directory with its sums stay as the plan asks.
+6. A part that is not verified at the end goes in the result as an open part or as a followup.
+
+The reason, with the records that the operator log names. The workers of T024, T021 and T015 each added a step to the method of the last one. T024 wrote a builder with 848 checks for its note. T021 added four copies of its summary with one wrong number. T015 added a sweep that changes each of 574 numbers, and then a module that gives each number a source. The phase of the note took an hour or more in T021 and in T015. The checks found real errors in the followups of T015, so the rule keeps one check where an error has a cost. A long session of 2026-11-29 cost about 70 USD, so an hour on the note is about 34 USD for each task. The mutation check is not bounded by this rule, because its share of a session is not measured.
+
+Source: entry 36 of the operator log in `/notes/2026-11-27-looper-run-tracking.md`.
