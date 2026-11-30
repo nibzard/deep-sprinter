@@ -441,8 +441,11 @@ describe("measurement phases", () => {
   });
 
   test("the overload phase records 429 responses and the recovery of the token bucket", async () => {
-    const fake = track(startFakeCerebras({ chunkDelayMs: 2, bucketCapacity: 12_000, refillMs: 1_000 }));
-    const ctx = context(fake, { bucket: new TokenBucket(12_000) });
+    // The account of the server reads the clock of the test. The clock moves only when the phase sleeps, and the phase sleeps only in the recovery. So the group sees an account without refill at each speed of the machine, and the 429 answers do not depend on the time between the two rounds.
+    // The limit of the test is 60 s. A slow machine that needs 20 ms for one step of the client needs about 24 s for the 1,200 steps of this test.
+    let clock = 0;
+    const fake = track(startFakeCerebras({ chunkDelayMs: 2, bucketCapacity: 12_000, refillMs: 1_000, now: () => clock }));
+    const ctx = context(fake, { bucket: new TokenBucket(12_000, () => clock), sleep: async (ms) => { clock += ms; } });
     const result = await overloadPhase(ctx, { ...DEFAULT_TEST_PLAN, overloadRounds: 2 }, 12_000);
     const summary = summarizeChatGroup(result.groups[0]);
     expect(summary.requests).toBe(64);
@@ -453,9 +456,11 @@ describe("measurement phases", () => {
     const rejected = result.groups[0].samples.find((s) => s.status === 429)!;
     expect(rejected.retryAfterSec).toBe(60);
     expect(rejected.errorBody).toContain("token_quota_exceeded");
+    // The group drained the account. The first poll of the recovery reads it below the level that the phase waits for, and a poll after one wait reads it full again.
+    expect(result.recovery.samples[0]!.remaining).toBeLessThan(11_000);
     expect(result.recovery.samples.at(-1)!.remaining).toBeGreaterThanOrEqual(11_000);
     expect(ctx.bucket!.outstanding).toBe(0);
-  });
+  }, 60_000);
 
   test("the quota wait polls until the provider reports a full bucket", async () => {
     const fake = track(startFakeCerebras({ bucketCapacity: 12_000, refillMs: 1_200, chunkDelayMs: 0 }));
@@ -502,7 +507,9 @@ describe("measurement phases", () => {
   }, 10_000);
 
   test("the quota phase records the reservation of each kind of request, and the reservation that a rejected request keeps", async () => {
-    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, refillMs: 600_000 }));
+    // The clock of the server does not move, so its account does not refill. Each remaining value below is then a function of the requests alone, at each speed of the machine.
+    // The limit of the test is 30 s. A slow machine that needs 20 ms for one step of the client needs about 13 s for the 650 steps of this test.
+    const fake = track(startFakeCerebras({ chunkDelayMs: 0, bucketCapacity: 150_000, now: () => 0 }));
     const ctx = context(fake, { sleep: async () => {} });
     const result = await quotaPhase(ctx, QUOTA_TRIALS.slice(1));
     const [plain, bounded, strings, rejectedNoLimit, rejectedLimit, unlimited, large] = result.trials.map((t) => measured(t));
@@ -526,7 +533,7 @@ describe("measurement phases", () => {
     within(rejectedNoLimit![2]!.remainingTokensMinute! - rejectedNoLimit![1]!.remainingTokensMinute!, -16_800, -16_000);
     within(rejectedLimit![1]!.remainingTokensMinute! - rejectedLimit![0]!.remainingTokensMinute!, -300, -250);
     within(rejectedLimit![2]!.remainingTokensMinute! - rejectedLimit![1]!.remainingTokensMinute!, -300, -250);
-    // This server refills slowly, so no poll of the last four trials reports a full account.
+    // This server does not refill, so no poll of the last four trials reports a full account.
     for (const trial of result.trials.slice(4)) {
       expect(polls(trial)).toHaveLength(50);
       expect(trial.releasedAfterMs).toBeNull();
@@ -544,7 +551,7 @@ describe("measurement phases", () => {
     expect(unlimitedBody.max_completion_tokens).toBe(-1);
     expect(largeBody.max_completion_tokens).toBe(40_961);
     expect(bodies.filter((b) => b.max_completion_tokens === 16 && !("response_format" in b))).toHaveLength(203);
-  });
+  }, 30_000);
 
   test("the quota phase records each rejected request of a trial and waits between the attempts", async () => {
     // The account of 10,000 tokens admits the requests with a limit. A request without a limit needs 16,390 tokens, and the limit -1 needs the same number.
