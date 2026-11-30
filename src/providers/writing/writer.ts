@@ -10,6 +10,8 @@ export const WRITER_OPERATION = 'synthesize' as const;
 
 /** The first of the two code units of a character outside the Basic Multilingual Plane. */
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+/** The second of the two code units of such a character. */
+const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
 
 /**
  * Makes the chunks of one draft from the pieces of a text stream. This is the only place that makes the chunks of a
@@ -19,28 +21,28 @@ const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xd
  *   hold a character outside the Basic Multilingual Plane, which counts as one code point and as two code units.
  * - A piece that ends between the two code units of such a character gives its high surrogate to the next chunk. Each
  *   chunk is well-formed text: the store of PostgreSQL refuses a lone surrogate.
- * - A high surrogate that no next piece completes is the last chunk, so the text of the model stays exact and the count
- *   of the code points of the draft stays the same.
+ * - A high surrogate that no next piece completes is not in the draft. This holds when the stream ends or fails after
+ *   it, and when the next piece starts with another code unit. So a chunk has a lone surrogate only where the model
+ *   wrote one. The draft has one code point less than the text of the model for each character that no piece completed.
+ *   An error of the stream reaches the caller after the last chunk.
  * - Each chunk has the number of the draft.
  * A piece without text has no position in the draft, so it gives no chunk.
  */
 export async function* reportChunksOf(pieces: AsyncIterable<string>, version: number): AsyncGenerator<ReportChunk, void, void> {
   const source = pieces[Symbol.asyncIterator]();
   let offset = 0;
-  // The high surrogate at the end of a piece. It is the first character of the next chunk.
+  // The high surrogate at the end of a piece. It is the first character of the next chunk. When the stream ends or
+  // fails after it, or when the next piece starts with another code unit, it is not in the draft.
   let held = '';
-  let failure: { readonly error: unknown } | undefined;
   try {
     for (;;) {
-      let step: IteratorResult<string>;
-      try {
-        step = await source.next();
-      } catch (error) {
-        failure = { error };
-        break;
-      }
+      const step = await source.next();
       if (step.done) break;
-      const text = held + step.value;
+      // The held surrogate stays for a piece that completes its character, and for a piece without text. Each other
+      // piece starts with another code unit, so the surrogate is not in the draft.
+      const piece = step.value;
+      const kept = piece === '' || isLowSurrogate(piece.charCodeAt(0));
+      const text = (kept ? held : '') + piece;
       held = isHighSurrogate(text.charCodeAt(text.length - 1)) ? text.slice(-1) : '';
       const body = held === '' ? text : text.slice(0, -1);
       // A piece without text, or a piece that holds the high surrogate only, gives no chunk.
@@ -48,9 +50,6 @@ export async function* reportChunksOf(pieces: AsyncIterable<string>, version: nu
       yield { version, offset, text: body };
       offset += Array.from(body).length;
     }
-    // The stream ended, or it failed, after a high surrogate. The chunk comes before the error.
-    if (held !== '') yield { version, offset, text: held };
-    if (failure !== undefined) throw failure.error;
   } finally {
     // A consumer that stopped reading closes the stream of the model. Nothing is added to the draft then.
     await source.return?.().catch(() => undefined);
