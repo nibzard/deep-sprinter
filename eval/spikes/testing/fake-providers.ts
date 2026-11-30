@@ -48,6 +48,8 @@ export interface FakeCerebrasState {
   /** Number of streaming responses that are open, and the highest such number. */
   open: number;
   peak: number;
+  /** Number of responses that hold their reservation now. */
+  held: number;
   /** Forces the status of the next chat answers. An entry removes itself when its count reaches zero. */
   failures: { status: number; left: number }[];
   /** Makes `reasoning_effort: "none"` produce reasoning tokens, as a changed provider behavior does. */
@@ -62,7 +64,7 @@ export interface FakeCerebrasOptions {
   /** Time in milliseconds in which an empty token bucket refills. The value 0 makes the account full at each request. */
   refillMs?: number;
   chunkDelayMs?: number;
-  /** Time in milliseconds that the server holds the reservation of a response without streaming. */
+  /** Time in milliseconds that the server holds the reservation of a response without streaming. The value `Infinity` holds the reservation until `stopHolding` runs. */
   holdMs?: number;
   /** Time in milliseconds that the server keeps the reservation of a request with a schema and no completion limit after the response ends. The default is 0. */
   holdAfterMs?: number;
@@ -101,8 +103,11 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
   const chunkDelayMs = options.chunkDelayMs ?? 4;
   const holdMs = options.holdMs ?? 0;
   const holdAfterMs = options.holdAfterMs ?? 0;
+  let holding = holdMs > 0;
+  /** The functions that end the holds which wait for `stopHolding`. */
+  const holds = new Set<() => void>();
   const models = options.models ?? ["qwen-3.8-27b", "gpt-oss-120b"];
-  const state: FakeCerebrasState = { requests: 0, rejected: 0, serverErrors: 0, open: 0, peak: 0, failures: [], ignoreEffortNone: false, bodies: [] };
+  const state: FakeCerebrasState = { requests: 0, rejected: 0, serverErrors: 0, open: 0, peak: 0, held: 0, failures: [], ignoreEffortNone: false, bodies: [] };
   let bucket = capacity;
   let updatedAt = performance.now();
   let sequence = 0;
@@ -155,7 +160,12 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
       // As at the provider, the API rejects a schema without an object at the root after the account took the reservation, and the reservation stays in the account.
       return json({ message: "Extra top level keys found in JSON schema: {'items'.", type: "invalid_request_error", param: "response_format", code: "wrong_api_format" }, 400, headers);
     }
-    if (holdMs) await Bun.sleep(holdMs);
+    if (holding) {
+      state.held++;
+      if (holdMs === Infinity) await new Promise<void>((resolve) => holds.add(resolve));
+      else await Bun.sleep(holdMs);
+      state.held--;
+    }
     const release = (actual: number) => {
       refill();
       const giveBack = () => {
@@ -304,7 +314,13 @@ export function startFakeCerebras(options: FakeCerebrasOptions = {}) {
     },
   });
 
-  return { baseUrl: `http://127.0.0.1:${server.port}/v1`, port: server.port, state, stop: () => server.stop(true) };
+  // Ends each hold that runs now. No later response holds its reservation.
+  const stopHolding = () => {
+    holding = false;
+    for (const end of holds) end();
+    holds.clear();
+  };
+  return { baseUrl: `http://127.0.0.1:${server.port}/v1`, port: server.port, state, stopHolding, stop: () => server.stop(true) };
 }
 
 export interface FakeTypesafeOptions {
