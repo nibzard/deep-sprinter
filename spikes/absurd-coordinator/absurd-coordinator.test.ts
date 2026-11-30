@@ -16,7 +16,7 @@ import {
   type SeedInput,
   type Style,
 } from "./lib/store";
-import { applyAbsurdSchema, createPrivateDatabase, STALL_MS, type PrivateDatabase } from "./testing/pg";
+import { applyAbsurdSchema, createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from "./testing/pg";
 import { registerProcessCleanup, resourcePrefix } from "./testing/resources";
 
 const PROCESS = resolve(import.meta.dir, "lib/process.ts");
@@ -73,6 +73,7 @@ interface TaskRow {
 // The cause of a long duration is that stall, and not a defect of the coordinator. `testing/pg.test.ts` has
 // the cause, and `testing/pg.ts` has the time.
 // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
+// The wait for the first connection of the server is `READY_MS`.
 beforeAll(async () => {
   registerProcessCleanup(resourcePrefix());
   database = await createPrivateDatabase();
@@ -80,7 +81,7 @@ beforeAll(async () => {
   pool = new pg.Pool({ connectionString: database.url, max: 12 });
   await installAppSchema(pool);
   seeder = new Absurd({ db: pool });
-}, 60_000 + 2 * STALL_MS);
+}, READY_MS + 60_000 + 2 * STALL_MS);
 
 // One statement: `drop database if exists` at `close`.
 afterAll(async () => {

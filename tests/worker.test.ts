@@ -74,7 +74,7 @@ import {
 import type { JobHandlerDependencies } from '../src/worker/jobs';
 import { Lease } from '../src/worker/lease';
 import { TaskParameters } from '../src/worker/pools';
-import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { registerProcessCleanup, resourcePrefix } from '../spikes/absurd-coordinator/testing/resources';
 
 // Each test of this file that needs a queue runs on a private PostgreSQL database. The name of the database starts
@@ -169,6 +169,7 @@ interface Child {
   output(): string;
 }
 
+// The time `SETUP` of the hook has the wait for the first connection of the server, which is `READY_MS`.
 beforeAll(async () => {
   registerProcessCleanup(PREFIX);
   database = await createPrivateDatabase({ suffix: 'worker' });
@@ -2796,6 +2797,7 @@ describe('the shared pools of the worker', () => {
     expect((await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
   }, SLOW);
 
+  // The wait for the first connection of the server is `READY_MS`, and the rest of the test has `SLOW`.
   test('processes that start together on a database without queues make each queue once', async () => {
     const fresh = await createPrivateDatabase({ suffix: 'worker-queues' });
     const pools: pg.Pool[] = [];
@@ -2835,7 +2837,7 @@ describe('the shared pools of the worker', () => {
       for (const item of pools) await item.end().catch(() => undefined);
       await fresh.close();
     }
-  }, SLOW);
+  }, READY_MS + SLOW);
 
   test('each worker starts with the settings of the process: the lease of a claim, the interval of the polls, the concurrency of its queue, and no fatal end of the process when a lease ends', async () => {
     // These settings go to the SDK of Absurd. The handlers send their heartbeats, so a run cannot show a wrong value.
