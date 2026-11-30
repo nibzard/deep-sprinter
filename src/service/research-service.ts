@@ -145,10 +145,12 @@ function acceptedCaptures(ledger: EvidenceLedger, captures: readonly SourceCaptu
 /**
  * Takes the captures out of a batch that the store cannot keep (spec.md §4.3: one value above a limit is a rejection
  * of that value). The ledger then rejects the passages that quote such a source and the candidates that need them, and
- * it applies the other values of the batch.
+ * it applies the other values of the batch. `indexes` gives the location of each capture that stays in the batch that
+ * the caller delivered.
  */
-function withinStoreLimit(captures: readonly SourceCapture[]): { sources: SourceCapture[]; rejected: EvidenceRejection[] } {
+function withinStoreLimit(captures: readonly SourceCapture[]): { sources: SourceCapture[]; indexes: number[]; rejected: EvidenceRejection[] } {
   const sources: SourceCapture[] = [];
+  const indexes: number[] = [];
   const rejected: EvidenceRejection[] = [];
   captures.forEach((capture, index) => {
     if (typeof capture?.content === 'string' && Buffer.byteLength(capture.content, 'utf8') > STORE_LIMITS.sourceContentBytes) {
@@ -160,8 +162,19 @@ function withinStoreLimit(captures: readonly SourceCapture[]): { sources: Source
       return;
     }
     sources.push(capture);
+    indexes.push(index);
   });
-  return { sources, rejected };
+  return { sources, indexes, rejected };
+}
+
+/**
+ * A rejection of the ledger with the location that its source has in the batch that the caller delivered. The ledger
+ * saw the batch without the captures above the limit of the store. The copy is frozen, as the rejection of the ledger is.
+ */
+function inDeliveredBatch(rejection: EvidenceRejection, indexes: readonly number[]): EvidenceRejection {
+  const location = /^sources\[(\d+)\]/.exec(rejection.path);
+  if (location === null) return rejection;
+  return Object.freeze({ ...rejection, path: rejection.path.replace(location[0], `sources[${indexes[Number(location[1])]}]`) });
 }
 
 export interface ResearchServiceOptions {
@@ -355,7 +368,12 @@ class DefaultResearchService {
         }
         await this.commit(tx, run, result.ledger, []);
         await tx.evidence.saveCaptures(runId, acceptedCaptures(result.ledger, storable.sources));
-        return { outcome: result.outcome, accepted: result.accepted, rejected: [...storable.rejected, ...result.rejected] };
+        // Each rejection names the location of its value in the batch that the caller delivered.
+        return {
+          outcome: result.outcome,
+          accepted: result.accepted,
+          rejected: [...storable.rejected, ...result.rejected.map((rejection) => inDeliveredBatch(rejection, storable.indexes))],
+        };
       }),
     );
   }

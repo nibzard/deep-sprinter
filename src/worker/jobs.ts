@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
-import { PASSAGE_TEXT_CHARS, type CandidateClaimInput, type EvidenceRejection, type PassageInput, type SourceCapture } from '../research/evidence/index';
+import {
+  PASSAGE_TEXT_CHARS,
+  hasUnstorableText,
+  type CandidateClaimInput,
+  type EvidenceRejection,
+  type PassageInput,
+  type SourceCapture,
+  type SourceSnapshot,
+} from '../research/evidence/index';
 import type { ResearchRun } from '../research/runs/index';
 import type { CallContext, ExtractionResult, ResearchModel, RetrievalAttempt, RetrievalPolicy } from '../providers/index';
 import { excerptSnapshotOf, ProviderError, uniqueQueries } from '../providers/index';
@@ -29,6 +37,11 @@ const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 const RETRYABLE_SERVICE_CODES: ReadonlySet<string> = new Set(['unavailable', 'conflict']);
 /** The extraction of a branch that has no passage to read. */
 const NO_CLAIMS: ExtractionResult = { claims: [] };
+
+/** `true` when each text of a source snapshot can go to the store as it is. The ledger refuses the other snapshots. */
+function storableSnapshot(snapshot: SourceSnapshot): boolean {
+  return Object.values(snapshot).every((value) => !hasUnstorableText(value));
+}
 
 export interface JobWork {
   readonly run: ResearchRun;
@@ -112,10 +125,14 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     }
   }
   // The text of each passage goes with the sources. A source snapshot has no text, and a hosted model reads no store.
-  // The model reads only a passage that the ledger accepts: the ledger refuses a longer text, and a hosted model has
-  // its own limit for the text of a passage. One long search result must not fail the call. The batch keeps every
-  // search result, so the result of the task names each value that the service refuses.
-  const readable = passages.filter((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS);
+  // The model reads only a passage that the ledger accepts: the ledger refuses a longer text and a text with U+0000 or
+  // a lone surrogate, in the passage or in the snapshot of its source, and a hosted model has its own limit for the
+  // text of a passage. One long search result must not fail the call. The batch keeps every search result, so the
+  // result of the task names each value that the service refuses.
+  const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
+  const readable = passages.filter(
+    (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
+  );
   const readableSources = new Set(readable.map((passage) => passage.sourceId));
   const extraction =
     readable.length === 0
@@ -144,14 +161,16 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     { objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) },
     call(),
   );
+  // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
+  // follow-up query and such notes stay out of the result.
   return {
     round: input.round,
     sources: sources.length,
     outcome: recorded.outcome,
     accepted: recorded.accepted,
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
-    followUpQueries: analysis.followUpQueries,
-    notes: analysis.notes,
+    followUpQueries: analysis.followUpQueries.filter((query) => !hasUnstorableText(query)),
+    notes: hasUnstorableText(analysis.notes) ? '' : analysis.notes,
     skipped,
     duplicates,
     refusedByBudget,
