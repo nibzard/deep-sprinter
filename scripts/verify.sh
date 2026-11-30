@@ -55,6 +55,156 @@ limited() {
   return "$status"
 }
 
+# Prints the message of each failed test in the log of a step. Bun prints that message at the point of the failure,
+# before the line `(fail)` of the test, so the end of the log does not have it.
+# The message starts at a line `error:` (or `TypeError:`, `ProviderError:` and so on), or at the line after the
+# marker `^` of the lines of the source, and it ends at its lines `at`.
+# One test has at most `max_lines` lines here: its line `(fail)` and the lines of its message without the blank
+# lines and the context lines of a difference, with at most `max_positions` lines `at`. The lines of the source come
+# before the message, so they are not here. Bun prints the message of a test that reached its time limit after its
+# line `(fail)`.
+# Looper keeps the last 24 lines and 2,048 bytes of the output of a check as the context of a failure
+# (`maxFailureContextLines` and `maxFailureContextBytes` in `internal/looper/failure.go` of Looper 0.12.1).
+# So the lines of one test have at most `max_bytes` bytes. A line that has more than `max_line` bytes ends with `…`
+# after a cut. The lines `at` keep their bytes before the other lines of the message.
+# The section has the blocks of at most `max_tests` tests and at most `max_total` lines with its heading.
+# Bun lists the failed tests again at the end of the run. Each test has one block here, and its name comes one time
+# in the list of the names.
+# The bytes are counted in the locale C, and a cut removes the part of a character of more than one byte.
+failed_messages() {
+  LC_ALL=C awk -v max_tests=25 -v max_lines=12 -v max_positions=2 -v max_line=240 -v max_bytes=1600 -v max_total=300 '
+    function is_result(line) { return line ~ /^\((pass|fail|skip|todo)\) / }
+    function is_start(line) { return line ~ /^([A-Za-z_$][A-Za-z0-9_$.]*)?[Ee]rror:/ }
+    function is_position(line) { return line ~ /^ *at .*:[0-9]+:[0-9]+\)?$/ }
+    function is_list(line) { return line ~ /^[0-9]+ tests? (failed|skipped|todo):$/ }
+    # True for the line `(fail)` of a test that Bun lists again at the end of the run. That list comes after its line
+    # with the count, and no line of a message comes between them.
+    function is_repeat(    i) {
+      if (!listed) return 0
+      for (i = hi; i >= lo; i--) if (reg[i] !~ /^ *$/ && !is_list(reg[i])) return 0
+      return 1
+    }
+    # Returns the line with at most `cap` bytes.
+    function cut(line, cap) {
+      if (length(line) <= cap) return line
+      line = substr(line, 1, cap - 3)
+      sub(partial, "", line)
+      return line "…"
+    }
+    # Adds one line at the end of the block of the current test. The block has at most `budget` bytes, and the line
+    # has at most `cap` bytes, or only `budget` limits it when `cap` is 0. A line with less than 8 bytes left is not
+    # added.
+    function add(line, cap,    room) {
+      room = budget - bytes - 1
+      if (cap == 0 || cap > room) cap = room
+      if (length(line) > cap && cap < 8) return
+      line = cut(line, cap)
+      lines[count, ++size] = line
+      bytes += length(line) + 1
+    }
+    # Makes the block of one failed test from the lines before its line `(fail)`: from the first line of its message
+    # to its lines `at`.
+    function keep(name,    s, i, f, n, positions, reserved) {
+      count++
+      names[count] = name
+      size = 0; bytes = 0; budget = max_bytes
+      add(name, max_line)
+      # Bun prints the message after the marker `^` of the lines of the source. That line is the start when no line
+      # has the form above, for example `Name: ...` of an error with another name.
+      s = 0
+      for (i = hi; i >= lo; i--) if (is_start(reg[i])) { s = i; break }
+      if (!s && mark >= lo) s = mark
+      plain[count] = !s
+      if (!s) { sizes[count] = size; return }
+      # Bun prints the lines `at` of a message at its end. The block keeps the last `max_positions` of them, and their
+      # bytes are reserved for the other lines of the message.
+      f = hi + 1
+      while (f > s + 1 && is_position(reg[f - 1])) f--
+      if (hi - f + 1 > max_positions) f = hi - max_positions + 1
+      for (i = f; i <= hi; i++) {
+        positions[++n] = cut(reg[i], max_line)
+        reserved += length(positions[n]) + 1
+      }
+      budget = max_bytes - reserved
+      add(reg[s], max_line)
+      for (i = s + 1; i < f; i++) {
+        # A line of the context of a difference starts with a space. A line `at` that starts with a space is a line
+        # of the message.
+        if (reg[i] ~ /^ / && !is_position(reg[i])) continue
+        if (reg[i] ~ /^@@/ || reg[i] ~ /^ *$/) continue
+        if (size + n >= max_lines) break
+        add(reg[i], max_line)
+      }
+      budget = max_bytes
+      for (i = 1; i <= n; i++) add(positions[i], 0)
+      sizes[count] = size
+    }
+    BEGIN {
+      high = ""
+      for (i = 128; i < 256; i++) high = high sprintf("%c", i)
+      # The bytes 0x80 to 0xBF continue a character of two bytes or more. The three classes start a character of two,
+      # three and four bytes. `partial` is the part of such a character at the end of a cut line.
+      cont = "[" substr(high, 1, 64) "]"
+      partial = "([" substr(high, 65, 32) "]|[" substr(high, 97, 16) "]" cont "|[" substr(high, 113, 16) "]" cont cont ")$"
+      lo = 1; hi = 0; count = 0; mark = 0
+    }
+    {
+      if (is_result($0)) {
+        # Bun lists the failed tests again at the end of the run when many lines come after the last failure.
+        if ($0 ~ /^\(fail\) / && is_repeat()) {
+          lo = 1; hi = 0; mark = 0
+          next
+        }
+        listed = 0
+        after_fail = 0
+        if ($0 ~ /^\(fail\) /) {
+          after_fail = 1
+          keep($0)
+        }
+        lo = 1; hi = 0; mark = 0
+        next
+      }
+      if (is_list($0)) listed = 1
+      if (after_fail) {
+        after_fail = 0
+        # Bun prints the message of a test that reached its time limit after its line `(fail)`, and no line before.
+        # The block of that test has its name only. A line that the next test prints comes at the same place, so only
+        # a block with its name only takes the next line.
+        if (plain[count] && $0 ~ /^ *\^/) {
+          size = 0; bytes = 0; budget = max_bytes
+          add(names[count], max_line)
+          add($0, max_line)
+          sizes[count] = size
+          next
+        }
+      }
+      # Bun does not cut a difference, so the line of the error can be far before the line `(fail)`.
+      reg[++hi] = $0
+      if (hi > lo && reg[hi - 1] ~ /^ *\^/) mark = hi
+      if (hi - lo >= 20000) delete reg[lo++]
+    }
+    END {
+      # The blocks of the last failed tests, in the order of the log, while the section has at most `max_total` lines.
+      used = 1; shown = 0
+      for (t = count; t >= 1 && shown < max_tests; t--) {
+        if (used + sizes[t] > max_total) break
+        used += sizes[t]; shown++; first = t
+      }
+      if (!shown) exit
+      printf "messages of the failed tests (%d of %d, at most %d lines for each, a cut line ends with …):\n", shown, count, max_lines
+      for (t = first; t <= count; t++) for (j = 1; j <= sizes[t]; j++) print lines[t, j]
+    }
+  ' "$1"
+}
+
+# Prints what the log of a failed step shows: the names of the failed tests, the end of the log and the message of
+# each failed test.
+report() {
+  grep -E '^\(fail\) ' "$1" | awk '!seen[$0]++' | tail -n 25 >&2 || true
+  tail_log "$1"
+  failed_messages "$1" >&2 || true
+}
+
 # Runs one command of the quickstart in the copy. The copy has its own `.env` and its own temporary directory.
 step() {
   local limit="$1" status=0
@@ -63,8 +213,7 @@ step() {
   echo "copy, limit of $limit seconds: $*"
   limited "$limit" "$LOG" env "${UNSET_ARGS[@]}" NO_COLOR=1 TMPDIR="$WORK/tmp" sh -c 'cd "$1" && shift && exec "$@"' sh "$COPY" "$@" || status=$?
   if [ "$status" -ne 0 ]; then
-    grep -E '^\(fail\) ' "$LOG" | tail -n 25 >&2 || true
-    tail_log "$LOG"
+    report "$LOG"
     fail "$* ended with status $status in the copy. 124 is the end of the time limit."
   fi
 }
@@ -255,5 +404,5 @@ passes="$(grep -E '^[[:space:]]+[0-9]+ pass$' "$LOG" | awk '{ t += $1 } END { pr
 fails="$(grep -E '^[[:space:]]+[0-9]+ fail$' "$LOG" | awk '{ t += $1 } END { print t + 0 }' || true)"
 [ "${ran:-0}" -ge 1 ] || { tail_log "$LOG"; fail 'bun run test printed no summary line.'; }
 echo "bun run test: $passes pass, $fails fail, in $ran summary lines."
-[ "$fails" = 0 ] || fail "bun run test reported $fails failed test(s)."
+[ "$fails" = 0 ] || { report "$LOG"; fail "bun run test reported $fails failed test(s)."; }
 echo "verify passed in $(( $(date +%s) - START )) seconds."
