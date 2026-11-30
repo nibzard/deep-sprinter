@@ -1818,6 +1818,155 @@ describe('the research service', () => {
       expect(await r.store.evidence.findContent(run.id, atLimit.id)).toBe(CONTENT_AT_LIMIT);
     });
 
+    test('a rejection of the ledger names the location of its source in the batch that the caller delivered, also after a capture above the limit', async () => {
+      const r = rig();
+      const run = await create(r);
+      const other = await create(r);
+      // The service takes the capture above the limit out of the batch before the ledger sees the batch. The source of
+      // the other run is the third source of the delivered batch, and the second of the batch of the ledger.
+      const big: SourceSpec = { id: 'src_big', url: 'https://www.baynews.com/toll-2019', title: 'Bay News: the page of 2019', content: OVERSIZED_CONTENT };
+      const spec: BatchSpec = {
+        taskKey: 'branch_a:1',
+        branchId: 'branch_a',
+        sources: [DISTRICT, big, NEWS],
+        claims: [TOLL, { text: 'The toll rose from $7 in 2019.', questions: ['q_toll'], quotes: [['src_news', NEWS_EXCERPT]] }],
+      };
+      const batch = batchOf(run.id, spec);
+      // The third capture belongs to another run, so the ledger refuses it.
+      (batch.sources[2] as SourceCapture).snapshot.runId = other.id;
+      const recorded = await r.service.recordEvidence(run.id, batch);
+      expect(recorded).toMatchObject({ outcome: 'applied', accepted: { sources: 1, passages: 1, candidates: 1 } });
+      expect(recorded.rejected.map(({ path, code }) => [path, code])).toEqual([
+        ['sources[1].content', 'too_big'],
+        ['sources[2].snapshot.runId', 'run_mismatch'],
+        ['passages[1]', 'unknown_source'],
+        ['candidates[1].evidence[0]', 'unknown_source'],
+        ['candidates[1]', 'evidence_required'],
+      ]);
+      // Each copy that names the delivered location is frozen, as the rejection of the ledger is.
+      for (const rejection of recorded.rejected.slice(1)) expect(Object.isFrozen(rejection)).toBe(true);
+      expect((await storedLedger(r, run.id)).sources.map((source) => source.id)).toEqual(['src_district']);
+    });
+
+    // The characters that a store cannot keep. They come from code numbers, so that a reader of the source sees none.
+    const NUL = String.fromCharCode(0);
+    const LONE_SURROGATE = String.fromCharCode(0xd800);
+    const UNSTORABLE: [label: string, character: string][] = [
+      ['U+0000', NUL],
+      ['a lone surrogate', LONE_SURROGATE],
+    ];
+    const UNSTORABLE_MESSAGE = 'The text has U+0000 or a lone surrogate. A store cannot keep it as it is.';
+
+    describe('a text with U+0000 or a lone surrogate', () => {
+      /** One batch with the character in the content of one capture, in the text of one passage and in the text of one candidate claim. */
+      const batchWith = (character: string): BatchSpec => {
+        const poisoned: SourceSpec = {
+          id: 'src_forum',
+          url: 'https://forum.bridgefans.org/t/975',
+          title: 'Bridge fans forum',
+          content: `A member wrote that the toll is $9.75.${character}`,
+        };
+        const broken: SourceSpec = { ...NEWS, id: 'src_broken', url: 'https://www.baynews.com/toll-broken', title: 'Bay News: a broken page' };
+        return {
+          taskKey: 'branch_a:1',
+          branchId: 'branch_a',
+          sources: [DISTRICT, poisoned, NEWS, broken],
+          claims: [
+            TOLL,
+            { text: 'A member wrote that the toll is $9.75.', quotes: [['src_forum', 'A member wrote that the toll is $9.75.']] },
+            NEWS_TOLL,
+            REVENUE,
+            { text: `The toll rose from $7 in 2019.${character}`, quotes: [['src_news', 'It rose from $7 in 2019.']] },
+            { text: 'The toll rose from $7 in 2019.', quotes: [['src_broken', `${NEWS_EXCERPT}${character}`]] },
+          ],
+        };
+      };
+
+      test.each(UNSTORABLE)('with %s in the content of one capture, in the text of one passage and in the text of one candidate claim: the batch applies, and a second delivery is a duplicate', async (_label, character) => {
+        const r = rig();
+        const run = await create(r);
+        const spec = batchWith(character);
+
+        // 1. The batch does not fail. The other sources, passages and candidate claims of the batch are in the ledger.
+        // 2. Each text with the character is one rejection with the path of the value and the code `invalid_value`.
+        expect(await record(r, run.id, spec)).toEqual({
+          outcome: 'applied',
+          accepted: { sources: 3, passages: 4, candidates: 3 },
+          rejected: [
+            { path: 'sources[1].content', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+            { path: 'passages[1]', code: 'unknown_source', message: expect.any(String) },
+            { path: 'passages[5].text', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+            { path: 'candidates[1].evidence[0]', code: 'unknown_source', message: expect.any(String) },
+            { path: 'candidates[1]', code: 'evidence_required', message: expect.any(String) },
+            { path: 'candidates[4].text', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+            { path: 'candidates[5].evidence[0]', code: 'invalid_value', message: expect.stringContaining(UNSTORABLE_MESSAGE) },
+            { path: 'candidates[5]', code: 'evidence_required', message: expect.any(String) },
+          ],
+        });
+        const ledger = await storedLedger(r, run.id);
+        expect([ledger.sources.map((source) => source.id), ledger.passages.map((passage) => passage.sourceId), ledger.candidates.map((candidate) => candidate.text)]).toEqual([
+          ['src_district', 'src_news', 'src_broken'],
+          ['src_district', 'src_news', 'src_district', 'src_news'],
+          [TOLL_CLAIM, TOLL_CLAIM, REVENUE_CLAIM],
+        ]);
+        for (const [sourceId, content] of [
+          ['src_district', DISTRICT_CONTENT],
+          ['src_news', NEWS_CONTENT],
+          ['src_broken', NEWS_CONTENT],
+        ] as const) {
+          expect(await r.store.evidence.findContent(run.id, sourceId)).toBe(content);
+        }
+        expect(await r.store.evidence.findContent(run.id, 'src_forum')).toBeNull();
+
+        // 3. A second delivery of the batch gives `duplicate`. The ledger and the captures do not change.
+        const mark = r.calls.length;
+        r.tick();
+        expect(await record(r, run.id, spec)).toEqual({ outcome: 'duplicate', accepted: { sources: 0, passages: 0, candidates: 0 }, rejected: [] });
+        expect(await storedLedger(r, run.id)).toEqual(ledger);
+        expect(await r.store.evidence.findContent(run.id, 'src_forum')).toBeNull();
+        expect(insideLastTransaction(r.calls.slice(mark))).toEqual(['runs.lock', 'evidence.loadLedger']);
+
+        // 4. The store of the memory gives the same result as the store on PostgreSQL. It keeps its own check: it
+        //    refuses a capture with such a content, also next to a good capture. The store on PostgreSQL would write
+        //    U+FFFD in the place of the lone surrogate.
+        const refused = await errorOf(
+          () => r.store.evidence.saveCaptures(run.id, [capture(run.id, DISTRICT), capture(run.id, spec.sources[1] as SourceSpec)]),
+          'The store did not refuse the capture with such a content.',
+        );
+        expect(refused).toMatchObject({ code: 'invalid' });
+      });
+
+      test('a character that the store keeps stays as it is: the batch is applied with no rejection', async () => {
+        const kept = String.fromCodePoint(0x1f600);
+        const r = rig();
+        const run = await create(r);
+        const spec: BatchSpec = {
+          taskKey: 'branch_a:1',
+          branchId: 'branch_a',
+          sources: [DISTRICT, { ...NEWS, content: `${NEWS_CONTENT}${kept}` }],
+          claims: [TOLL, NEWS_TOLL, { text: `The toll rose from $7 in 2019.${kept}`, quotes: [['src_news', `It rose from $7 in 2019.${kept}`]] }],
+        };
+        expect(await record(r, run.id, spec)).toEqual({ outcome: 'applied', accepted: { sources: 2, passages: 3, candidates: 3 }, rejected: [] });
+        expect(await r.store.evidence.findContent(run.id, 'src_news')).toBe(`${NEWS_CONTENT}${kept}`);
+      });
+
+      test.each(UNSTORABLE)('a plan with %s in a query is refused as a whole with the path of the query, and the ledger does not change', async (_label, character) => {
+        const r = rig();
+        const run = await create(r);
+        await r.service.setPlan(run.id, { plan: TOLL_PLAN });
+        const before = await storedLedger(r, run.id);
+        const plan: ResearchPlan = {
+          question: TOPIC,
+          requiredQuestions: TOLL_PLAN.requiredQuestions,
+          branches: [{ id: 'branch_a', objective: 'Find the toll', requiredQuestionIds: ['q_toll'], queries: [`golden gate toll${character}`] }],
+        };
+        // The refusal has the type of the service. No store receives the plan.
+        const refusal = await refusalOf(() => r.service.setPlan(run.id, { plan }));
+        expect([refusal.code, refusal.path]).toEqual(['invalid_plan', 'branches[0].queries[0]']);
+        expect(await storedLedger(r, run.id)).toEqual(before);
+      });
+    });
+
     test('a batch that is not valid gives invalid_batch with its path, and the store keeps no ledger', async () => {
       const r = rig();
       const run = await create(r);

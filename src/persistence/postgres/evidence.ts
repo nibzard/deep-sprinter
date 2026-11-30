@@ -22,7 +22,7 @@ import type {
   UnresolvedItem,
 } from '../../research/evidence/index';
 import { sameContent } from '../../research/evidence/internal';
-import { normalizeClaimText } from '../../research/evidence/text';
+import { hasUnstorableText, normalizeClaimText } from '../../research/evidence/text';
 import type { RecordedCandidate } from '../../research/evidence/types';
 import { PersistenceError } from '../errors';
 import { candidateKeyOf } from '../evidence-keys';
@@ -649,7 +649,9 @@ export class EvidenceRepository {
    * after `saveLedger` of the batch, in the same transaction.
    *
    * The content of one capture has a limit in bytes (`SOURCE_CONTENT_MAX_BYTES`). The store checks the limit before it
-   * writes, and the database refuses a larger content too.
+   * writes, and the database refuses a larger content too. The store also refuses a content with U+0000 or a lone
+   * surrogate before it writes. The database refuses U+0000 itself, but it would write U+FFFD in the place of a lone
+   * surrogate.
    *
    * Returns the number of captures that the store added.
    */
@@ -663,6 +665,12 @@ export class EvidenceRepository {
         throw new PersistenceError(
           'too_large',
           `The captured content of the source "${snapshot.id}" has ${bytes} bytes. The store accepts at most ${SOURCE_CONTENT_MAX_BYTES}.`,
+        );
+      }
+      if (hasUnstorableText(content)) {
+        throw new PersistenceError(
+          'invalid',
+          `The captured content of the source "${snapshot.id}" has U+0000 or a lone surrogate. The store cannot keep it as it is.`,
         );
       }
     }

@@ -43,6 +43,15 @@ export function withinLimit(text: string, maxChars: number): boolean {
   return text.length - (text.match(TWO_UNIT_CHARACTER) ?? []).length <= maxChars;
 }
 
+/**
+ * `true` when a store cannot keep `text` as it is (spec.md §8.1). PostgreSQL refuses U+0000 in a text, and it refuses
+ * U+0000 and a lone surrogate in JSON. In a text, it writes U+FFFD in the place of a lone surrogate, because UTF-8 has
+ * no bytes for it. The contract accepts both, so a text of a provider can have them.
+ */
+export function hasUnstorableText(text: string): boolean {
+  return text.includes('\u0000') || !text.isWellFormed();
+}
+
 /** The start of `text` that has at most `maxChars` code points. A longer text ends after a whole word and a whole character, with `…`. */
 export function truncateText(text: string, maxChars: number): string {
   if (withinLimit(text, maxChars)) return text;
