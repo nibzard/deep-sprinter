@@ -120,6 +120,7 @@ export const ResearchEventSchema = z.discriminatedUnion('type', [
     ...EVENT_ENVELOPE,
     type: z.literal('report.delta'),
     // A chunk can be empty or only whitespace: it is a part of a stream, not a required text.
+    // `offset` counts Unicode code points from the start of the draft, and `text` is the new text only.
     payload: z.strictObject({ version: PositiveIntSchema, offset: CountSchema, text: z.string().max(CONTRACT_LIMITS.reportChars) }),
   }),
   z.strictObject({
@@ -158,8 +159,8 @@ export interface RunProgress {
 }
 
 const NO_STATS: ApiRunStats = Object.freeze({ activeBranches: 0, sourcesExamined: 0, findings: 0 });
-// The largest page of events that the service gives.
-const PROGRESS_PAGE = 100;
+/** The largest page of events that the service gives. The stream reads pages of this size. */
+export const EVENT_PAGE = 100;
 
 /**
  * Reads the phase and the stats of a run at the event watermark of its snapshot: the last `run.phase` event and the
@@ -172,7 +173,7 @@ export async function progressOf(service: ResearchService, ownerId: string, snap
   let stats: ApiRunStats | undefined;
   let last = snapshot.eventWatermark;
   while (last > 0 && (stats === undefined || (!ended && phase === null))) {
-    const events = await service.listEvents(ownerId, snapshot.id, { afterSeq: Math.max(0, last - PROGRESS_PAGE), limit: PROGRESS_PAGE });
+    const events = await service.listEvents(ownerId, snapshot.id, { afterSeq: Math.max(0, last - EVENT_PAGE), limit: EVENT_PAGE });
     // An event above the watermark came after the snapshot. The snapshot does not include it.
     const included = events.filter((event) => event.seq <= last);
     if (included.length === 0) break;
