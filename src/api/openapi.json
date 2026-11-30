@@ -632,7 +632,7 @@
               "status": { "const": 400 },
               "path": {
                 "type": "string",
-                "description": "Location of the rejected value, for example `harness.maxCostUsd` or `cursor`. The member is absent when the error is not about one value."
+                "description": "Location of the rejected value, for example `harness.maxCostUsd` or `cursor`. The member is absent when the error is not about one value. A header has the name of its parameter without hyphens, in camel case: `idempotencyKey` for `Idempotency-Key`, and `lastEventId` for `Last-Event-ID`."
               },
               "issues": {
                 "type": "array",

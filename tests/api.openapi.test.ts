@@ -991,6 +991,72 @@ describe('event cursor and page limit', () => {
   });
 });
 
+describe('the member path of a bad request', () => {
+  test('a bad request about one value of the request names that value with a name of the document', async () => {
+    const api = handler();
+    const cases: [label: string, request: Request, path: string][] = [
+      ['no topic', create({}), 'topic'],
+      ['a blank topic', create({ topic: '   ' }), 'topic'],
+      ['a numeric topic', create({ topic: 5 }), 'topic'],
+      ['the depth', create({ topic: 'x', depth: 'standard' }), 'depth'],
+      ['the goal', create({ topic: 'x', optimizeFor: 'cost' }), 'optimizeFor'],
+      ['a harness that is text', create({ topic: 'x', harness: 'massively_parallel' }), 'harness'],
+      ['a harness without a type', create({ topic: 'x', harness: {} }), 'harness.type'],
+      ['an unknown harness type', create(withHarness({ type: 'swarm' })), 'harness.type'],
+      ['a writer mode', create(withHarness({ type: 'massively_parallel', reportWriterMode: 'premium' })), 'harness.reportWriterMode'],
+      ['a limit of the harness', create(withHarness({ type: 'massively_parallel', maxCostUsd: '1' })), 'harness.maxCostUsd'],
+      ['a count of the harness', create(withHarness({ type: 'massively_parallel', maxBranches: 2.5 })), 'harness.maxBranches'],
+      ['an unknown field of the harness', create(withHarness({ type: 'massively_parallel', width: 4 })), 'harness.width'],
+      ['an unknown field of the body', create({ ...withHarness(VALID_HARNESS), mode: 'fast' }), 'mode'],
+      ['no Idempotency-Key', post(JSON.stringify(withHarness(VALID_HARNESS))), 'idempotencyKey'],
+      ['a short Idempotency-Key', post(JSON.stringify(withHarness(VALID_HARNESS)), { 'Idempotency-Key': 'short-7' }), 'idempotencyKey'],
+      ['the limit of a page', call('GET', '/v1/research-runs?limit=0'), 'limit'],
+      ['the limit of a page of events', call('GET', `${RUN_PATH}/events?limit=101`), 'limit'],
+      ['after', call('GET', `${RUN_PATH}/events?after=-1`), 'after'],
+      ['after at the stream', call('GET', `${RUN_PATH}/stream?after=-1`), 'after'],
+      ['Last-Event-ID', call('GET', `${RUN_PATH}/stream`, { headers: { 'Last-Event-ID': 'x' } }), 'lastEventId'],
+    ];
+    const refused: [string, number, string, string | undefined, boolean][] = [];
+
+    for (const [label, request] of cases) {
+      const response = await api(request);
+      const body = await problemOf(response);
+      refused.push([label, response.status, body.type, body.path, 'issues' in body]);
+    }
+    // These refusals come from the checks of the adapter, so the problem has `path` and no `issues` of a schema.
+    expect(refused).toEqual(cases.map(([label, , path]): [string, number, string, string, boolean] => [label, 400, `${PROBLEM_TYPE_BASE}/bad_request`, path, false]));
+  });
+
+  test('the member is absent when the error is about the whole body or the whole request', async () => {
+    const api = handler();
+    const cases: [label: string, request: Request, status: number][] = [
+      ['a body that is not JSON', post('{'), 400],
+      ['a JSON array', post('[]'), 400],
+      ['another media type', post('{}', { 'Content-Type': 'text/plain' }), 415],
+      ['an unknown route', call('GET', `${RUN_PATH}/unknown`), 400],
+      ['an unknown API version', call('GET', '/v2/research-runs'), 400],
+      ['an unsupported method', call('PATCH', RUN_PATH), 405],
+    ];
+    const answered: [string, number, string][] = [];
+
+    for (const [label, request] of cases) {
+      const response = await api(request);
+      const body = await problemOf(response);
+      answered.push([label, response.status, 'path' in body ? body.path : 'absent']);
+    }
+    expect(answered).toEqual(cases.map(([label, , status]): [string, number, string] => [label, status, 'absent']));
+  });
+
+  test('the document states the name of a header in the member', () => {
+    const path = document.components.schemas.BadRequestProblem.allOf[1].properties.path;
+
+    expect(path.type).toBe('string');
+    for (const text of ['The member is absent when the error is not about one value', '`idempotencyKey` for `Idempotency-Key`', '`lastEventId` for `Last-Event-ID`']) {
+      expect(path.description).toContain(text);
+    }
+  });
+});
+
 describe('no breaking change', () => {
   test('/healthz and /v1/capabilities answer as before', async () => {
     const api = handler();
