@@ -1347,15 +1347,66 @@ describe('the chunks of the draft: acceptance 4', () => {
     expect(await collect(writer.stream(dossierOf(), context(), { mode: 'fast', version: 1 }))).toEqual(chunks);
   });
 
-  test('a high surrogate at the end of the last piece is the last chunk, and the count of the code points of the draft stays the same', async () => {
-    const text = `Alpha ${HIGH_SURROGATE}`;
-    const chunks = await collect(reportChunksOf(streamed([text]), 1));
-    // No next piece completes the character. The draft keeps the text of the model: 7 code points.
+  test('a high surrogate at the end of the last piece is not in the draft: the stream ended inside a character, and the draft has one code point less', async () => {
+    const text = `Alpha ${HIGH_SURROGATE}${LOW_SURROGATE} beta ${HIGH_SURROGATE}`;
+    const chunks = await collect(reportChunksOf(streamed([`Alpha ${HIGH_SURROGATE}`, `${LOW_SURROGATE} beta ${HIGH_SURROGATE}`]), 1));
+    // The first character is complete, and it is in the draft. The stream ended inside the second character: its high
+    // surrogate is not in the draft, and the last chunk is the text before it.
+    const draft = `Alpha ${EMOJI} beta `;
     expect(chunks).toEqual([
       { version: 1, offset: 0, text: 'Alpha ' },
-      { version: 1, offset: 6, text: HIGH_SURROGATE },
+      { version: 1, offset: 6, text: `${EMOJI} beta ` },
     ]);
-    expect([reassembleDraft(1, chunks), CODE_POINTS(text)]).toEqual([{ success: true, value: text }, 7]);
+    // The text of the model has 14 code points. The draft has 13, and each chunk is well-formed text.
+    expect([CODE_POINTS(text), CODE_POINTS(draft), chunks.every(({ text: piece }) => piece.isWellFormed())]).toEqual([14, 13, true]);
+    expect(reassembleDraft(1, chunks)).toEqual({ success: true, value: draft });
+    // A stream of one code unit, the high surrogate alone, gives no chunk.
+    expect(await collect(reportChunksOf(streamed([HIGH_SURROGATE]), 1))).toEqual([]);
+  });
+
+  test('a high surrogate that the next piece does not complete is not in the draft: the next piece starts with another code unit', async () => {
+    // The next piece starts with a character of the Basic Multilingual Plane. The surrogate is not in the draft, and
+    // the next chunk follows the text before it: the offsets stay exact, and the draft has no gap.
+    const chunks = await collect(reportChunksOf(streamed([`Alpha ${HIGH_SURROGATE}`, ' beta']), 1));
+    expect(chunks).toEqual([
+      { version: 1, offset: 0, text: 'Alpha ' },
+      { version: 1, offset: 6, text: ' beta' },
+    ]);
+    expect(reassembleDraft(1, chunks)).toEqual({ success: true, value: 'Alpha  beta' });
+    // The next piece starts with a high surrogate: it is another character outside the Basic Multilingual Plane. The
+    // first surrogate is not in the draft, and the second character is whole.
+    expect(await collect(reportChunksOf(streamed([`Alpha ${HIGH_SURROGATE}`, `${HIGH_SURROGATE}${LOW_SURROGATE} beta`]), 1))).toEqual([
+      { version: 1, offset: 0, text: 'Alpha ' },
+      { version: 1, offset: 6, text: `${EMOJI} beta` },
+    ]);
+    expect(await collect(reportChunksOf(streamed([`Alpha ${HIGH_SURROGATE}`, HIGH_SURROGATE, `${LOW_SURROGATE} beta`]), 1))).toEqual([
+      { version: 1, offset: 0, text: 'Alpha ' },
+      { version: 1, offset: 6, text: `${EMOJI} beta` },
+    ]);
+    // Each low surrogate completes the character: the first of them (U+DC00) and the last of them (U+DFFF), also with
+    // the high surrogate at the other end of its range.
+    const first = String.fromCodePoint(0x10000);
+    const last = String.fromCodePoint(0x10ffff);
+    expect([first.charCodeAt(1), last.charCodeAt(1)]).toEqual([0xdc00, 0xdfff]);
+    expect(await collect(reportChunksOf(streamed(['a', first.slice(0, 1), first.slice(1), last.slice(0, 1), last.slice(1), 'b']), 1))).toEqual([
+      { version: 1, offset: 0, text: 'a' },
+      { version: 1, offset: 1, text: first },
+      { version: 1, offset: 2, text: last },
+      { version: 1, offset: 3, text: 'b' },
+    ]);
+    // No other code unit completes the character: not the unit after the range, and not the unit before the range.
+    // The unit before the range is the last high surrogate, which starts another character.
+    const after = String.fromCharCode(0xe000);
+    expect(await collect(reportChunksOf(streamed([`a${HIGH_SURROGATE}`, `${after}b`]), 1))).toEqual([
+      { version: 1, offset: 0, text: 'a' },
+      { version: 1, offset: 1, text: `${after}b` },
+    ]);
+    const other = `${String.fromCharCode(0xdbff)}${String.fromCharCode(0xdc01)}`;
+    expect([other.charCodeAt(0), other.charCodeAt(1), other.isWellFormed()]).toEqual([0xdbff, 0xdc01, true]);
+    expect(await collect(reportChunksOf(streamed([`a${HIGH_SURROGATE}`, `${other}b`]), 1))).toEqual([
+      { version: 1, offset: 0, text: 'a' },
+      { version: 1, offset: 1, text: `${other}b` },
+    ]);
   });
 
   test('a piece that holds the high surrogate alone, or no text, between the two code units of a character gives no chunk', async () => {
@@ -1370,11 +1421,8 @@ describe('the chunks of the draft: acceptance 4', () => {
       { version: 1, offset: 1, text: `${EMOJI}b` },
       { version: 1, offset: 3, text: 'c' },
     ]);
-    // The stream ends after a piece without text: the surrogate is the last chunk.
-    expect(await collect(reportChunksOf(streamed([`a${HIGH_SURROGATE}`, '']), 1))).toEqual([
-      { version: 1, offset: 0, text: 'a' },
-      { version: 1, offset: 1, text: HIGH_SURROGATE },
-    ]);
+    // The stream ends after a piece without text: the surrogate is not in the draft.
+    expect(await collect(reportChunksOf(streamed([`a${HIGH_SURROGATE}`, '']), 1))).toEqual([{ version: 1, offset: 0, text: 'a' }]);
     // The rule holds each high surrogate: the first (U+10000) and the last (U+10FFFF) of them. It holds no other
     // code unit: not the unit before the range, and not a low surrogate alone, the first or the last of them.
     const first = String.fromCodePoint(0x10000);
@@ -1396,7 +1444,7 @@ describe('the chunks of the draft: acceptance 4', () => {
     ]);
   });
 
-  test('when the stream fails after a high surrogate, that surrogate is the last chunk and the error follows it', async () => {
+  test('when the stream fails after a high surrogate, that surrogate is not in the draft, and the error of the stream follows the last chunk', async () => {
     const failure = new ProviderError('timeout', { provider: 'fixture', operation: OPERATION, message: 'The provider did not answer within the time limit.', sent: true });
     const chunks: ReportChunk[] = [];
     await expect(
@@ -1404,12 +1452,16 @@ describe('the chunks of the draft: acceptance 4', () => {
         for await (const chunk of reportChunksOf(failing([`Alpha ${HIGH_SURROGATE}`], failure), 1)) chunks.push(chunk);
       })(),
     ).rejects.toBe(failure);
-    expect(chunks).toEqual([
-      { version: 1, offset: 0, text: 'Alpha ' },
-      { version: 1, offset: 6, text: HIGH_SURROGATE },
-    ]);
-    // The report of an interrupted draft keeps that chunk, and the report stops with the error of the provider.
-    const text = `${FIRST_PART}\n\n## Details ${HIGH_SURROGATE}`;
+    // The stream failed inside the character. The last chunk is the text before the surrogate, and it is well-formed.
+    expect(chunks).toEqual([{ version: 1, offset: 0, text: 'Alpha ' }]);
+    // The caller gets the error of the stream itself, with its code and its flag `retryable`.
+    const reached = await rejectionOf(() => collect(reportChunksOf(failing([`Alpha ${HIGH_SURROGATE}`], failure), 1)));
+    expect([reached === failure, reached.code, reached.retryable]).toEqual([true, 'timeout', true]);
+    const rejected = new ProviderError('provider_rejected', { provider: 'fixture', operation: OPERATION, message: 'The provider refused the request.', sent: true });
+    const refusal = await rejectionOf(() => collect(reportChunksOf(failing([`Alpha ${HIGH_SURROGATE}`], rejected), 1)));
+    expect([refusal === rejected, refusal.code, refusal.retryable]).toEqual([true, 'provider_rejected', false]);
+    // The report of an interrupted draft ends before the surrogate, and the report stops with the error of the provider.
+    const text = `${FIRST_PART}\n\n## Details `;
     const seen: ReportChunk[] = [];
     const model = textModel({
       provider: 'fixture',
@@ -1421,16 +1473,15 @@ describe('the chunks of the draft: acceptance 4', () => {
       },
     });
     const result = await write(createModelReportWriter(model), { onChunk: (chunk) => void seen.push(chunk) });
-    expect([result.stopped?.code, seen.map(({ offset, text: piece }) => ({ offset, text: piece }))]).toEqual([
-      'timeout',
+    expect([result.stopped, seen.map(({ offset, text: piece }) => ({ offset, text: piece }))]).toEqual([
+      failure,
       [
         { offset: 0, text: FIRST_PART },
         { offset: CODE_POINTS(FIRST_PART), text: '\n\n## Details ' },
-        { offset: CODE_POINTS(text) - 1, text: HIGH_SURROGATE },
       ],
     ]);
     const { draft, artifact } = valueOf(result);
-    expect([draft.completion, draft.text, artifact.verificationStatus]).toEqual(['interrupted', text, 'partial']);
+    expect([draft.completion, draft.text, draft.text.isWellFormed(), artifact.verificationStatus]).toEqual(['interrupted', text, true, 'partial']);
   });
 
   test('a consumer that stops reading gets no held surrogate, and the stream of the model closes', async () => {
@@ -1464,10 +1515,14 @@ describe('the chunks of the draft: acceptance 4', () => {
       { value: undefined, done: true },
       { value: undefined, done: true },
     ]);
+    // The stream ends inside a character. The stream of the chunks ends after the last chunk, and no chunk comes for
+    // the surrogate that no next piece completed.
     const held = reportChunksOf(streamed(['Alpha', HIGH_SURROGATE]), 1)[Symbol.asyncIterator]();
     expect((await held.next()).value).toEqual({ version: 1, offset: 0, text: 'Alpha' });
-    expect((await held.next()).value).toEqual({ version: 1, offset: 5, text: HIGH_SURROGATE });
-    expect(await held.next()).toEqual({ value: undefined, done: true });
+    expect([await held.next(), await held.next()]).toEqual([
+      { value: undefined, done: true },
+      { value: undefined, done: true },
+    ]);
     expect(await reportChunksOf(streamed([]), 1)[Symbol.asyncIterator]().next()).toEqual({ value: undefined, done: true });
   });
 
@@ -1555,8 +1610,18 @@ describe('the chunks of the draft: acceptance 4', () => {
     // The offset does not count the code units of JavaScript. The file has three uses of a length: the index of the
     // last code unit of the text, the count of the code points of the body of a chunk, and the count of the sources.
     expect([count(writer, '.length'), writer.includes('charCodeAt(text.length - 1)'), count(writer, 'Array.from(body).length'), writer.includes('writerContext.sources.length === 0')]).toEqual([3, true, 1, true]);
-    // The rule of a surrogate is in `reportChunksOf`: one test of a code unit, with the range of the high surrogates.
-    expect([count(writer, 'charCodeAt('), writer.includes('>= 0xd800'), writer.includes('<= 0xdbff')]).toEqual([1, true, true]);
+    // The rule of a surrogate is in `reportChunksOf`: two tests of a code unit. One reads the last code unit of the
+    // text, with the range of the high surrogates. The other reads the first code unit of the next piece, with the
+    // range of the low surrogates.
+    expect([
+      count(writer, 'charCodeAt('),
+      writer.includes('charCodeAt(text.length - 1)'),
+      writer.includes('piece.charCodeAt(0)'),
+      writer.includes('>= 0xd800'),
+      writer.includes('<= 0xdbff'),
+      writer.includes('>= 0xdc00'),
+      writer.includes('<= 0xdfff'),
+    ]).toEqual([2, true, true, true, true, true, true]);
     // The draft and the artifact come from the report domain. The module of the writing has no other rule of a report.
     const report = textOf('writing/report.ts');
     expect([count(report, 'draftFromChunks('), count(report, 'buildReportArtifact(')]).toEqual([1, 1]);
@@ -3483,6 +3548,110 @@ describe('the chunks of a draft on PostgreSQL', () => {
       await other.end();
     }
     expect(reassembleDraft(1, chunks)).toEqual({ success: true, value: draft });
+    expect(await service.getReport(OWNER, runId)).toEqual(artifact);
+  }, limitFor(0));
+
+  test('the chunks of a stream that ends between the two code units of a character are published on PostgreSQL, and the store accepts them', async () => {
+    const draft = DRAFT.replace('Golden Gate Bridge for', `Golden Gate Bridge ${EMOJI} for`);
+    // The first piece ends between the two code units of the emoji. The stream ends inside another character: the last
+    // code unit of the model is a high surrogate, which the writer leaves out of the draft.
+    const cut = draft.indexOf(EMOJI) + 1;
+    const first = draft.slice(0, cut - 1);
+    const second = `${draft.slice(cut - 1)}\n\n`;
+    const text = `${draft}\n\n`;
+    const { service, runId } = await started();
+    await service.publishEvents(runId, [{ type: 'run.phase', phase: 'writing' }, { type: 'report.started', version: 1 }]);
+    const chunks: ReportChunk[] = [];
+    const result = await writeReport({
+      writer: createModelReportWriter(textModel({ provider: 'fixture', model: 'research-1', pieces: [draft.slice(0, cut), `${second}${HIGH_SURROGATE}`] })),
+      dossier: dossierOf({ runId }),
+      context: context({ runId }),
+      draft: { mode: 'fast', version: 1 },
+      identity: IDENTITY,
+      // What the job of the synthesis does on each chunk.
+      onChunk: async (chunk) => {
+        chunks.push(chunk);
+        await service.publishEvents(runId, [{ type: 'report.delta', ...chunk }]);
+      },
+    });
+    const { draft: written, artifact } = valueOf(result);
+    // The draft is complete. It has one code point less than the text of the model, and it is well-formed text.
+    expect([written.completion, written.text, written.text.isWellFormed(), artifact.verificationStatus]).toEqual(['complete', text, true, 'verified']);
+    expect(chunks).toEqual([
+      { version: 1, offset: 0, text: first },
+      { version: 1, offset: CODE_POINTS(first), text: second },
+    ]);
+    await service.publishEvents(runId, [
+      { type: 'report.completed', artifactId: artifact.id, version: artifact.version, revised: artifact.revised, verificationStatus: artifact.verificationStatus },
+    ]);
+    // A new connection reads the two events and keeps the artifact. The text comes back exact: the store wrote no U+FFFD.
+    const other = new pg.Pool({ connectionString: database.url, max: 2 });
+    let read: Awaited<ReturnType<ResearchService['getReport']>>;
+    try {
+      const store = PostgresRunStore.open(other);
+      const events = await store.events.listAfter(runId, 0, 100);
+      expect(events.filter((event) => event.type === 'report.delta').map(({ version, offset, text }) => ({ version, offset, text }))).toEqual(chunks);
+      await store.reports.saveReport(artifact);
+      read = await service.getReport(OWNER, runId);
+    } finally {
+      await other.end();
+    }
+    expect(read).toEqual(artifact);
+    expect(read?.markdown.includes(String.fromCharCode(0xfffd))).toBe(false);
+  }, limitFor(0));
+
+  test('a stream that fails after a high surrogate gives the error of the stream on PostgreSQL, and not internal_error', async () => {
+    // The model fails inside a character after a valid draft, and each chunk is published when it arrives. Before the
+    // repair, the last chunk held the surrogate: the store refused it, and `writeReport` threw `internal_error`.
+    const failure = new ProviderError('timeout', { provider: 'fixture', operation: OPERATION, message: 'The provider did not answer within the time limit.', sent: true });
+    const text = `${FIRST_PART}\n\n## Details `;
+    const { service, runId } = await started();
+    await service.publishEvents(runId, [{ type: 'run.phase', phase: 'writing' }, { type: 'report.started', version: 1 }]);
+    const chunks: ReportChunk[] = [];
+    const result = await writeReport({
+      writer: createModelReportWriter(
+        textModel({
+          provider: 'fixture',
+          model: 'research-1',
+          stream: async function* (): AsyncGenerator<string, void, void> {
+            yield FIRST_PART;
+            yield `\n\n## Details ${HIGH_SURROGATE}`;
+            throw failure;
+          },
+        }),
+      ),
+      dossier: dossierOf({ runId }),
+      context: context({ runId }),
+      draft: { mode: 'fast', version: 1 },
+      identity: IDENTITY,
+      onChunk: async (chunk) => {
+        chunks.push(chunk);
+        await service.publishEvents(runId, [{ type: 'report.delta', ...chunk }]);
+      },
+    });
+    // The result is a partial result, and its error is the error of the stream. No chunk has the surrogate, so the
+    // store refused no event.
+    const { draft, artifact } = valueOf(result);
+    expect([result.stopped === failure, result.stopped?.code, result.stopped?.retryable, draft.completion, draft.text, artifact.verificationStatus]).toEqual([
+      true,
+      'timeout',
+      true,
+      'interrupted',
+      text,
+      'partial',
+    ]);
+    expect(chunks).toEqual([
+      { version: 1, offset: 0, text: FIRST_PART },
+      { version: 1, offset: CODE_POINTS(FIRST_PART), text: '\n\n## Details ' },
+    ]);
+    const store = PostgresRunStore.open(pool);
+    const events = await store.events.listAfter(runId, 0, 100);
+    expect(events.filter((event) => event.type === 'report.delta').map(({ version, offset, text }) => ({ version, offset, text }))).toEqual(chunks);
+    await service.publishEvents(runId, [
+      { type: 'report.completed', artifactId: artifact.id, version: artifact.version, revised: artifact.revised, verificationStatus: artifact.verificationStatus },
+    ]);
+    await store.reports.saveReport(artifact);
+    expect(await store.reports.findLatestReport(runId)).toEqual(artifact);
     expect(await service.getReport(OWNER, runId)).toEqual(artifact);
   }, limitFor(0));
 
