@@ -219,8 +219,9 @@ export interface ReportWriter {
   /**
    * Streams one draft: one coherent Markdown report that synthesizes the evidence, with citations in the form `[S1]`
    * that resolve against the citation index of the dossier. Each piece that the model writes is one `ReportChunk`, and
-   * `offset` counts Unicode code points from the start of the draft. A call that ends with an error throws a
-   * `ProviderError` after the piece that the model wrote last.
+   * `offset` counts Unicode code points from the start of the draft. A high surrogate at the end of a piece ends no
+   * chunk: it is the first character of the next chunk, so a chunk is well-formed Unicode text when the piece is. A
+   * call that ends with an error throws a `ProviderError` after the piece that the model wrote last.
    */
   stream(dossier: ResearchDossier, context: CallContext, draft: WriterDraft): AsyncIterable<ReportChunk>;
 }
