@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type TaskContext, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
-import { PASSAGE_TEXT_CHARS, type SourceCapture } from '../src/research/evidence/index';
+import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
 import type { ResearchPlan } from '../src/research/runs/index';
 import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
@@ -32,6 +32,7 @@ import {
   type SearchResult,
 } from '../src/providers/index';
 import {
+  InMemoryRunStore,
   ServiceError,
   createResearchService,
   type CreateRunInput,
@@ -2347,6 +2348,212 @@ describe('the evidence batch above the limit of the store', () => {
     // The store has the capture of each source but the one above its limit.
     expect(await captureCount(run.id)).toBe(found - 1);
     expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+});
+
+// The characters that a store cannot keep. They come from code numbers, so that a reader of the source sees none.
+const NUL = String.fromCharCode(0);
+const LONE_SURROGATE = String.fromCharCode(0xdfff);
+const UNSTORABLE: [label: string, character: string][] = [
+  ['U+0000', NUL],
+  ['a lone surrogate', LONE_SURROGATE],
+];
+const UNSTORABLE_MESSAGE = 'The text has U+0000 or a lone surrogate. A store cannot keep it as it is.';
+/** Each text inside `value`. */
+const textsOf = (value: unknown): string[] =>
+  typeof value === 'string' ? [value] : value === null || typeof value !== 'object' ? [] : Object.values(value).flatMap(textsOf);
+const NEWS_RESULT: SearchResult = {
+  url: 'https://www.baynews.com/toll-2019',
+  title: 'Bay News: the toll in 2019',
+  snippet: 'Bay News confirmed on Tuesday that a two-axle vehicle pays $9.75 to cross the bridge. It rose from $7 in 2019.',
+};
+/** A search result with the character at the end of its snippet. The snippet is the captured content and the text of the passage. */
+const poisonedResult = (character: string): SearchResult => ({ url: 'https://example.org/worker-test/poisoned', title: 'A page with such a text', snippet: `A member wrote that the toll is $9.75.${character}` });
+/** A search result with the character in its title. Its snippet is good. */
+const titledResult = (character: string): SearchResult => ({ url: 'https://example.org/worker-test/titled', title: `A title with such a text${character}`, snippet: 'A clean snippet of a page with such a title.' });
+
+describe('the evidence batch with a text that the store cannot keep', () => {
+  /** A batch with the character in the content of one capture, in the text of one passage and in the text of one candidate claim. The other values are good. */
+  const batchWith = (runId: string, character: string): RecordEvidenceInput => {
+    const good = captureOf(runId, GOOD_RESULT);
+    const news = captureOf(runId, NEWS_RESULT);
+    const poisoned = captureOf(runId, poisonedResult(character));
+    return {
+      taskKey: jobTaskKey('research.branch', runId, 'a-text-that-the-store-cannot-keep', 1),
+      branchId: 'branch_a',
+      sources: [good, poisoned, news],
+      passages: [
+        { key: 'p0', sourceId: good.snapshot.id, text: GOOD_RESULT.snippet },
+        { key: 'p1', sourceId: poisoned.snapshot.id, text: 'A member wrote that the toll is $9.75.' },
+        { key: 'p2', sourceId: news.snapshot.id, text: 'It rose from $7 in 2019.' },
+        { key: 'p3', sourceId: news.snapshot.id, text: `a two-axle vehicle pays $9.75 to cross the bridge${character}` },
+      ],
+      candidates: [
+        { key: 'c0', text: 'A claim that quotes the good source.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p0', relation: 'supports' }] },
+        { key: 'c1', text: 'A claim that quotes the source with such a content.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p1', relation: 'supports' }] },
+        { key: 'c2', text: 'A claim that quotes the second good source.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p2', relation: 'supports' }] },
+        { key: 'c3', text: `A claim with such a text.${character}`, kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p2', relation: 'supports' }] },
+        { key: 'c4', text: 'A claim that quotes the passage with such a text.', kind: 'fact', requiredQuestionIds: [], evidence: [{ passageKey: 'p3', relation: 'supports' }] },
+      ],
+    };
+  };
+  /** The parts of a ledger that have no identifier of the run. The batch identifier is the key of the task, which has the identifier of the run. */
+  const contentOf = (ledger: EvidenceLedger | null) =>
+    ledger === null
+      ? null
+      : {
+          batches: ledger.batchIds.length,
+          sources: ledger.sources.map(({ id, title, url }) => [id, title, url]),
+          passages: ledger.passages.map(({ sourceId, text }) => [sourceId, text]),
+          candidates: ledger.candidates.map(({ text, evidence }) => [text, evidence.map((link) => [link.passageId, link.relation])]),
+        };
+
+  test.each(UNSTORABLE)('the service keeps the batch with %s in the content of one capture, in the text of one passage and in the text of one candidate claim: the other values are in the ledger, and a second delivery is a duplicate', async (_label, character) => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const batch = batchWith(run.id, character);
+    const [good, poisoned, news] = batch.sources as [SourceCapture, SourceCapture, SourceCapture];
+
+    // 1. The batch does not fail on PostgreSQL. The other sources, passages and candidate claims of the batch are in
+    //    the ledger and in the store.
+    const recorded = await service.recordEvidence(run.id, batch);
+    // 2. Each text with the character is one rejection with the path of the value and the code `invalid_value`.
+    expect(recorded).toEqual({
+      outcome: 'applied',
+      accepted: { sources: 2, passages: 2, candidates: 2 },
+      rejected: [
+        { path: 'sources[1].content', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+        { path: 'passages[1]', code: 'unknown_source', message: expect.any(String) },
+        { path: 'passages[3].text', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+        { path: 'candidates[1].evidence[0]', code: 'unknown_source', message: expect.any(String) },
+        { path: 'candidates[1]', code: 'evidence_required', message: expect.any(String) },
+        { path: 'candidates[3].text', code: 'invalid_value', message: UNSTORABLE_MESSAGE },
+        { path: 'candidates[4].evidence[0]', code: 'invalid_value', message: expect.stringContaining(UNSTORABLE_MESSAGE) },
+        { path: 'candidates[4]', code: 'evidence_required', message: expect.any(String) },
+      ],
+    });
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.sources.map((source) => source.id)).toEqual([good.snapshot.id, news.snapshot.id]);
+    expect(ledger?.passages.map((passage) => passage.sourceId)).toEqual([good.snapshot.id, news.snapshot.id]);
+    expect(ledger?.candidates.map((candidate) => candidate.text)).toEqual(['A claim that quotes the good source.', 'A claim that quotes the second good source.']);
+    expect(await captureCount(run.id)).toBe(2);
+    expect(await store.evidence.findContent(run.id, good.snapshot.id)).toBe(GOOD_RESULT.snippet);
+    expect(await store.evidence.findContent(run.id, news.snapshot.id)).toBe(NEWS_RESULT.snippet);
+    expect(await store.evidence.findContent(run.id, poisoned.snapshot.id)).toBeNull();
+
+    // 3. A second delivery of the batch gives `duplicate`. The ledger and the captures do not change.
+    const before = await store.evidence.loadLedger(run.id);
+    expect(await service.recordEvidence(run.id, batch)).toEqual({ outcome: 'duplicate', accepted: { sources: 0, passages: 0, candidates: 0 }, rejected: [] });
+    expect(await store.evidence.loadLedger(run.id)).toEqual(before);
+    expect(await captureCount(run.id)).toBe(2);
+
+    // 4. The store in the memory gives the same result for that batch, for its second delivery and for its ledger.
+    const memory = InMemoryRunStore.open();
+    const memoryService = createResearchService({ store: memory, configuration: DEPLOYMENT });
+    const other = await memoryService.createRun(OWNER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: `worker-test-key-${++keys}` } as CreateRunInput);
+    expect(await memoryService.recordEvidence(other.id, batchWith(other.id, character))).toEqual(recorded);
+    expect(await memoryService.recordEvidence(other.id, batchWith(other.id, character))).toEqual({ outcome: 'duplicate', accepted: { sources: 0, passages: 0, candidates: 0 }, rejected: [] });
+    expect(contentOf(await memory.evidence.loadLedger(other.id))).toEqual(contentOf(before));
+    expect(await memory.evidence.findContent(other.id, good.snapshot.id)).toBe(GOOD_RESULT.snippet);
+    expect(await memory.evidence.findContent(other.id, news.snapshot.id)).toBe(NEWS_RESULT.snippet);
+    expect(await memory.evidence.findContent(other.id, poisoned.snapshot.id)).toBeNull();
+
+    // 6. The store on PostgreSQL keeps its own check before it writes. The database refuses U+0000 by itself, but it
+    //    would write U+FFFD in the place of the lone surrogate.
+    await expect(store.evidence.saveCaptures(run.id, [poisoned])).rejects.toMatchObject({ code: 'invalid' });
+    await expect(memory.evidence.saveCaptures(other.id, [captureOf(other.id, poisonedResult(character))])).rejects.toMatchObject({ code: 'invalid' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test.each(UNSTORABLE)('the branch job keeps its batch when a search result has %s in its snippet and another in its title, and the result of its task has no such text', async (_label, character) => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The search of the test adds two results to the first query: one with the character in its snippet and one with
+    // the character in its title.
+    const search = providers.retrieval.default.search;
+    let first = true;
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        if (!first) return results;
+        first = false;
+        return [...results, poisonedResult(character), titledResult(character)];
+      },
+    };
+    // The policy of the test has the adapter of the test as its only provider.
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    // The model of the test adds one claim with the character in its text. It quotes the first passage that it read,
+    // which is a good passage. Its analysis states a good follow-up query, one with the character, and notes with it.
+    const extract = providers.research.extract;
+    const analyze = providers.research.analyze;
+    let given: ExtractionInput | undefined;
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given = input;
+        const claims = await extract(input, context);
+        const passage = input.passages?.[0] as { sourceId: string; text: string } | undefined;
+        return { claims: [...claims.claims, { text: `The toll is $9.75 for a car.${character}`, quote: passage?.text ?? '', sourceId: passage?.sourceId ?? '' }] };
+      },
+      analyze: async (input, context) => ({
+        ...(await analyze(input, context)),
+        followUpQueries: ['golden gate toll 2027', `golden gate toll${character}`],
+        notes: `Four sources state the toll.${character}`,
+      }),
+    };
+    const spy = spyOperations();
+    const { handler, log } = jobHandler('research.branch', { ...providers, retrieval, research }, { operations: spy.operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    // The task succeeds on PostgreSQL: the store received the result of the task.
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    const accepted = result.accepted as { sources: number; passages: number; candidates: number };
+    expect(found).toBeGreaterThan(2);
+    expect(accepted.candidates).toBeGreaterThan(0);
+    // The model read no passage with such a text, and it got no source of such a passage.
+    const input = given as ExtractionInput;
+    const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    expect(read).toHaveLength(found - 2);
+    expect(input.sources).toHaveLength(found - 2);
+    expect(read.every((passage) => !hasUnstorableText(passage.text))).toBe(true);
+    expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
+    for (const refused of [poisonedResult(character), titledResult(character)]) {
+      expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
+    }
+    // The outcome of the task names each refused value with its location and its code: the capture with such a content,
+    // the source with such a title, the two passages that need them, and the claim of the model with such a text.
+    const rejected = result.rejected as { path: string; code: string }[];
+    const place = Number(/sources\[(\d+)\]\.content/.exec(rejected[0]?.path ?? '')?.[1]);
+    expect(rejected).toEqual([
+      { path: `sources[${place}].content`, code: 'invalid_value' },
+      { path: `sources[${place + 1}].snapshot.title`, code: 'invalid_value' },
+      { path: `passages[${place}]`, code: 'unknown_source' },
+      { path: `passages[${place + 1}]`, code: 'unknown_source' },
+      { path: `candidates[${accepted.candidates}].text`, code: 'invalid_value' },
+    ]);
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, accepted: { sources: found - 2, passages: found - 2 }, followUpQueries: ['golden gate toll 2027'], notes: '' });
+    expect(spy.writes()).toEqual(['recordEvidence']);
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds).toEqual([params.taskKey]);
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 2, found - 2, accepted.candidates]);
+    // The store has the capture of each source but the one with such a content, and no text with the character.
+    expect(await captureCount(run.id)).toBe(found - 2);
+    const stored = await store.tasks.get(run.id, params.taskKey);
+    expect(stored).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
+    // No text of the stored result and of the stored ledger has the character.
+    const texts = [...textsOf(stored?.result), ...textsOf(ledger)];
+    expect(texts.length).toBeGreaterThan(10);
+    expect(texts).toContain('golden gate toll 2027');
+    for (const text of texts) expect(hasUnstorableText(text), [...text].map((char) => char.codePointAt(0)?.toString(16)).join(' ')).toBe(false);
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);

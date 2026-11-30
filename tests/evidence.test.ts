@@ -25,6 +25,7 @@ import {
   evidentiarySupport,
   excerptOccurs,
   freezeDossier,
+  hasUnstorableText,
   independenceKey,
   indexEvidence,
   independentCorroboration,
@@ -244,6 +245,23 @@ function planOf(...questions: [id: string, text: string, importance: number][]):
 
 const Q_TOLL: [string, string, number] = ['q_toll', 'What is the toll?', 3];
 const Q_REVENUE: [string, string, number] = ['q_revenue', 'How much revenue does the toll collect?', 1];
+
+// The characters that a store cannot keep. They come from code numbers, so that a reader of the source sees none of them.
+const NUL = String.fromCharCode(0);
+const LONE_HIGH_SURROGATE = String.fromCharCode(0xd800);
+const LONE_LOW_SURROGATE = String.fromCharCode(0xdfff);
+const UNSTORABLE: [label: string, character: string][] = [
+  ['U+0000', NUL],
+  ['a lone high surrogate', LONE_HIGH_SURROGATE],
+  ['a lone low surrogate', LONE_LOW_SURROGATE],
+];
+
+/** Each text inside `value`, in the order of its members. */
+function textsOf(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (value === null || typeof value !== 'object') return [];
+  return Object.values(value).flatMap(textsOf);
+}
 
 describe('module boundary', () => {
   test('the evidence domain imports no outer layer and no module of a runtime, and it reads no clock', () => {
@@ -967,8 +985,11 @@ describe('append: acceptance 1', () => {
       // The contract counts code points. A character that two code units encode counts once.
       { title: '😀'.repeat(300) },
       { title: '😀'.repeat(301) },
-      { title: `${'😀'.repeat(150)}${'\ud83d'.repeat(150)}` },
-      { title: `${'😀'.repeat(151)}${'\ud83d'.repeat(150)}` },
+      // A character that one code unit encodes counts once in the same way, also next to the others. A lone surrogate
+      // would be such a character, but the domain has a rule more than the contract for it: see the two tests at the end
+      // of this group.
+      { title: `${'😀'.repeat(150)}${'a'.repeat(150)}` },
+      { title: `${'😀'.repeat(151)}${'a'.repeat(150)}` },
       { id: '😀'.repeat(128) },
       { id: '😀'.repeat(129) },
       { contentRef: '😀'.repeat(1024) },
@@ -1044,6 +1065,256 @@ describe('append: acceptance 1', () => {
         }
       }
     }
+  });
+});
+
+describe('the rule of the store for a text with U+0000 or a lone surrogate', () => {
+  // The rule of the store comes in addition to the rule of the contract, which the test before this group states.
+  test('the contract accepts a title and a link with a lone surrogate, and the rule of the store of the domain refuses them', () => {
+    const snapshot = capture('src_news', NEWS).snapshot;
+    // The contract counts a lone surrogate as one code point: it accepts 300 of them next to 150 characters that two
+    // code units encode.
+    const counted = `${'😀'.repeat(150)}${LONE_HIGH_SURROGATE.repeat(150)}`;
+    expect([...counted]).toHaveLength(300);
+    const tooLong = `${'😀'.repeat(151)}${LONE_HIGH_SURROGATE.repeat(150)}`;
+    expect([SourceSnapshotSchema.safeParse({ ...snapshot, title: counted }).success, SourceSnapshotSchema.safeParse({ ...snapshot, title: tooLong }).success]).toEqual([true, false]);
+    expect(rejections(append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, { title: counted }] }, claims: [] }))).toEqual([
+      ['sources[0].snapshot.title', 'invalid_value'],
+    ]);
+    // The limit of the contract comes before the rule of the store.
+    expect(rejections(append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, { title: tooLong }] }, claims: [] }))).toEqual([
+      ['sources[0].snapshot.title', 'too_big'],
+    ]);
+    const link = `https://www.baynews.com/toll${LONE_LOW_SURROGATE}`;
+    expect(SourceSnapshotSchema.safeParse({ ...snapshot, url: link, canonicalUrl: link }).success).toBe(true);
+    expect(rejections(append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, { url: link, canonicalUrl: link }] }, claims: [] }))).toEqual([
+      ['sources[0].snapshot.url', 'invalid_value'],
+    ]);
+  });
+
+  test('the contract accepts a title with U+0000, and the rule of the store of the domain refuses it', () => {
+    const snapshot = capture('src_news', NEWS).snapshot;
+    const title = `Bay News${NUL}`;
+    expect(SourceSnapshotSchema.safeParse({ ...snapshot, title }).success).toBe(true);
+    expect(rejections(append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, { title }] }, claims: [] }))).toEqual([
+      ['sources[0].snapshot.title', 'invalid_value'],
+    ]);
+    // The contract refuses U+0000 in a link before the rule of the store.
+    const link = `https://www.baynews.com/toll${NUL}`;
+    expect(SourceSnapshotSchema.safeParse({ ...snapshot, url: link, canonicalUrl: link }).success).toBe(false);
+    expect(rejections(append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, { url: link, canonicalUrl: link }] }, claims: [] }))).toEqual([
+      ['sources[0].snapshot.url', 'invalid_url'],
+    ]);
+  });
+
+  test('hasUnstorableText is true for U+0000 and for a lone surrogate, and for no other character', () => {
+    for (const [label, character] of UNSTORABLE) {
+      for (const text of [character, `a${character}`, `${character}b`, `a${character}b`]) {
+        expect(hasUnstorableText(text), `${label} in a text of ${text.length} code units`).toBe(true);
+      }
+    }
+    const pair = String.fromCodePoint(0x1f600);
+    const storable = [
+      '',
+      'abc',
+      'a b',
+      'é',
+      pair,
+      `${pair}${pair}`,
+      String.fromCharCode(1),
+      String.fromCharCode(0x7f),
+      String.fromCodePoint(0x200b),
+      String.fromCodePoint(0xfffd),
+      String.fromCodePoint(0x10ffff),
+    ];
+    for (const text of storable) {
+      expect(hasUnstorableText(text), [...text].map((char) => char.codePointAt(0)?.toString(16)).join(' ')).toBe(false);
+    }
+  });
+
+  test.each(UNSTORABLE)('the captured content of one source has %s: the batch applies without that source', (_label, character) => {
+    const spec: BatchSpec = {
+      id: 'batch_1',
+      branchId: 'branch_a',
+      sources: { src_district: DISTRICT, src_news: [NEWS_URL, `${NEWS_CONTENT}${character}`] },
+      claims: [
+        { text: TOLL_CLAIM, quotes: [['src_district', DISTRICT_EXCERPT]] },
+        { text: 'The toll rose from $7 in 2019.', quotes: [['src_news', `It rose from $7 in 2019.${character}`]] },
+      ],
+    };
+    const result = append(newLedger(), spec);
+    // 1. The batch applies. The other source, passage and candidate claim of the batch are in the ledger.
+    expect(result).toMatchObject({ success: true, outcome: 'applied', accepted: { sources: 1, passages: 1, candidates: 1 } });
+    if (!result.success) return;
+    // 2. The refusal is one rejection with the path of the value and the code `invalid_value`. The passage that quotes
+    //    the source has no source, also when its text has the character: the refusal of the source comes first.
+    expect(rejections(result)).toEqual([
+      ['sources[1].content', 'invalid_value'],
+      ['passages[1]', 'unknown_source'],
+      ['candidates[1].evidence[0]', 'unknown_source'],
+      ['candidates[1]', 'evidence_required'],
+    ]);
+    for (const rejection of result.rejected) expect(rejection.message.length).toBeGreaterThan(0);
+    expect([result.ledger.sources.map((source) => source.id), result.ledger.passages.map((passage) => passage.sourceId), result.ledger.candidates.map((candidate) => candidate.text)]).toEqual([
+      ['src_district'],
+      ['src_district'],
+      [TOLL_CLAIM],
+    ]);
+    // No text of the ledger has such a character.
+    const texts = textsOf(result.ledger);
+    expect(texts.length).toBeGreaterThan(20);
+    for (const text of texts) expect(hasUnstorableText(text)).toBe(false);
+    // 3. A second delivery of the batch is a duplicate, and it changes nothing.
+    expect(append(result.ledger, spec)).toEqual({
+      success: true,
+      ledger: result.ledger,
+      outcome: 'duplicate',
+      accepted: { sources: 0, passages: 0, candidates: 0 },
+      rejected: [],
+    });
+  });
+
+  test.each(UNSTORABLE)('the text of one passage has %s: the passage is one rejection, and the candidate claim that needs it has no evidence', (_label, character) => {
+    const result = append(newLedger(), {
+      id: 'batch_1',
+      branchId: 'branch_a',
+      sources: { src_district: DISTRICT, src_news: NEWS },
+      claims: [
+        { text: TOLL_CLAIM, quotes: [['src_district', DISTRICT_EXCERPT]] },
+        { text: 'The toll rose from $7 in 2019.', quotes: [['src_news', `It rose from $7 in 2019.${character}`]] },
+      ],
+    });
+    expect(result).toMatchObject({ success: true, outcome: 'applied', accepted: { sources: 2, passages: 1, candidates: 1 } });
+    if (!result.success) return;
+    expect(rejections(result)).toEqual([
+      ['passages[1].text', 'invalid_value'],
+      ['candidates[1].evidence[0]', 'invalid_value'],
+      ['candidates[1]', 'evidence_required'],
+    ]);
+    // The two sources are in the ledger: their content has no such character.
+    expect(result.ledger.sources.map((source) => source.id)).toEqual(['src_district', 'src_news']);
+  });
+
+  test.each(UNSTORABLE)('the text of one candidate claim has %s: the claim is one rejection, and its passage and the other claims stay', (_label, character) => {
+    const result = append(newLedger(), {
+      id: 'batch_1',
+      branchId: 'branch_a',
+      sources: { src_district: DISTRICT, src_news: NEWS },
+      claims: [
+        { text: TOLL_CLAIM, quotes: [['src_district', DISTRICT_EXCERPT]] },
+        { text: `The toll rose from $7 in 2019.${character}`, quotes: [['src_news', 'It rose from $7 in 2019.']] },
+      ],
+    });
+    expect(result).toMatchObject({ success: true, outcome: 'applied', accepted: { sources: 2, passages: 2, candidates: 1 } });
+    if (!result.success) return;
+    expect(rejections(result)).toEqual([['candidates[1].text', 'invalid_value']]);
+    expect([result.ledger.passages.map((passage) => passage.sourceId), result.ledger.candidates.map((candidate) => candidate.text)]).toEqual([
+      ['src_district', 'src_news'],
+      [TOLL_CLAIM],
+    ]);
+  });
+
+  test.each(UNSTORABLE)('each other text of a batch that has %s is a rejection with its path', (_label, character) => {
+    // A source snapshot with the character in one of its texts.
+    const snapshot: [name: string, patch: Partial<SourceSnapshot>, path: string, code: string][] = [
+      ['the identifier', { id: `src${character}` }, 'sources[0].snapshot.id', 'invalid_value'],
+      ['the title', { title: `Bay News${character}` }, 'sources[0].snapshot.title', 'invalid_value'],
+      ['the link', { url: `https://www.baynews.com/toll${character}` }, 'sources[0].snapshot.url', character === NUL ? 'invalid_url' : 'invalid_value'],
+      ['the canonical link', { canonicalUrl: `https://www.baynews.com/toll${character}` }, 'sources[0].snapshot.canonicalUrl', character === NUL ? 'invalid_url' : 'invalid_value'],
+      ['the content hash', { contentHash: `hash${character}` }, 'sources[0].snapshot.contentHash', 'invalid_value'],
+      ['the content reference', { contentRef: `content/${RUN}/news${character}` }, 'sources[0].snapshot.contentRef', 'invalid_value'],
+      ['the independence group', { independenceGroup: `group${character}` }, 'sources[0].snapshot.independenceGroup', 'invalid_value'],
+    ];
+    for (const [name, patch, path, code] of snapshot) {
+      const result = append(newLedger(), { id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, patch] }, claims: [] });
+      expect(rejections(result), name).toEqual([[path, code]]);
+      expect(result.success && result.ledger.sources, name).toEqual([]);
+    }
+    // A candidate claim with the character in one of its lists or in a judgment.
+    const claim: [name: string, member: Partial<ClaimSpec>, rejections: string[][]][] = [
+      ['a required question', { questions: [`q${character}`] }, [['candidates[0].requiredQuestionIds[0]', 'invalid_value']]],
+      ['a qualifier', { qualifiers: [`per axle${character}`] }, [['candidates[0].qualifiers[0]', 'invalid_value']]],
+      ['the date of the claim', { asOf: `2026${character}` }, [['candidates[0].asOf', 'invalid_value']]],
+      [
+        'the reason of a judgment',
+        { judgment: { providerId: 'decision', modelId: 'judge', calibrationVersion: '1', reason: `The passage states it${character}` } },
+        [
+          ['candidates[0].evidence[0].judgment.reason', 'invalid_value'],
+          ['candidates[0]', 'evidence_required'],
+        ],
+      ],
+    ];
+    for (const [name, member, expected] of claim) {
+      const result = append(newLedger(), {
+        id: 'batch_1',
+        branchId: 'branch_a',
+        sources: { src_district: DISTRICT },
+        claims: [{ text: TOLL_CLAIM, quotes: [['src_district', DISTRICT_EXCERPT]], ...member }],
+      });
+      expect(rejections(result), name).toEqual(expected);
+      // The source and the passage of the batch stay in the ledger.
+      expect(result.success && [result.ledger.sources.length, result.ledger.passages.length, result.ledger.candidates.length], name).toEqual([1, 1, 0]);
+    }
+    // The identifier of the batch or of its branch refuses the batch as a whole.
+    const batch: [name: string, spec: BatchSpec, path: string][] = [
+      ['the identifier of the batch', { ...TOLL_CONTRIBUTION, id: `batch${character}` }, 'id'],
+      ['the identifier of the branch', { ...TOLL_CONTRIBUTION, branchId: `branch${character}` }, 'branchId'],
+    ];
+    for (const [name, spec, path] of batch) expect(failures(append(newLedger(), spec)), name).toMatchObject({ code: 'invalid_batch', path });
+  });
+
+  test('the rule refuses no other character: a character that two code units encode, U+0001 and U+FFFD stay as they are', () => {
+    const kept = [String.fromCodePoint(0x1f600), String.fromCharCode(1), String.fromCodePoint(0xfffd)];
+    for (const character of kept) {
+      const result = append(newLedger(), {
+        id: 'batch_1',
+        branchId: 'branch_a',
+        sources: { src_district: DISTRICT, src_news: [NEWS_URL, `${NEWS_CONTENT}${character}`, { title: `Bay News${character}` }] },
+        claims: [
+          { text: TOLL_CLAIM, quotes: [['src_district', DISTRICT_EXCERPT]] },
+          { text: `The toll rose from $7 in 2019.${character}`, quotes: [['src_news', `It rose from $7 in 2019.${character}`]] },
+        ],
+      });
+      expect(rejections(result)).toEqual([]);
+      if (!result.success) return;
+      expect([result.ledger.sources[1]?.title, result.ledger.passages[1]?.text, result.ledger.candidates[1]?.text]).toEqual([
+        `Bay News${character}`,
+        `It rose from $7 in 2019.${character}`,
+        `The toll rose from $7 in 2019.${character}`,
+      ]);
+    }
+  });
+
+  test.each(UNSTORABLE)('a text with %s above a limit of the contract is too_big, and a text with only that character is invalid_value', (_label, character) => {
+    const sources = (patch: Partial<SourceSnapshot>): BatchSpec => ({ id: 'batch_1', branchId: 'branch_a', sources: { src_news: [NEWS_URL, NEWS_CONTENT, patch] }, claims: [] });
+    expect(rejections(append(newLedger(), sources({ title: `${'t'.repeat(300)}${character}` })))).toEqual([['sources[0].snapshot.title', 'too_big']]);
+    expect(rejections(append(newLedger(), sources({ title: character })))).toEqual([['sources[0].snapshot.title', 'invalid_value']]);
+    expect(rejections(append(newLedger(), sources({ title: ` ${character} ` })))).toEqual([['sources[0].snapshot.title', 'invalid_value']]);
+  });
+
+  test.each(UNSTORABLE)('a plan with %s in one text is refused as a whole with the path of that text, and so is the question of a new ledger', (_label, character) => {
+    const branch: ResearchPlan['branches'][number] = { id: 'branch_a', objective: 'Find the toll', requiredQuestionIds: ['q_toll'], queries: ['golden gate toll'] };
+    const question: ResearchPlan['requiredQuestions'][number] = { id: 'q_toll', text: 'What is the toll?', importance: 3 };
+    const texts: [name: string, plan: ResearchPlan, path: string][] = [
+      ['the question', { question: `${QUESTION}${character}`, requiredQuestions: [question], branches: [branch] }, 'question'],
+      ['the identifier of a required question', { question: QUESTION, requiredQuestions: [{ ...question, id: `q${character}` }], branches: [branch] }, 'requiredQuestions[0].id'],
+      ['the text of a required question', { question: QUESTION, requiredQuestions: [{ ...question, text: `What is the toll?${character}` }], branches: [branch] }, 'requiredQuestions[0].text'],
+      ['the identifier of a branch', { question: QUESTION, requiredQuestions: [question], branches: [{ ...branch, id: `branch${character}` }] }, 'branches[0].id'],
+      ['the objective of a branch', { question: QUESTION, requiredQuestions: [question], branches: [{ ...branch, objective: `Find the toll${character}` }] }, 'branches[0].objective'],
+      ['a required question of a branch', { question: QUESTION, requiredQuestions: [question], branches: [{ ...branch, requiredQuestionIds: [`q${character}`] }] }, 'branches[0].requiredQuestionIds[0]'],
+      ['a query', { question: QUESTION, requiredQuestions: [question], branches: [{ ...branch, queries: [`golden gate toll${character}`] }] }, 'branches[0].queries[0]'],
+      ['the hypothesis of a branch', { question: QUESTION, requiredQuestions: [question], branches: [{ ...branch, hypothesis: `The toll is $9${character}` }] }, 'branches[0].hypothesis'],
+    ];
+    const before = setPlan(newLedger(), planOf(Q_TOLL));
+    if (!before.success) throw new Error(before.error.message);
+    for (const [name, plan, path] of texts) {
+      expect(failures(setPlan(before.ledger, plan)), name).toMatchObject({
+        code: 'invalid_plan',
+        path,
+        message: 'The text has U+0000 or a lone surrogate. A store cannot keep it as it is.',
+      });
+    }
+    expect(failures(createEvidenceLedger({ runId: RUN, question: `${QUESTION}${character}`, referenceTime: AT }))).toMatchObject({ code: 'invalid_ledger', path: 'question' });
   });
 });
 

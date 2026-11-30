@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import type { EvidenceLedger } from '../research/evidence/index';
+import { hasUnstorableText, type EvidenceLedger } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
 import type { RunEvent } from './index';
@@ -236,10 +236,14 @@ export class InMemoryRunStore implements RunStore {
       saveCaptures: (runId, captures) =>
         this.exclusive((records) => {
           const record = this.writable(records, runId);
-          // The store keeps the limit in size of its content. It checks each capture before the first write.
+          // The store keeps the limit in size of its content, and it keeps no content with U+0000 or a lone surrogate. It
+          // checks each capture before the first write.
           for (const { snapshot, content } of captures) {
             if (Buffer.byteLength(content, 'utf8') > STORE_LIMITS.sourceContentBytes) {
               throw new Refusal('too_large', `The captured content of the source "${snapshot.id}" is above the limit in size.`);
+            }
+            if (hasUnstorableText(content)) {
+              throw new Refusal('invalid', `The captured content of the source "${snapshot.id}" has U+0000 or a lone surrogate. The store cannot keep it as it is.`);
             }
           }
           // The store accepts a capture only for a source that the ledger has, and a source keeps its first content.

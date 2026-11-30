@@ -21,7 +21,7 @@ import type {
   SourceSnapshot,
 } from './types';
 import { NOTHING, frozenCopy, sameContent } from './internal';
-import { collapseWhitespace, excerptOccursIn, normalizeClaimText, withinLimit } from './text';
+import { collapseWhitespace, excerptOccursIn, hasUnstorableText, normalizeClaimText, withinLimit } from './text';
 import { isCount, isIsoDateTime, sourceUrlProblem, textProblem } from './validate';
 
 /** The largest number of Unicode code points in the text of one passage. */
@@ -29,6 +29,8 @@ export const PASSAGE_TEXT_CHARS = 1_000;
 const QUALIFIER_CHARS = CONTRACT_LIMITS.labelChars;
 const CLAIM_TEXT_CHARS = CONTRACT_LIMITS.cardSummaryChars;
 const JUDGMENT_TEXT_CHARS = 500;
+/** The message of the rule of the store: the ledger keeps no text with U+0000 or a lone surrogate (`hasUnstorableText`). */
+const UNSTORABLE_TEXT = 'The text has U+0000 or a lone surrogate. A store cannot keep it as it is.';
 
 const SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['parallel', 'exa', 'steel', 'direct', 'fixture', 'local_corpus']);
 const SOURCE_CAPTURE_TYPES: ReadonlySet<string> = new Set(['search_excerpt', 'full_content']);
@@ -48,15 +50,18 @@ interface Issue {
   message: string;
 }
 
+/** The rule of the contract for one text, and then the rule of the store: a text with U+0000 or a lone surrogate has the code `invalid_value`. */
 function textIssue(path: string, value: unknown, maxChars: number): Issue | null {
   if (typeof value !== 'string') return { path, code: 'invalid_type', message: 'The value is not text.' };
   if (!withinLimit(value, maxChars)) return { path, code: 'too_big', message: `The text has more than ${maxChars} characters.` };
+  if (hasUnstorableText(value)) return { path, code: 'invalid_value', message: UNSTORABLE_TEXT };
   return textProblem(value, maxChars) ? { path, code: 'blank_text', message: 'The text has no visible character.' } : null;
 }
 
 function urlIssue(path: string, value: unknown): Issue | null {
   const problem = sourceUrlProblem(value, CONTRACT_LIMITS.urlChars);
-  if (!problem) return null;
+  // The contract refuses U+0000 in a link, and it accepts a lone surrogate.
+  if (!problem) return typeof value === 'string' && hasUnstorableText(value) ? { path, code: 'invalid_value', message: UNSTORABLE_TEXT } : null;
   const messages = {
     invalid_type: 'The link is not text.',
     too_big: `The link has more than ${CONTRACT_LIMITS.urlChars} characters.`,
@@ -213,6 +218,9 @@ function planIssue(plan: unknown): Issue | null {
  * Sets the plan of the run. The required questions of the new plan join the required questions that the ledger already
  * has (the rule `setRequiredClaims` of the upstream ledger): a question keeps its first text and its first importance,
  * and a question with a new identifier comes last. The question and the branches of the plan change to the new values.
+ *
+ * The plan is one value: a text that is not valid refuses the whole plan, with the location of that text. A text with
+ * U+0000 or a lone surrogate is one of them.
  */
 export function setPlan(ledger: EvidenceLedger, plan: ResearchPlan): SetPlanResult {
   if (ledger.dossier) return frozenLedger(ledger);
@@ -412,6 +420,10 @@ function appended<T>(base: readonly T[], added: readonly T[]): readonly T[] {
  *
  * A bad source, passage, evidence item or candidate claim is rejected on its own. The result lists each rejection with
  * its location and its code. The ledger accepts the other values of the batch.
+ *
+ * A text with U+0000 or a lone surrogate is rejected in the same way with `invalid_value`, because a store cannot keep
+ * it (`hasUnstorableText`). The contract accepts both. The text can be the captured content of a source, a text of its
+ * snapshot, the text of a passage or of a candidate claim, or a member of a list.
  */
 export function appendBatch(ledger: EvidenceLedger, batch: EvidenceBatch): AppendBatchResult {
   if (ledger.dossier) return frozenLedger(ledger);
@@ -448,6 +460,10 @@ export function appendBatch(ledger: EvidenceLedger, batch: EvidenceBatch): Appen
     }
     if (typeof capture.content !== 'string') {
       reject(`sources[${index}]`, { path: '.content', code: 'invalid_type', message: 'The captured content is not text.' });
+      continue;
+    }
+    if (hasUnstorableText(capture.content)) {
+      reject(`sources[${index}]`, { path: '.content', code: 'invalid_value', message: UNSTORABLE_TEXT });
       continue;
     }
     const sameId = storedById.get(snapshot.id);
