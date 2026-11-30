@@ -221,7 +221,9 @@ export interface ReportWriter {
    * that resolve against the citation index of the dossier. Each piece that the model writes is one `ReportChunk`, and
    * `offset` counts Unicode code points from the start of the draft. A high surrogate at the end of a piece ends no
    * chunk: it is the first character of the next chunk, so a chunk is well-formed Unicode text when the piece is. A
-   * call that ends with an error throws a `ProviderError` after the piece that the model wrote last.
+   * high surrogate that no next piece completes is not in the draft, also when the stream ends or fails after it. The
+   * draft then has one code point less than the text of the model for each character that no piece completed. A call
+   * that ends with an error throws a `ProviderError` after the piece that the model wrote last.
    */
   stream(dossier: ResearchDossier, context: CallContext, draft: WriterDraft): AsyncIterable<ReportChunk>;
 }
