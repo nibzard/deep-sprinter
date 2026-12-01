@@ -24,11 +24,13 @@ import {
   normalizeQuery,
   uniqueQueries,
   writeReport,
+  type AttemptStart,
   type CallContext,
   type CerebrasResearchModel,
   type ExtractionInput,
   type ParallelSearchProvider,
   type ProviderAttemptLedger,
+  type ProviderOperation,
   type SearchProvider,
   type SearchRequest,
   type SearchResult,
@@ -391,7 +393,7 @@ async function until<T>(read: () => Promise<T | undefined | null | false> | T | 
   }
 }
 
-const runOf = async (runId: string): Promise<ResearchRun> => (await store.runs.find(runId))?.run as ResearchRun;
+const runOf = async (runId: string): Promise<ResearchRun> => (await store.runs.head(runId))?.run as ResearchRun;
 
 const tasksOf = (runId: string): Promise<StoredTask[]> => store.tasks.list(runId, { limit: 1_000 });
 
@@ -531,6 +533,38 @@ function stubFetch(status: number): { fetch: typeof fetch; seen: { url: string; 
 
 /** The ledger of attempts of the database, as one worker process gets it. */
 const ledgerOf = (): ProviderAttemptLedger => PostgresStore.open(admin).providerAttempts;
+
+/** The ledger of attempts of the database with the budget of each run, as the pools of the worker process get it. */
+const budgetedLedgerOf = (): ProviderAttemptLedger => PostgresStore.open(admin).providerAttempts.budgeted(Date.now);
+
+/**
+ * The ledger of the database that fails each call of one operation with one error of a provider, before it records
+ * the attempt. The caller of a provider wraps that error, and the job adapter reads the wrapped error. The other calls
+ * go to the ledger.
+ */
+function ledgerFailingOn(operation: ProviderOperation, refusal: (input: AttemptStart) => ProviderError): ProviderAttemptLedger {
+  const real = ledgerOf();
+  return {
+    startAttempt: async (input) => {
+      if (input.operation === operation) throw refusal(input);
+      return real.startAttempt(input);
+    },
+    finishAttempt: (id, outcome) => real.finishAttempt(id, outcome),
+    getAttempt: (id) => real.getAttempt(id),
+    listAttempts: (runId) => real.listAttempts(runId),
+    summarize: (runId) => real.summarize(runId),
+  };
+}
+
+/** The refusal of the budget of a run. It has the values that the budgeted ledger states before it records an attempt. */
+const budgetRefusalOf = (input: AttemptStart): ProviderError =>
+  new ProviderError('provider_rejected', {
+    provider: input.provider, operation: input.operation, sent: false, detail: 'run_budget',
+    message: 'The run budget refused this provider call.',
+  });
+
+/** The ledger of the database that refuses each call of one operation, as the budget of a run refuses it. */
+const ledgerRefusing = (operation: ProviderOperation): ProviderAttemptLedger => ledgerFailingOn(operation, budgetRefusalOf);
 
 /**
  * A context of Absurd for a handler that a test calls without a queue. The test scripts the heartbeat, the wait for
@@ -884,6 +918,26 @@ describe('the composition root of the worker process', () => {
     expect(started).toContain(`The worker started in the fixture mode. ${FIXTURE_MODE_LABEL}`);
   }, DATABASE);
 
+  test('the adapters of a process reserve each search in the ledger that enforces the budget of the run', async () => {
+    const worker = await startInProcess({ queues: [] });
+    // The limit of the run permits two searches.
+    const run = await newRun({ harness: { type: 'massively_parallel', researchDeadlineMs: 30_000, maxSearchRequests: 2 } });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const request = { query: 'search pricing' };
+    for (let search = 0; search < 2; search += 1) {
+      expect((await worker.providers.retrieval.retrieve(request, callContext(run.id))).refusedBy).not.toBe('budget');
+    }
+    // The third search makes no call. The budget of the run refuses it before its request.
+    expect(await worker.providers.retrieval.retrieve(request, callContext(run.id))).toMatchObject({ results: [], refusedBy: 'budget' });
+    // The ledger has the two searches. Each row is the reservation of the budget that its call claimed.
+    const searches = await admin.query<{ status: string; budget_claimed: boolean }>(
+      'select status, budget_claimed from provider_attempts where run_id = $1 and operation = $2 order by start_seq',
+      [run.id, 'search'],
+    );
+    expect(searches.rows).toEqual([{ status: 'succeeded', budget_claimed: true }, { status: 'succeeded', budget_claimed: true }]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('the live mode without a key does not start: the error names the variable of the key and shows no key', async () => {
     const ledger = ledgerOf();
     for (const missing of ['researchApiKey', 'searchApiKey'] as const) {
@@ -916,6 +970,7 @@ describe('the composition root of the worker process', () => {
     const OFFSET = 2 * 24 * 3_600_000;
     const clock = (): number => Date.now() + OFFSET;
     const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
     const worker = await startInProcess({ mode: 'live', queues: [], now: clock, providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
     expect(worker.mode).toBe('live');
     expect(worker.providers.label).toBeNull();
@@ -959,6 +1014,7 @@ describe('the composition root of the worker process', () => {
   test('without Exa the retrieval policy makes one new attempt on Parallel after a failure, and no more', async () => {
     const network = stubFetch(503);
     const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
     const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
     const startedAt = Date.now();
     const failure = await errorOf<ProviderError>(() => worker.providers.retrieval.retrieve({ query: TOPIC }, callContext(run.id)));
@@ -973,6 +1029,7 @@ describe('the composition root of the worker process', () => {
   test('with EXA_API_KEY the live mode makes the adapter of Exa, and a failed search of one provider goes to the other', async () => {
     const network = stubFetch(503);
     const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
     const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, fetch: network.fetch } });
     expect(textOf(worker)).toContain('The worker started in the live mode. Search adapters: parallel, exa.');
     expect(worker.providers.retrieval.default.name).toBe('parallel');
@@ -1007,6 +1064,7 @@ describe('the composition root of the worker process', () => {
   test('the configuration of the retrieval policy that the caller gives reaches the policy', async () => {
     const network = stubFetch(503);
     const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
     // One call for a query. A failed search of Parallel then gets no call to Exa.
     const retrievalConfiguration = structuredClone(DOCUMENTED_RETRIEVAL_CONFIGURATION);
     (retrievalConfiguration.limits as { attempts: number }).attempts = 1;
@@ -1051,6 +1109,7 @@ describe('the composition root of the worker process', () => {
   test('the configuration of Parallel that the caller gives reaches its adapter through the entry: a search goes to its endpoint, and a configuration that is not valid stops the start', async () => {
     const network = stubFetch(503);
     const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
     const configuration = structuredClone(DOCUMENTED_PARALLEL_CONFIGURATION);
     configuration.searchEndpoint = 'https://parallel.example.test/v1/search';
     // One call for a query. A failed search gets no new attempt on the same provider. The policy has one provider here.
@@ -1153,6 +1212,7 @@ describe('the composition root of the worker process', () => {
     const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, researchModel: 'model-of-the-deployment', fetch: network.fetch } });
     const research = worker.providers.research as CerebrasResearchModel;
     expect(research.model).toBe('model-of-the-deployment');
+    await service.advanceRun(run.id, { to: 'researching' });
     await errorOf(() => worker.providers.research.plan(TOPIC, callContext(run.id)));
     // The endpoint and the options of the request come from the measured configuration.
     expect(network.seen[0]).toMatchObject({ url: MEASURED_CEREBRAS_CONFIGURATION.endpoint, model: 'model-of-the-deployment' });
@@ -1344,7 +1404,9 @@ describe('the completion signal in the store', () => {
     expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
     // The port of the service has no member for the cursor of the coordinator.
     for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
-    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'list', 'lock', 'update']);
+    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'update']);
+    // `head` gives the run alone: no member of the port gives the cursor or the epoch.
+    expect(Object.keys((await store.runs.head(run.id)) ?? {})).toEqual(['run']);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 });
@@ -1474,7 +1536,12 @@ describe('the kernel of the coordinator', () => {
     const decisions: RoundDecision[] = [{ action: 'wait', deadlineAt }, { action: 'finish' }];
     // The timer of the run ends at its date, as it does for a task of Absurd.
     const fake = fakeContext({ sleepUntil: async (_step, date) => sleep(Math.max(0, date.getTime() - Date.now())) });
-    const { handler } = kernel({ round: async () => decisions.shift() ?? { action: 'finish' } });
+    const { handler } = kernel({
+      round: async ({ coordinator }) => {
+        if (decisions.length === 1) expect(coordinator.deadlineAt).toBe(deadlineAt);
+        return decisions.shift() ?? { action: 'finish' };
+      },
+    });
     const startedAt = Date.now();
     expect(await kernelResult(handler(await paramsOf(run), fake.ctx))).toEqual({ kind: 'finished' });
     expect(fake.waits()).toHaveLength(1);
@@ -1484,7 +1551,7 @@ describe('the kernel of the coordinator', () => {
     // The timer ends at the deadline of the research or after it, and the round stored that deadline.
     expect(Date.parse(date)).toBeGreaterThanOrEqual(Date.parse(deadlineAt));
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(350);
-    expect((await signalStore.coordinator.get(run.id))?.deadlineAt).toBe(deadlineAt);
+    expect((await signalStore.coordinator.get(run.id))?.deadlineAt).toBeNull();
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
@@ -1524,6 +1591,33 @@ describe('the kernel of the coordinator', () => {
     const first = await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1));
     expect(first).toMatchObject({ state: 'succeeded', result: { kind: 'handover', segment: 2 } });
     expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 2))).toMatchObject({ state: 'intended' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a deadline of a wait survives a handover: the round of the handover stores the deadline that it states, and the next task waits until it', async () => {
+    const run = await runWithOpenTasks([]);
+    const clock = Date.now();
+    const early = new Date(clock + 2_500).toISOString();
+    const later = new Date(clock + 4_500).toISOString();
+    // The first round and the round of the handover (the third) each state a deadline. The other rounds ask for a wait
+    // with no new deadline, and the record keeps the last deadline that a round stated.
+    const decisions: RoundDecision[] = [{ action: 'wait', deadlineAt: early }, { action: 'wait' }, { action: 'wait', deadlineAt: later }, { action: 'wait' }, { action: 'finish' }];
+    const { handler, dispatched } = kernel({ round: async () => decisions.shift() ?? { action: 'finish' } }, { now: () => clock, settings: { ...WORKER_SETTINGS, handoverWaits: 2 } });
+    // The deadline is nearer than the idle wake, so each wait ends at its timeout of two whole seconds. The third wait
+    // is the handover: its round commits the next task, and the first task waits no more.
+    const timeout = async (): Promise<never> => {
+      throw new TimeoutError('The wait ended before an event came.');
+    };
+    const first = fakeContext({ awaitEvent: timeout });
+    expect(await kernelResult(handler(await paramsOf(run), first.ctx))).toEqual({ kind: 'handover', segment: 2 });
+    expect(first.waits()).toEqual([1, 2].map((generation) => `event ${wakeEventName(run.id, generation)} 2`));
+    // The round of the handover stores the deadline that it stated with the next generation.
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ wakeGeneration: 3, deadlineAt: later });
+    // The next task of the coordinator waits until that deadline: four whole seconds.
+    const next = fakeContext({ awaitEvent: timeout });
+    const task = dispatched[0]!;
+    expect(await kernelResult(handler({ runId: run.id, taskKey: task.taskKey, attempt: task.attempt }, next.ctx))).toEqual({ kind: 'finished' });
+    expect(next.waits()).toEqual([`event ${wakeEventName(run.id, 4)} 4`]);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
@@ -1783,10 +1877,11 @@ describe('the kernel of the coordinator', () => {
     await service.advanceRun(run.id, { to: 'researching' });
     const params = await paramsOf(run);
     let rounds = 0;
+    // The round states a deadline, so the record of the coordinator has a deadline when the run ends.
     const { handler } = kernel({
       round: async () => {
         rounds += 1;
-        return { action: 'wait' };
+        return { action: 'wait', deadlineAt: new Date(Date.now() + 60_000).toISOString() };
       },
     });
     const fake = fakeContext({
@@ -1798,18 +1893,30 @@ describe('the kernel of the coordinator', () => {
     expect(await handler(params, fake.ctx)).toEqual({ kind: 'terminal' });
     // The kernel reads the status of the run under the lock before it calls the loop again. The loop gets no round for a run that ended.
     expect(rounds).toBe(1);
-    expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'completed' });
+    // A record that ended has no deadline: no wake of the coordinator is needed after the end of the run.
+    expect(await store.coordinator.get(run.id)).toMatchObject({ status: 'completed', deadlineAt: null });
     expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { kind: 'terminal' } });
   }, DATABASE);
 
   test('a decision that fails the run fails it with the reason, and the coordinator ends', async () => {
     const run = await runWithOpenTasks([]);
-    const { handler } = kernel({ round: async () => ({ action: 'fail', reason: 'The plan of the run failed three times.' }) });
-    expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'finished' });
+    // The first round states a deadline. The record of the coordinator has that deadline when the next round fails the run.
+    const decisions: RoundDecision[] = [
+      { action: 'wait', deadlineAt: new Date(Date.now() + 60_000).toISOString() },
+      { action: 'fail', reason: 'The plan of the run failed three times.' },
+    ];
+    const { handler } = kernel({ round: async () => decisions.shift() ?? { action: 'finish' } });
+    const fake = fakeContext({
+      awaitEvent: async () => {
+        throw new TimeoutError('The wait ended before an event came.');
+      },
+    });
+    expect(await kernelResult(handler(await paramsOf(run), fake.ctx))).toEqual({ kind: 'finished' });
     expect(await runOf(run.id)).toMatchObject({ status: 'failed' });
     // The failure of the run and the end of the coordinator are in one transaction, each with its event or its record.
     expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The plan of the run failed three times.' });
-    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed' });
+    // A record that ended has no deadline.
+    expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed', deadlineAt: null });
     expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
   }, DATABASE);
 
@@ -2549,11 +2656,139 @@ describe('the job adapter', () => {
     // The task succeeds with the sources of the other queries.
     expect(outcome.ok).toBe(true);
     const result = outcome.ok ? outcome.result : {};
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 1, duplicates: 1, refusedByBudget: 1 });
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 2, duplicates: 1, refusedByBudget: 1 });
     expect(result.sources).toBeGreaterThan(0);
     const calls = (result.retrieval ?? []) as Record<string, unknown>[];
     expect(calls).toHaveLength(uniqueQueries(branch.queries).length - 1);
     expect((await store.tasks.get(run.id, params.taskKey))?.state).toBe('succeeded');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the budget refuses each search of a branch: the task ends with the outcome `budget` and makes no call to a model', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The budget refuses the reservation of each search.
+    const retrieval = createRetrievalPolicy({ default: { name: 'fixture', search: providers.retrieval.default.search }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => undefined, now: Date.now });
+    const models: string[] = [];
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        models.push('extract');
+        return providers.research.extract(input, context);
+      },
+      analyze: async (input, context) => {
+        models.push('analyze');
+        return providers.research.analyze(input, context);
+      },
+    };
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval, research });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    const queries = uniqueQueries(branch.queries).length;
+    expect(outcome).toMatchObject({
+      ok: true,
+      result: {
+        outcome: 'budget', sources: 0, skipped: queries, refusedByBudget: queries,
+        accepted: { sources: 0, passages: 0, candidates: 0 },
+        followUpQueries: [], notes: 'The budget of the run refused more research.',
+      },
+    });
+    // No search started, and no model read a passage.
+    expect(models).toEqual([]);
+    expect((await attemptsOf(run.id)).filter((attempt) => attempt.operation === 'search')).toEqual([]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('at the least limit of spend that admission accepts, the budget refuses the extraction of the claims after the plan and the searches: the task ends with the outcome `budget`', async () => {
+    // The run keeps 26,000 micro-USD for its report, so its research has 10,000. The plan, the searches and the
+    // extraction of the claims of one branch cost more. The reserve of the report stays whole (spec.md §2.4).
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: budgetedLedgerOf(), now: Date.now });
+    const run = await newRun({ harness: { type: 'massively_parallel', maxCostUsd: 0.036, researchDeadlineMs: 30_000 } });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+    await service.setPlan(run.id, { plan });
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const { handler } = jobHandler('research.branch', providers);
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    const queries = uniqueQueries(branch.queries).length;
+    expect(outcome).toMatchObject({ ok: true, result: { outcome: 'budget', skipped: 0, duplicates: 0, refusedByBudget: 0, followUpQueries: [], notes: 'The budget of the run refused more research.' } });
+    const result = outcome.ok ? outcome.result : {};
+    // Each query recorded the sources that it found. The batch of the claims of the task has no candidate.
+    expect(result.sources).toBeGreaterThan(0);
+    expect(result.accepted).toMatchObject({ candidates: 0 });
+    const operations = (await attemptsOf(run.id)).map((attempt) => attempt.operation);
+    // Each query made its search. The budget refused the extraction before it started, so the analysis did not start.
+    expect(operations.filter((operation) => operation === 'search')).toHaveLength(queries);
+    expect(operations).not.toContain('extract_claims');
+    expect(operations).not.toContain('analyze');
+    const usage = (await service.getRun(OWNER, run.id)).usage;
+    expect(usage.reportedCostUsd).toBe(queries * 0.001);
+    // The research spent less than its 10,000 micro-USD, and no reservation stays pending.
+    expect(usage.reportedCostUsd + usage.estimatedCostUsd).toBeLessThan(0.01);
+    expect(usage.pendingReservationCostUsd).toBe(0);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the budget refuses the analysis of a branch: the task ends with the outcome `budget` and no follow-up query, and the claims stay in the ledger', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerRefusing('analyze'), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const { handler } = jobHandler('research.branch', providers);
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome).toMatchObject({ ok: true, result: { outcome: 'budget', skipped: 0, refusedByBudget: 0, followUpQueries: [], notes: 'The budget of the run refused more research.' } });
+    expect((outcome.ok ? outcome.result : {}).sources).toBeGreaterThan(0);
+    // The batch of the task is in the ledger before the analysis: the claims of the branch are not lost.
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds).toContain(params.taskKey);
+    expect(ledger?.candidates.length).toBeGreaterThan(0);
+    expect((await attemptsOf(run.id)).map((attempt) => attempt.operation)).not.toContain('analyze');
+    expect((await store.tasks.get(run.id, params.taskKey))?.state).toBe('succeeded');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the budget refuses the plan: the task fails with the code `budget`, which asks for no new attempt, and the ledger has no plan', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerRefusing('plan'), now: Date.now });
+    const { handler } = jobHandler('research.plan', providers);
+    const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
+
+    expect(await handler(params, fakeContext().ctx)).toEqual({ ok: false, error: { code: 'budget', retryable: false } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'budget', retryable: false } });
+    expect((await service.loadRun(run.id)).ledger?.plan).toBeUndefined();
+    expect(await attemptsOf(run.id)).toEqual([]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a ledger that fails for another cause does not end the task as `budget`: the task fails with the code of the wrapped error', async () => {
+    // The ledger refuses the analysis for a cause other than the budget of the run.
+    const failing = (input: AttemptStart): ProviderError =>
+      new ProviderError('adapter_error', { provider: input.provider, operation: input.operation, detail: 'reservation_conflict', message: 'The ledger has a reservation with that identifier.' });
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerFailingOn('analyze', failing), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const { handler } = jobHandler('research.branch', providers);
+
+    // The caller of the provider wrapped the error of the ledger. The outcome keeps its code, and it is not `budget`.
+    expect(await handler(params, fakeContext().ctx)).toEqual({
+      ok: false,
+      error: { code: 'ledger_unavailable', provider: 'fixture', operation: 'analyze', sent: false, retryable: false },
+    });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'ledger_unavailable' } });
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 

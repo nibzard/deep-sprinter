@@ -263,11 +263,45 @@ export const RunLimitsSchema = z.strictObject({
   maxWallClockMs: PositiveIntSchema,
 });
 
+const RunStatsSchema = z.strictObject({
+  activeBranches: CountSchema,
+  sourcesExamined: CountSchema,
+  findings: CountSchema,
+});
+
+const RunTokenUsageSchema = z.strictObject({
+  inputTokens: CountSchema,
+  outputTokens: CountSchema,
+  cacheReadTokens: CountSchema,
+});
+
 export const RunSnapshotSchema = z.strictObject({
   id: IdSchema,
   status: z.enum(RUN_LIFECYCLE_STATUSES),
+  phase: z.enum(RUN_PHASES).optional(),
+  stats: RunStatsSchema,
+  timings: z.strictObject({
+    queued: CountSchema.optional(),
+    researching: CountSchema.optional(),
+    synthesizing: CountSchema.optional(),
+    verifying: CountSchema.optional(),
+  }),
+  coverage: z.strictObject({
+    requiredQuestions: CountSchema,
+    covered: CountSchema,
+    partial: CountSchema,
+    missing: CountSchema,
+  }),
+  usage: RunTokenUsageSchema.extend({
+    reportedCostUsd: z.number().nonnegative(),
+    estimatedCostUsd: z.number().nonnegative(),
+    pendingReservationCostUsd: z.number().nonnegative(),
+    sources: CountSchema,
+    models: z.record(z.string(), RunTokenUsageSchema),
+  }),
   ...RunParamsSchema.shape,
   limits: RunLimitsSchema,
+  deadlineAt: ISODateTimeSchema.nullable(),
   stopReason: z.enum(STOP_REASONS).optional(),
   eventWatermark: CountSchema,
   findings: z.array(FindingCardSchema).max(CONTRACT_LIMITS.snapshotFindings),
@@ -281,11 +315,8 @@ export const RunCursorSchema = z.strictObject({ createdAt: ISODateTimeSchema, id
 export const RunEventPayloadSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('run.started'), startedAt: ISODateTimeSchema }),
   z.strictObject({ type: z.literal('run.phase'), phase: z.enum(RUN_PHASES) }),
-  z.strictObject({
+  RunStatsSchema.extend({
     type: z.literal('run.stats'),
-    activeBranches: CountSchema,
-    sourcesExamined: CountSchema,
-    findings: CountSchema,
   }),
   z.strictObject({ type: z.literal('finding.upserted'), finding: FindingCardSchema }),
   z.strictObject({ type: z.literal('finding.removed'), findingId: IdSchema, version: PositiveIntSchema }),

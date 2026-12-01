@@ -133,6 +133,15 @@ export const runEventFixtures: Record<RunEventPayload['type'], RunEvent> = {
 export const runSnapshotFixture: RunSnapshot = {
   id: RUN_ID,
   status: 'researching',
+  phase: 'investigating',
+  stats: { activeBranches: 1, sourcesExamined: 3, findings: 2 },
+  timings: { queued: 500, researching: 3_000 },
+  coverage: { requiredQuestions: 3, covered: 1, partial: 1, missing: 1 },
+  usage: {
+    inputTokens: 500, outputTokens: 100, cacheReadTokens: 20,
+    reportedCostUsd: 0.001, estimatedCostUsd: 0.0014, pendingReservationCostUsd: 0.002, sources: 3,
+    models: { 'qwen-3.8-27b': { inputTokens: 500, outputTokens: 100, cacheReadTokens: 20 } },
+  },
   topic: 'How do fast inference providers change the economics of deep research?',
   depth: 'deep',
   // The effective request of the illustrative payload of spec.md §8.3: `optimizeFor` as the request sent it, and the
@@ -141,6 +150,8 @@ export const runSnapshotFixture: RunSnapshot = {
   harness: { type: 'massively_parallel', reportWriterMode: 'sota', maxCostUsd: 0.4 },
   // The limits in force: the Deep preset, with the cost limit that the request lowered.
   limits: { maxBranches: 64, maxSearchRequests: 100, researchDeadlineMs: 20_000, maxCostUsd: 0.4, maxWallClockMs: 120_000 },
+  // The wall clock of the run ends 120 seconds after its creation.
+  deadlineAt: '2026-11-27T12:39:00.123Z',
   eventWatermark: 4,
   findings: [findingCardFixtures.finding, findingCardFixtures.chart],
   createdAt: TIMESTAMP,

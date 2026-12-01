@@ -1,7 +1,7 @@
 import type { EvidenceLedger, FindingCard, SourceCapture, SourceSnapshot } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
-import type { RunEvent, RunEventPayload } from './index';
+import type { RunCoverage, RunEvent, RunEventPayload, RunPhase, RunStats, RunTimings, RunUsage } from './index';
 
 /**
  * The reasons for which an adapter of this port refuses a statement. The service maps each one to a typed error.
@@ -36,6 +36,11 @@ export interface RunStore {
 /** A run as the store gives it to the service: the run of the domain and the data of its public snapshot. */
 export interface RunView {
   readonly run: ResearchRun;
+  readonly phase?: RunPhase;
+  readonly stats: RunStats;
+  readonly timings: RunTimings;
+  readonly coverage: RunCoverage;
+  readonly usage: RunUsage;
   /** The time of the creation of the run, in the form of `Date.toISOString()`. */
   readonly createdAt: ISODateTime;
   /** The time of the last change of the status, of the stop reason or of the request to finalize the run. */
@@ -44,6 +49,21 @@ export interface RunView {
   readonly eventWatermark: number;
   /** The finding cards of the last consolidation, in the order of their rank. The list is empty before the first consolidation. */
   readonly cards: readonly FindingCard[];
+}
+
+/**
+ * A run without the details of its view. A worker that reads a run in each of its rounds, and a reader that wants to
+ * know the status of a run, need no snapshot: the details of a view read the events, the ledger, the sources and the
+ * provider attempts of the run.
+ */
+export interface RunHead {
+  readonly run: ResearchRun;
+  /** The time at which the synthesis of the run started, in UTC milliseconds. It is absent before `synthesizing`. */
+  readonly synthesisStartedAt?: number;
+}
+
+export interface RunUsageReader {
+  summarize(runId: Id): Promise<Omit<RunUsage, 'sources'>>;
 }
 
 /** The position of a run in the list of the runs: the time of creation and then the identifier. */
@@ -77,6 +97,11 @@ export interface RunRecords {
    * up to the watermark (spec.md §8.2). A stream that starts at the watermark sends an event for each newer card again.
    */
   find(runId: Id): Promise<RunView | null>;
+  /**
+   * The run and the time at which its synthesis started, or `null` when the store has no run that the caller may read.
+   * The store reads no detail of a view (`RunHead`), so a reader that needs the run alone makes the store read less.
+   */
+  head(runId: Id): Promise<RunHead | null>;
   /**
    * Takes the lock of the run until the end of the transaction and gives the run as the store has it under the lock.
    * Call it in a transaction and before the first read of the run, when a later write of the transaction depends on the

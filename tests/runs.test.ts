@@ -20,6 +20,8 @@ import {
   admitRun,
   cancelRun,
   canTransition,
+  finalizationDeadlineOf,
+  finalizationReserveOf,
   isRunStopReason,
   isTerminalStatus,
   mapDepthToResearchMode,
@@ -31,6 +33,7 @@ import {
   resolveWriter,
   retryRun,
   stopResearch,
+  synthesisDeadlineOf,
   transition,
   type AdmissionError,
   type ModePreset,
@@ -900,6 +903,20 @@ describe('limits: acceptance 3 and acceptance 4', () => {
     }
   });
 
+  test('the least limit of cost is exact under ceilings of the policy: 0.1 + 0.2 + 0.3 is 0.6, and a request at that limit is accepted', () => {
+    // The addition of the three decimals gives 0.6000000000000001. The domain adds the costs in micro-dollars. The
+    // ceiling of the cost is above the least limit, so the limit of the request stays the value of the request.
+    const ceilings = {
+      fast: { maxCostUsd: 1, minimumResearchCostUsd: 0.1, synthesisCostUsd: { default: 0.2, sota: 0.2 }, verificationCostUsd: 0.3 },
+    };
+    expect(minimumLimits(resolvePreset(policy({ ceilings }), 'fast'), 'default').maxCostUsd).toBe(0.6);
+    const input = (maxCostUsd: number) => request({ depth: mapResearchModeToDepth('fast'), harness: harness({ maxCostUsd }) });
+    expect(admit(input(0.6), policy({ ceilings })).configuration.limits.maxCostUsd).toBe(0.6);
+    expect(rejectionOf(input(0.599_999), policy({ ceilings }))).toMatchObject({
+      code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.6,
+    });
+  });
+
   describe.each(MODES)('with the %s preset', (mode) => {
     const depth = mapResearchModeToDepth(mode);
     const preset = RESEARCH_MODE_PRESETS[mode];
@@ -1032,6 +1049,45 @@ describe('limits: acceptance 3 and acceptance 4', () => {
       path: 'harness.researchDeadlineMs',
       minimum: 3_000,
     });
+  });
+});
+
+describe('the reserve of the report: acceptance 2 and acceptance 4', () => {
+  test('the deadline of the research leaves the time of synthesis and verification inside the wall clock of the run', () => {
+    for (const mode of MODES) {
+      const preset = RESEARCH_MODE_PRESETS[mode];
+      const depth = mapResearchModeToDepth(mode);
+      const least = preset.minimumResearchMs + preset.synthesisVerificationMs;
+      const clocks = [least, Math.floor((least + preset.maxWallClockMs) / 2), preset.maxWallClockMs];
+      for (const maxWallClockMs of clocks) {
+        const run = admit(request({ depth, harness: harness({ maxWallClockMs }) }));
+        const created = Date.parse(run.createdAt);
+        const { researchDeadlineMs } = run.configuration.limits;
+        const final = finalizationDeadlineOf(run);
+        const label = `${mode} with a wall clock of ${maxWallClockMs} ms`;
+        // The report is final when a synthesis that starts at the deadline of the research ends. That time is inside
+        // the wall clock of the run, and the verification has one fifth of it after the drafting.
+        expect(final, label).toBe(created + researchDeadlineMs + preset.synthesisVerificationMs);
+        expect(final - created, label).toBeLessThanOrEqual(maxWallClockMs);
+        expect(final - synthesisDeadlineOf(run), label).toBe(Math.round(preset.synthesisVerificationMs / 5));
+      }
+    }
+  });
+
+  test('the deadlines follow the start of the synthesis, and a late start has the time that is left', () => {
+    const run = admit();
+    const created = Date.parse(run.createdAt);
+    const { researchDeadlineMs } = run.configuration.limits;
+    expect(finalizationReserveOf(run)).toEqual({ totalMs: 17_000, verificationMs: 3_400, writerCostUsd: 0.013, verificationCostUsd: 0.013 });
+    const sota = { ...run, configuration: { ...run.configuration, writer: { ...run.configuration.writer, mode: 'sota' as const } } };
+    expect(finalizationReserveOf(sota).writerCostUsd).toBe(0.105);
+    // The synthesis starts 1,000 ms after the creation of the run.
+    expect([synthesisDeadlineOf(run, created + 1_000), finalizationDeadlineOf(run, created + 1_000)]).toEqual([created + 14_600, created + 18_000]);
+    // The synthesis starts after the deadline of the research. It then has the time that is left there.
+    const late = [synthesisDeadlineOf(run, created + 30_000), finalizationDeadlineOf(run, created + 30_000)];
+    expect(late).toEqual([created + researchDeadlineMs + 13_600, created + researchDeadlineMs + 17_000]);
+    // Without the time of the start, the synthesis starts when the research ends at its deadline.
+    expect(finalizationDeadlineOf(run)).toBe(created + researchDeadlineMs + 17_000);
   });
 });
 
