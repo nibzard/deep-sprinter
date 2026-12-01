@@ -2831,6 +2831,16 @@ describe('the research service', () => {
       for (const [name, code] of modules) expect(code, name).not.toMatch(/research\/(?:runs|evidence|reports)\/(?!index')/);
     });
 
+    test('a module of the service loads no value from the barrel of the service', () => {
+      // The barrel loads the modules that it exports. A value that one of them takes from the barrel makes a cycle of
+      // two modules, and the order of their evaluation decides whether the value exists when the module reads it.
+      for (const name of modules.map(([name]) => name)) {
+        if (name === 'index.ts') continue;
+        const loaded = new Bun.Transpiler({ loader: 'ts' }).scanImports(readFileSync(join(directory, name), 'utf8')).map((entry) => entry.path);
+        expect(loaded, name).not.toContain('./index');
+      }
+    });
+
     test('the use cases have no copy of a rule of the lifecycle', () => {
       // The status `synthesizing` is not in the input of `advanceRun`. The research starts from `researching`, the
       // request `to: 'researching'` selects that start, and the finalize action finds the runs that are in research.

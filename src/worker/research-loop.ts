@@ -383,7 +383,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         await operations.consolidateEvidence(run.id);
         ledger = (await operations.loadRun(run.id)).ledger ?? null;
       } else {
-        await progress(context, { phase: 'discovering', activeBranches: active, sourcesExamined: ledger?.sources.length ?? 0, findings: 0 });
+        await progress(context, { phase: 'discovering', activeBranches: active, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger) });
         return { action: 'wait', deadlineAt: new Date(end).toISOString() };
       }
     }
@@ -463,7 +463,6 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: TERMINAL_REASONS.noEvidence };
     if (draft === null) {
       if (now >= wallClockEndOf(run)) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
-      // The number of the draft is the number of the attempt. The first draft is number 1, and a retry writes the next.
       const writing = await stepWork(
         context,
         {

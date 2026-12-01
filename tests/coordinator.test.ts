@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { TaskContext } from 'absurd-sdk';
+import { FailedTask, type TaskContext } from 'absurd-sdk';
 import pg from 'pg';
+import { publicRunOf } from '../src/api/responses';
 import {
   hasMeaningfulEvidence,
   hasUnstorableText,
@@ -15,6 +16,7 @@ import {
   type FindingCard,
   type ResearchClaim,
 } from '../src/research/evidence/index';
+import { reassembleDraft } from '../src/research/reports/index';
 import { isTerminalStatus, type ResearchPlan, type ResearchRun, type RunPolicy } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
@@ -680,6 +682,27 @@ function gate(): Gate {
 }
 
 /**
+ * How a promise ended: its value, or its error. The call attaches its handlers at once, so a test can read two
+ * handlers that run at the same time in the order that it wants, with no rejection that nobody handles.
+ */
+async function settled<T>(promise: Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+  try {
+    return { ok: true, value: await promise };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** The versions of the draft and of the report that a run stored, the report before the draft. */
+async function storedVersionsOf(runId: string): Promise<{ kind: string; version: number }[]> {
+  const result = await admin.query<{ kind: string; version: number }>(
+    `select kind, version from research_artifacts where run_id = $1 and kind in ('report', 'report_draft') order by kind, version`,
+    [runId],
+  );
+  return result.rows;
+}
+
+/**
  * A context of Absurd for a handler that a test calls without a queue. The test scripts the heartbeat, the wait for
  * an event and the timer.
  */
@@ -763,7 +786,7 @@ function isSearchRequest(query: unknown): boolean {
 const TIMED_OUT = (operation: string): TaskOutcome => ({ ok: false, error: { code: 'timeout', provider: 'fixture', operation, sent: true, retryable: true } });
 
 /** The operations of the service that write. A round that calls none of them writes nothing. */
-const WRITERS = new Set(['publishEvents', 'consolidateEvidence', 'setPlan', 'stopResearch', 'advanceRun', 'freezeDossier', 'recordEvidence', 'writeFallbackReport', 'storeWriterReport', 'verifyReport', 'endTask', 'startTask']);
+const WRITERS = new Set(['publishEvents', 'consolidateEvidence', 'setPlan', 'stopResearch', 'advanceRun', 'freezeDossier', 'recordEvidence', 'startReportDraft', 'writeFallbackReport', 'storeWriterReport', 'verifyReport', 'endTask', 'startTask']);
 
 interface RoundOptions {
   now?: number;
@@ -1353,6 +1376,54 @@ describe('the research loop of the coordinator: the plan and its limits', () => 
     expect(planBranches(second.tasks).map((task) => task.input?.branchId)).toEqual(['b-language', 'b-other-meanings']);
     for (const task of planBranches(second.tasks)) expect(await store.tasks.get(run.id, task.taskKey)).toMatchObject({ state: 'intended' });
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the coordinator caps the assumptions of a plan at three, and each assumption takes the place of one card of the claims', async () => {
+    const providers = providersOf();
+    // The research model states seven assumptions. The second says nothing, and the sixth has a text that no store
+    // keeps: they take no place in the count.
+    const assumptions = [
+      { id: 'asm-time', text: 'The question is about the year 2026.' },
+      { id: 'asm-blank', text: ' \t' },
+      { id: 'asm-place', text: 'The question is about the United States.' },
+      { id: 'asm-unit', text: 'Each cost is in dollars of 2026.' },
+      { id: 'asm-meaning', text: 'The word "run" means one research run.' },
+      { id: 'asm-unstorable', text: `A text with ${NUL} that no store keeps.` },
+      { id: 'asm-seventh', text: 'The seventh assumption.' },
+    ];
+    const stated: WorkerProviders['research'] = {
+      ...providers.research,
+      plan: async () => ({
+        question: TOPIC,
+        requiredQuestions: [{ id: 'rq-1', text: 'Which cost does a run have?', importance: 1 }],
+        branches: [{ id: 'b-cost', objective: 'Find the cost.', requiredQuestionIds: ['rq-1'], queries: ['deep research cost per run'] }],
+        assumptions,
+      }),
+    };
+    // The limit of the cards of the run is five. The speculative search found two claims.
+    const limited = createResearchService({ store, configuration: DEPLOYMENT, cardLimit: 5 });
+    const { id } = await limited.createRun(OWNER, requestOf());
+    const run = await runOf(id);
+    const first = await roundOf(run);
+    for (const task of first.tasks) await perform(run, task, { ...providers, research: stated }, { operations: limited });
+    const second = await roundOf(run);
+
+    // The plan keeps the first three assumptions that the store can keep, in the order of the model. The record of
+    // the plan states the count.
+    const ledger = (await service.loadRun(id)).ledger as EvidenceLedger;
+    expect(ledger.ranking.cardLimit).toBe(5);
+    expect(ledger.plan?.assumptions).toEqual([assumptions[0], assumptions[2], assumptions[3]]);
+    expect(await store.tasks.get(id, planKeyOf(run, 1))).toMatchObject({ state: 'succeeded', result: { assumptions: 3 } });
+
+    // The clients get one card for each assumption. The cards of the claims take the rest of the limit of the cards:
+    // five assumptions can go to the store, and without the cap the claims would keep one card.
+    const cards = cardsOf(await eventsOf(id));
+    expect(cards.filter((card) => isAssumptionCard(card)).map((card) => card.id)).toEqual(['assumption-asm-time', 'assumption-asm-place', 'assumption-asm-unit']);
+    expect(ledger.claims).toHaveLength(2);
+    expect(ledger.cards).toHaveLength(5);
+    expect(claimCardsIn(ledger)).toHaveLength(2);
+    expect(second.run.status).toBe('researching');
+    await service.cancelRun(OWNER, id);
   }, DATABASE);
 
   test('a query of more than 200 code points is cut before its dispatch: the speculative search, the queries of the plan and the follow-up queries', async () => {
@@ -2315,6 +2386,31 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect(planAttempts).toEqual([{ provider: 'fixture', operation: 'plan', status: 'failed' }]);
   }, SLOW);
 
+  test('discovery counts published findings when a client cancels during a stalled plan', async () => {
+    const worker = await startInProcess({ providers: { fixtures: STALLED_FIXTURES } });
+    const { id } = await worker.operations.createRun(OWNER, requestOf({ topic: STALL_QUESTION }));
+    await until(async () => {
+      const events = await eventsOf(id);
+      const firstFinding = events.findIndex((event) => event.type === 'finding.upserted');
+      return firstFinding >= 0 && events.slice(firstFinding + 1).some((event) => event.type === 'run.stats');
+    }, 20_000, 'the discovery stats after the first findings');
+    expect(await runOf(id)).toMatchObject({ status: 'researching' });
+    expect(jobs(await tasksOf(id), 'research.plan').map((task) => task.state)).toEqual(['running']);
+
+    const cancelled = await worker.operations.cancelRun(OWNER, id);
+    const snapshot = await publicRunOf(worker.operations, OWNER, cancelled);
+    const cards = new Set<string>();
+    for (const event of await eventsOf(id)) {
+      if (event.type === 'finding.upserted') cards.add(event.finding.id);
+      if (event.type === 'finding.removed') cards.delete(event.findingId);
+      if (event.type === 'run.stats') expect(event.findings).toBe(cards.size);
+    }
+    expect(snapshot.status).toBe('cancelled');
+    expect(snapshot.findings.map((card) => card.id).sort()).toEqual([...cards].sort());
+    expect(snapshot.findings.length).toBeGreaterThan(0);
+    expect(snapshot.stats.findings).toBe(snapshot.findings.length);
+  }, SLOW);
+
   test('the idle time stays the last bound: a change that emits no wake reaches the coordinator when the idle time ends', async () => {
     const worker = await startInProcess({ settings: { idleWakeMs: 500, reconcileIntervalMs: 60_000 } });
     const created = await worker.operations.createRun(OWNER, requestOf());
@@ -2466,6 +2562,8 @@ type DeltaEvent = Extract<RunEvent, { type: 'report.delta' }>;
 type CompletedEvent = Extract<RunEvent, { type: 'report.completed' }>;
 
 const deltasOf = (events: readonly RunEvent[]): DeltaEvent[] => events.filter((event): event is DeltaEvent => event.type === 'report.delta');
+/** The numbers of the versions that the run started, in their order. */
+const startedVersionsOf = (events: readonly RunEvent[]): number[] => events.flatMap((event) => (event.type === 'report.started' ? [event.version] : []));
 const reportEventsOf = (events: readonly RunEvent[]): RunEvent[] => events.filter((event) => event.type.startsWith('report'));
 const completedOf = (events: readonly RunEvent[]): CompletedEvent[] => events.filter((event): event is CompletedEvent => event.type === 'report.completed');
 
@@ -2532,6 +2630,335 @@ describe('the report writer of the coordinator: a fake text model through the en
     for (let index = 1; index < stats.length; index += 1) expect(stats[index]).not.toEqual(stats[index - 1]);
     expect(stats.at(-1)).toEqual([0, (ledger as EvidenceLedger).sources.length, claimCardsIn(ledger as EvidenceLedger).length]);
   }, SLOW);
+
+  test('redelivery after a writer loses its claim streams a new draft version', async () => {
+    const firstText = '# An interrupted draft\n\n';
+    let loseClaim = false;
+    const firstModel = scriptedModel({
+      stream: async function* ({ context }) {
+        yield firstText;
+        await until(async () => deltasOf(await eventsOf(context.runId)).length > 0, 5_000, 'the first committed chunk');
+        loseClaim = true;
+        await new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+        throw new ProviderError('cancelled', { ...WRITER_SITE, message: 'The writer lost its claim.' });
+      },
+    });
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: firstModel } });
+    const admitted = createResearchService({ store, configuration: providers.writerPolicy });
+    const { id } = await admitted.createRun(OWNER, requestOf());
+    const run = await runOf(id);
+    const firstRound = await roundOf(run);
+    expect((await perform(run, jobs(firstRound.tasks, 'research.branch')[0] as StoredTask, providers)).ok).toBe(true);
+    await service.stopResearch(id, { reason: 'sufficient' });
+    const frozen = await roundOf(run);
+    const writing = await roundOf(frozen.run);
+    const task = jobs(writing.tasks, 'research.synthesize')[0] as StoredTask;
+    expect(task).toMatchObject({ state: 'intended', input: { version: 1 } });
+
+    const { handler } = jobHandler('research.synthesize', providers, { settings: { ...WORKER_SETTINGS, claimTimeoutSeconds: 1 } });
+    const context = fakeContext();
+    context.heartbeat = async () => {
+      if (loseClaim) throw new FailedTask();
+    };
+    const params = { runId: id, taskKey: task.taskKey, attempt: task.attempt };
+    await expect(handler(params, context)).rejects.toBeInstanceOf(FailedTask);
+    const before = await eventsOf(id);
+    expect(reportEventsOf(before).map(payloadOf)).toEqual([
+      { type: 'report.started', version: 1 },
+      { type: 'report.delta', version: 1, offset: 0, text: firstText },
+    ]);
+    expect(await store.tasks.get(id, task.taskKey)).toMatchObject({ state: 'running' });
+
+    const secondModel = scriptedModel({ pieces: DRAFT_PIECES });
+    const resumedProviders = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: secondModel }) };
+    loseClaim = false;
+    const result = await jobHandler('research.synthesize', resumedProviders).handler(params, context);
+    expect(result).toMatchObject({ ok: true, result: { version: 2 } });
+    const events = await eventsOf(id);
+    const resumed = reportEventsOf(events.slice(before.length));
+    const resumedDeltas = deltasOf(resumed);
+    expect(resumed.map((event) => event.type)).toEqual(['report.started', ...resumedDeltas.map((event) => event.type), 'report.completed']);
+    expect(resumed[0]).toMatchObject({ type: 'report.started', version: 2 });
+    expect(resumedDeltas.every((delta) => delta.version === 2)).toBe(true);
+    const [completed] = completedOf(resumed);
+    expect(completed).toMatchObject({ version: 2, revised: false, verificationStatus: 'verified' });
+
+    const chunks = deltasOf(events);
+    expect(reassembleDraft(1, chunks.filter((delta) => delta.version === 1))).toEqual({ success: true, value: firstText });
+    const displayed = reassembleDraft(completed.version, chunks.filter((delta) => delta.version === completed.version));
+    expect(displayed).toEqual({ success: true, value: DRAFT_TEXT });
+    const { draft, report } = await service.loadRun(id);
+    expect(draft).toMatchObject({ version: 2, text: DRAFT_TEXT });
+    expect(report).toMatchObject({ id: completed.artifactId, version: 2 });
+    if (!displayed.success) throw new Error(displayed.error.message);
+    expect(report?.markdown.startsWith(displayed.value.trimEnd())).toBe(true);
+  }, DATABASE);
+
+  /**
+   * Two deliveries of one record of the synthesis run at the same time. The first streams its text to its end: it does
+   * not know that its claim ended, as a process that comes back from a pause does not. `chunkBefore` states the order
+   * of its one chunk and the start of the next version by the second delivery.
+   */
+  async function supersededDelivery(chunkBefore: boolean): Promise<void> {
+    // A draft with the sections that the report domain asks for, and another text than the draft of the second delivery.
+    const supersededText = [...DRAFT_PIECES.slice(0, 3), 'A Deep run costs $0.422 [S1]. The first delivery wrote this draft.\n'].join('');
+    const startOfSecond = async (runId: string) => until(async () => startedVersionsOf(await eventsOf(runId)).includes(2), 5_000, 'the start of the second version');
+    const superseded = scriptedModel({
+      stream: async function* ({ context }) {
+        if (!chunkBefore) await startOfSecond(context.runId);
+        yield supersededText;
+        if (chunkBefore) await startOfSecond(context.runId);
+      },
+    });
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: superseded } });
+    const { run, task } = await runAtWriting(providers.writerPolicy);
+    const params = { runId: run.id, taskKey: task.taskKey, attempt: task.attempt };
+    // The second delivery starts its draft only after the first delivery named version 1, so it takes version 2. It
+    // waits for the chunk of version 1 when that chunk goes out first.
+    const later = tracedOperations(service, async (name) => {
+      if (name !== 'startReportDraft') return;
+      await until(async () => startedVersionsOf(await eventsOf(run.id)).includes(1), 5_000, 'the start of the first version');
+      if (chunkBefore) await until(async () => deltasOf(await eventsOf(run.id)).some((delta) => delta.version === 1), 5_000, 'the chunk of the first version');
+    });
+    const redeliveredProviders = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: scriptedModel({ pieces: DRAFT_PIECES }) }) };
+    const first = settled(jobHandler('research.synthesize', providers).handler(params, fakeContext()));
+    // A redelivery comes after the first delivery started the record.
+    await until(async () => (await store.tasks.get(run.id, params.taskKey))?.state === 'running', 5_000, 'the start of the record by the first delivery');
+    const second = await settled(jobHandler('research.synthesize', redeliveredProviders, { operations: later }).handler(params, fakeContext()));
+
+    // The first delivery ends as one that lost its claim. The second one stores version 2 and ends the record with it.
+    const endedFirst = await first;
+    if (endedFirst.ok) throw new Error(`The superseded delivery ended its handler without the error of Absurd: ${JSON.stringify(endedFirst.value)}`);
+    expect(endedFirst.error).toBeInstanceOf(FailedTask);
+    expect(second).toMatchObject({ ok: true, value: { ok: true, result: { version: 2 } } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { version: 2 } });
+
+    // After the start of version 2, the stream has the chunks of version 2 only, then its completion. The service
+    // refuses a chunk of version 1 that comes after that start, so a client that starts a new draft at each start
+    // of a report shows one text.
+    const events = await eventsOf(run.id);
+    expect(startedVersionsOf(events)).toEqual([1, 2]);
+    const chunks = deltasOf(events);
+    const [completed] = completedOf(events);
+    expect(completed).toMatchObject({ version: 2, revised: false, verificationStatus: 'verified' });
+    const secondStart = reportEventsOf(events).findIndex((event) => event.type === 'report.started' && event.version === 2);
+    const laterEvents = reportEventsOf(events).slice(secondStart);
+    expect(laterEvents.slice(1).filter((event) => event.type !== 'report.delta')).toEqual([completed]);
+    expect(deltasOf(laterEvents).every((delta) => delta.version === 2)).toBe(true);
+
+    // The stream got the whole text of version 1 before the start of version 2, or it got no chunk of it.
+    const firstChunks = chunks.filter((delta) => delta.version === 1);
+    if (chunkBefore) expect(reassembleDraft(1, firstChunks)).toEqual({ success: true, value: supersededText });
+    else expect(firstChunks).toEqual([]);
+
+    // Version 1 stored no draft and no report. A client that follows the rules of the stream shows the text of the artifact.
+    expect(await storedVersionsOf(run.id)).toEqual([
+      { kind: 'report', version: 2 },
+      { kind: 'report_draft', version: 2 },
+    ]);
+    const displayed = reassembleDraft(completed.version, chunks.filter((delta) => delta.version === completed.version));
+    expect(displayed).toEqual({ success: true, value: DRAFT_TEXT });
+    const { draft, report: artifact } = await service.loadRun(run.id);
+    expect(draft).toMatchObject({ version: 2, text: DRAFT_TEXT });
+    expect(artifact).toMatchObject({ id: completed.artifactId, version: 2 });
+    // The research stopped at the request of a client, so the artifact states a limitation of the coverage after the
+    // title. The rest of the artifact is the text that the clients saw. It has no text of the superseded delivery.
+    if (!displayed.success) throw new Error(displayed.error.message);
+    expect(artifact?.markdown).toContain(displayed.value.slice(DRAFT_TITLE.length).trimEnd());
+    expect(artifact?.markdown).not.toContain('The first delivery wrote this draft.');
+  }
+
+  test('a delivery that a redelivery superseded stores no report and ends no record: the run keeps the text of the later version', () => supersededDelivery(true), DATABASE);
+
+  test('a delivery that a redelivery superseded publishes no chunk after the later version started', () => supersededDelivery(false), DATABASE);
+
+  test('a redelivery that comes after another delivery stored its draft starts no new version: it gives the result of that report', async () => {
+    // The second delivery passed the open record before the first delivery ended it. It asks for its version when the
+    // record is still open, and when the record ended.
+    for (const order of ['the record is open', 'the record ended'] as const) {
+      const atStart = gate();
+      const writer = scriptedModel({
+        stream: async function* () {
+          // The first delivery ends its text when the second one is about to ask for its version.
+          yield* DRAFT_PIECES;
+          await within(atStart.promise, 5_000, 'the request of a version by the late delivery');
+        },
+      });
+      const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: writer } });
+      const { run, task } = await runAtWriting(providers.writerPolicy);
+      const params = { runId: run.id, taskKey: task.taskKey, attempt: task.attempt };
+      const unused = scriptedModel({
+        stream: async function* (): AsyncGenerator<string> {
+          throw new Error('The late delivery called the report writer.');
+        },
+      });
+      let late: Promise<TaskOutcome> | undefined;
+      const firstOperations = tracedOperations(service, async (name) => {
+        if (name === 'endTask' && order === 'the record is open') await settled(late as Promise<TaskOutcome>);
+      });
+      const lateOperations = tracedOperations(service, async (name) => {
+        if (name !== 'startReportDraft') return;
+        atStart.open();
+        await until(
+          async () =>
+            order === 'the record is open'
+              ? completedOf(await eventsOf(run.id)).length > 0
+              : (await store.tasks.get(run.id, params.taskKey))?.state === 'succeeded',
+          5_000,
+          `${order}: the draft of the first delivery`,
+        );
+      });
+      const redeliveredProviders = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: unused }) };
+      const first = settled(jobHandler('research.synthesize', providers, { operations: firstOperations }).handler(params, fakeContext()));
+      // A redelivery comes after the first delivery started the record.
+      await until(async () => (await store.tasks.get(run.id, params.taskKey))?.state === 'running', 5_000, 'the start of the record by the first delivery');
+      late = jobHandler('research.synthesize', redeliveredProviders, { operations: lateOperations }).handler(params, fakeContext());
+
+      // The late delivery calls no writer. It gives the result of the stored report, and the two deliveries end with
+      // that one result: the record keeps the version of the first draft.
+      const endedLate = await settled(late);
+      const endedFirst = await first;
+      expect(unused.calls).toHaveLength(0);
+      expect(endedFirst).toMatchObject({ ok: true, value: { ok: true, result: { version: 1 } } });
+      expect(endedLate).toMatchObject({ ok: true, value: { ok: true, result: { version: 1 } } });
+      if (endedFirst.ok && endedLate.ok) expect(endedLate.value).toEqual(endedFirst.value);
+      expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { version: 1 } });
+
+      const events = await eventsOf(run.id);
+      expect(startedVersionsOf(events)).toEqual([1]);
+      expect(completedOf(events)).toHaveLength(1);
+      expect(completedOf(events)[0]).toMatchObject({ version: 1, verificationStatus: 'verified' });
+      expect(await storedVersionsOf(run.id)).toEqual([
+        { kind: 'report', version: 1 },
+        { kind: 'report_draft', version: 1 },
+      ]);
+    }
+  }, SLOW);
+
+  test('a redelivery that comes after its record failed starts no draft', async () => {
+    const atStart = gate();
+    const failing = scriptedModel({
+      stream: async function* () {
+        // The first delivery fails before its first text when the second one is about to ask for its version.
+        await within(atStart.promise, 5_000, 'the request of a version by the late delivery');
+        throw new ProviderError('provider_unavailable', { ...WRITER_SITE, message: 'The provider gave no text.' });
+      },
+    });
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: failing } });
+    const { run, task } = await runAtWriting(providers.writerPolicy);
+    const params = { runId: run.id, taskKey: task.taskKey, attempt: task.attempt };
+    const unused = scriptedModel({ pieces: DRAFT_PIECES });
+    const lateOperations = tracedOperations(service, async (name) => {
+      if (name !== 'startReportDraft') return;
+      atStart.open();
+      await until(async () => (await store.tasks.get(run.id, params.taskKey))?.state === 'failed', 5_000, 'the failure of the record');
+    });
+    const first = settled(jobHandler('research.synthesize', providers).handler(params, fakeContext()));
+    // A redelivery comes after the first delivery started the record.
+    await until(async () => (await store.tasks.get(run.id, params.taskKey))?.state === 'running', 5_000, 'the start of the record by the first delivery');
+    const redeliveredProviders = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: unused }) };
+    const endedLate = await settled(jobHandler('research.synthesize', redeliveredProviders, { operations: lateOperations }).handler(params, fakeContext()));
+    expect((await first).ok).toBe(true);
+
+    // The late delivery calls no writer. It gives its refusal, and it changes nothing of the record that failed.
+    expect(unused.calls).toHaveLength(0);
+    expect(endedLate).toEqual({ ok: true, value: { ok: false, error: { code: 'conflict', path: 'late_delivery', retryable: true } } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'failed', error: { code: 'provider_unavailable', operation: 'synthesize' } });
+    // The first delivery named version 1 before it failed. The late delivery adds no event.
+    expect(reportEventsOf(await eventsOf(run.id)).map((event) => event.type)).toEqual(['report.started']);
+    expect(await storedVersionsOf(run.id)).toEqual([]);
+  }, DATABASE);
+
+  test('a later record starts the next version after a stored draft; after its start the service refuses the chunks and the report of the version before', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: scriptedModel({ pieces: DRAFT_PIECES }) } });
+    const { run, task } = await runAtWriting(providers.writerPolicy);
+    expect(await jobHandler('research.synthesize', providers).handler({ runId: run.id, taskKey: task.taskKey, attempt: task.attempt }, fakeContext())).toMatchObject({ ok: true, result: { version: 1 } });
+
+    // The report of version 1 exists. A delivery of that version gives it, and it publishes no event again.
+    const { draft, report } = await service.loadRun(run.id);
+    if (draft === null || report === null) throw new Error('The first delivery stored no draft or no report.');
+    const delivered = { draft, artifact: report };
+    const before = await eventsOf(run.id);
+    expect(await service.storeWriterReport(run.id, delivered)).toEqual(report);
+    expect(await eventsOf(run.id)).toEqual(before);
+
+    // A record that does not exist gets the refusal of the operations of a task.
+    await expect(service.startReportDraft(run.id, { version: 3, taskKey: 'synthesize:no-such-record' })).rejects.toMatchObject({ name: 'ServiceError', code: 'not_found' });
+
+    // The rule of the late delivery is for two deliveries of one record. A new record names a version above the stored
+    // draft, and its delivery starts that version: two texts of one run never share a version.
+    const objective = { version: 2 };
+    const later = (await store.tasks.admit({ runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, objective, 2), attempt: 2, input: objective })).task;
+    expect(await service.startReportDraft(run.id, { version: 2, taskKey: later.taskKey })).toBe(2);
+
+    // After the start of version 2, the service refuses a chunk of version 1 (`conflict`, with the path
+    // `draft_superseded`). It publishes a chunk of the new version. The report of version 1 exists, so a delivery of
+    // that version gives it again.
+    const chunk = (version: number) => ({ type: 'report.delta' as const, version, offset: 0, text: 'A chunk of the draft.' });
+    await expect(service.publishEvents(run.id, [chunk(1)])).rejects.toMatchObject({ name: 'ServiceError', code: 'conflict', path: 'draft_superseded' });
+    expect(await service.publishEvents(run.id, [chunk(2)])).toHaveLength(1);
+    expect(await service.storeWriterReport(run.id, delivered)).toEqual(report);
+    const events = await eventsOf(run.id);
+    expect(startedVersionsOf(events)).toEqual([1, 2]);
+    expect(completedOf(events)).toHaveLength(1);
+    expect(deltasOf(events).at(-1)).toMatchObject({ version: 2, offset: 0, text: 'A chunk of the draft.' });
+
+    // The store refuses the report of a version before the last start when the report of that version does not exist.
+    const other = await runAtWriting(providers.writerPolicy);
+    const third = (await store.tasks.admit({ runId: other.run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', other.run.id, objective, 2), attempt: 2, input: objective })).task;
+    expect(await service.startReportDraft(other.run.id, { version: 2, taskKey: third.taskKey })).toBe(2);
+    const unstored = { draft: { ...draft, runId: other.run.id }, artifact: { ...report, runId: other.run.id, id: 'report_not_stored' } };
+    await expect(service.storeWriterReport(other.run.id, unstored)).rejects.toMatchObject({ name: 'ServiceError', code: 'conflict', path: 'draft_superseded' });
+    expect(await storedVersionsOf(other.run.id)).toEqual([]);
+  }, DATABASE);
+
+  test('a delivery names the version of its record when the run committed no version above it', async () => {
+    // A retry by the coordinator names its attempt as the minimum of its version. The records of the attempts before
+    // ended before they named a version, so the minimum of this record decides.
+    const writers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: scriptedModel({ pieces: DRAFT_PIECES }) } });
+    const recordOf = async (run: { id: string }, version: number) =>
+      (await store.tasks.admit({ runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, { version }, version), attempt: version, input: { version } })).task;
+    const written = await runAtWriting(writers.writerPolicy);
+    expect(await jobHandler('research.synthesize', writers).handler({ runId: written.run.id, taskKey: (await recordOf(written.run, 3)).taskKey, attempt: 3 }, fakeContext())).toMatchObject({ ok: true, result: { version: 3 } });
+
+    // The fallback report names the version of its record in the same way.
+    const fixture = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const built = await runAtWriting(fixture.writerPolicy);
+    expect(await jobHandler('research.synthesize', fixture).handler({ runId: built.run.id, taskKey: (await recordOf(built.run, 2)).taskKey, attempt: 2 }, fakeContext())).toMatchObject({ ok: true, result: { version: 2 } });
+  }, DATABASE);
+
+  test('a redelivery gives its refusal when the stored draft has no report', async () => {
+    // A delivery of the fallback report stopped after it stored its draft. The draft has no report, so the redelivery
+    // has no result to give: it calls no writer and it adds no event.
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, task } = await runAtWriting(providers.writerPolicy);
+    await service.writeFallbackReport(run.id, { version: 1 });
+    const unused = scriptedModel({ pieces: DRAFT_PIECES });
+    const withWriter = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: unused }) };
+    const ended = await jobHandler('research.synthesize', withWriter).handler({ runId: run.id, taskKey: task.taskKey, attempt: task.attempt }, fakeContext());
+    expect(unused.calls).toHaveLength(0);
+    expect(ended).toEqual({ ok: false, error: { code: 'conflict', path: 'late_delivery', retryable: true } });
+    expect(await store.tasks.get(run.id, task.taskKey)).toMatchObject({ state: 'failed', error: { code: 'conflict', path: 'late_delivery' } });
+    expect(reportEventsOf(await eventsOf(run.id))).toEqual([]);
+    expect(await storedVersionsOf(run.id)).toEqual([{ kind: 'report_draft', version: 1 }]);
+  }, DATABASE);
+
+  test('a second delivery of the fallback report stores the next version, also when it names the same minimum', async () => {
+    // The fallback report names no version in the events. Two deliveries of one record have one minimum, and each
+    // version of a draft has one text: the second delivery does not replace the draft of the first one. A minimum
+    // above each version that the run committed is the version of the new draft.
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run } = await runAtWriting(providers.writerPolicy);
+    const first = await service.writeFallbackReport(run.id, { version: 1 });
+    const second = await service.writeFallbackReport(run.id, { version: 1 });
+    const fifth = await service.writeFallbackReport(run.id, { version: 5 });
+    expect([first.version, second.version, fifth.version]).toEqual([1, 2, 5]);
+    expect(await storedVersionsOf(run.id)).toEqual([
+      { kind: 'report_draft', version: 1 },
+      { kind: 'report_draft', version: 2 },
+      { kind: 'report_draft', version: 5 },
+    ]);
+  }, DATABASE);
 
   test('a writer that stops after its first text gives a partial report: the run ends `partial` with a reason for a user', async () => {
     const model = scriptedModel({
@@ -3266,6 +3693,8 @@ describe('the end of a run: an event and a result that come after `run.terminal`
     // A worker receives the task after the end of the run. The handler closes the record with the reason, and it calls no provider.
     expect(await perform(run, plan, providersOf())).toEqual({ ok: false, error: { code: 'run_terminal' } });
     expect(await store.tasks.get(run.id, plan.taskKey)).toMatchObject({ state: 'failed', error: { code: 'run_terminal' } });
+    // No report starts after the end of the run. The record of the task ended too: the end of the run is the reason.
+    await expect(service.startReportDraft(run.id, { version: 1, taskKey: plan.taskKey })).rejects.toMatchObject({ name: 'ServiceError', code: 'run_terminal' });
     expect((await attemptsOf(run.id)).filter((attempt) => attempt.operation === 'plan')).toEqual([]);
     expect(await eventsOf(run.id)).toEqual(events);
   }, DATABASE);

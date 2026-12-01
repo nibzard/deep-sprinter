@@ -102,6 +102,15 @@ export const STORE_ERRORS: Readonly<Record<StoreErrorCode, ServiceErrorCode>> = 
   unavailable: 'unavailable',
 });
 
+/** The `path` of the refusal for a delivery of the synthesis that comes late: it starts no draft. */
+export const LATE_DELIVERY = 'late_delivery';
+
+/**
+ * The `path` of the refusal for a delivery of the synthesis that a newer delivery superseded: it publishes no chunk
+ * and it stores nothing.
+ */
+export const SUPERSEDED_DRAFT = 'draft_superseded';
+
 /** The typed error of the service for a rejection of the admission. */
 export function admissionRefusal(error: AdmissionError): ServiceError {
   return new ServiceError(ADMISSION_ERRORS[error.code], error.message, {
