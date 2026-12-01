@@ -4,7 +4,16 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { PASSAGE_TEXT_CHARS, excerptOccurs, type SourceSnapshot } from '../src/research/evidence/index';
+import {
+  PASSAGE_TEXT_CHARS,
+  cardForAssumption,
+  createEvidenceLedger,
+  excerptOccurs,
+  setPlan,
+  type EvidenceLedger,
+  type SourceSnapshot,
+} from '../src/research/evidence/index';
+import { cappedPlan, dispatchablePlan } from '../src/research/runs/index';
 import { parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import {
@@ -463,6 +472,22 @@ const PLAN = {
     },
   ],
 };
+// The ambiguous question of the fixtures of the providers. A plan states its assumptions about such a question
+// (spec.md §4.2), and the model states the identifier and the text of each one.
+const AMBIGUOUS_QUESTION = 'How popular is Python?';
+const ASSUMPTIONS = [
+  { id: 'asm-language', text: 'The question is about the Python programming language, which is the most common reading.' },
+  { id: 'asm-popularity', text: 'Popularity means how many people write Python, and not how they like it.' },
+];
+const AMBIGUOUS_PLAN = { question: AMBIGUOUS_QUESTION, assumptions: ASSUMPTIONS, requiredQuestions: PLAN.requiredQuestions, branches: PLAN.branches };
+
+/** An empty ledger of the evidence domain for a run with `question`. It throws inside the test when the ledger refuses the run. */
+function emptyLedger(question: string): EvidenceLedger {
+  const created = createEvidenceLedger({ runId: RUN_ID, question, referenceTime: NOW_TEXT });
+  if (!created.success) throw new Error(`The ledger refused the run: ${created.error.message}`);
+  return created.ledger;
+}
+
 const ANALYSIS_ANSWER = {
   followUpQueries: ['transit reliability scorecard weights', 'headway adherence target'],
   notes: 'The context states the two measures and their weights. It states no target.',
@@ -669,12 +694,27 @@ describe('the research model of Cerebras', () => {
       const { name, strict, schema } = body.response_format.json_schema;
       expect([name, strict]).toEqual(['research_plan', true]);
       // The root is an object with properties, and each object refuses other members: the root, the item of
-      // `requiredQuestions` and the item of `branches`.
+      // `assumptions`, the item of `requiredQuestions` and the item of `branches`.
       expect(schema.type).toBe('object');
-      expect(Object.keys(schema.properties).sort()).toEqual(['branches', 'requiredQuestions']);
+      expect(Object.keys(schema.properties).sort()).toEqual(['assumptions', 'branches', 'requiredQuestions']);
       const nodes = objectNodes(schema);
-      expect(nodes.length).toBe(3);
+      expect(nodes.length).toBe(4);
       for (const node of nodes) expect([node.type, node.additionalProperties]).toEqual(['object', false]);
+      // A plan states its assumptions about an ambiguous question (spec.md §4.2). The member is optional, so the
+      // provider does not force the model to state one. The model states the identifier and the text. The bounds are
+      // those that the evidence ledger accepts for an assumption: 128 code points for the identifier, and the bound
+      // of the hypothesis of a branch for the text.
+      expect(schema.required).toEqual(['requiredQuestions', 'branches']);
+      expect([CONTRACT_LIMITS.idChars, CONTRACT_LIMITS.topicChars]).toEqual([128, 4_000]);
+      expect(schema.properties.assumptions).toEqual({
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string', maxLength: 128 }, text: { type: 'string', maxLength: 4_000 } },
+          required: ['id', 'text'],
+          additionalProperties: false,
+        },
+      });
       // The schema states no dialect and no keyword that the API refuses.
       expect(Object.keys(schema)).not.toContain('$schema');
       expect(JSON.stringify(schema)).not.toContain('$ref');
@@ -803,9 +843,16 @@ describe('the research model of Cerebras', () => {
         'Each has a "text" (one question) and an "importance" (1 for essential, 0 for optional).',
         'Give 1 to 5 "branches" with different angles, and include counter-evidence or limits when the answer can be contested.',
         'Each branch has an "objective", "requiredQuestions" (the numbers of the required questions that it serves), "queries" (1 to 4 short web search queries) and, when a branch tests a guess, a "hypothesis".',
+        // spec.md §4.2: the plan states reasonable assumptions and no clarification round is needed. The task says
+        // when a question needs an assumption, and it says that a question with one meaning needs none.
+        'When the question has more than one common meaning, or it leaves open a choice that changes the answer, also give "assumptions": one for each assumption that you make about what the question means, as a time, a place, a unit or a meaning.',
+        'Each has an "id" (a short identifier) and a "text" (one sentence).',
+        'A question with one meaning needs no "assumptions".',
       ]) {
         expect(user?.content).toContain(sentence);
       }
+      // The sentences on the assumptions are one part of the task, after the sentences on the branches.
+      expect(user?.content).toMatch(/a "hypothesis"\. When the question has more than one common meaning[\s\S]* A question with one meaning needs no "assumptions"\.$/);
     });
 
     test('the mark of each block of data carries a digest of the texts of all the blocks of the request', async () => {
@@ -957,6 +1004,42 @@ describe('the research model of Cerebras', () => {
       // member for it.
       expect(await model.plan(QUESTION, context())).toStrictEqual(PLAN);
       expect(sent).toHaveLength(1);
+    });
+
+    test('a plan answer with assumptions gives the plan with each assumption of the model, and the ledger accepts it', async () => {
+      answers(completion(JSON.stringify({ ...PLAN_ANSWER, assumptions: ASSUMPTIONS }, null, 2)));
+      const { model } = cerebras();
+      const plan = await model.plan(AMBIGUOUS_QUESTION, context());
+      // The path from the answer of the model to the plan that the adapter returns. Each assumption keeps the
+      // identifier and the text that the model stated, and the adapter makes no repair.
+      expect(plan).toStrictEqual(AMBIGUOUS_PLAN);
+      expect(sent).toHaveLength(1);
+      // The evidence ledger validates the assumptions, and it accepts this plan. The two functions of the coordinator
+      // that state a plan in the form that it dispatches keep each assumption. So a plan of the hosted model reaches
+      // the ledger with its assumptions, as a plan of the fixture providers does.
+      const stated = dispatchablePlan(cappedPlan(plan));
+      expect(stated.assumptions).toEqual(ASSUMPTIONS);
+      const set = setPlan(emptyLedger(AMBIGUOUS_QUESTION), stated);
+      expect([set.success, set.success ? set.ledger.plan?.assumptions : set.error]).toEqual([true, ASSUMPTIONS]);
+      // The identifier of the card of a client states the identifier that the model gave.
+      expect(plan.assumptions?.map((assumption, rank) => cardForAssumption(assumption, rank, 1).id)).toEqual([
+        'assumption-asm-language',
+        'assumption-asm-popularity',
+      ]);
+    });
+
+    test('an answer with an empty list of assumptions gives a plan with no member, as an answer with no member does', async () => {
+      // A question that needs no assumptions has no member (spec.md §4.2). The adapter gives one form for that case.
+      for (const answer of [PLAN_ANSWER, { ...PLAN_ANSWER, assumptions: [] }]) {
+        script.length = 0;
+        sent.length = 0;
+        answers(completion(JSON.stringify(answer)));
+        const { model } = cerebras();
+        const plan = await model.plan(QUESTION, context());
+        expect('assumptions' in plan).toBe(false);
+        expect(plan).toStrictEqual(PLAN);
+        expect(sent).toHaveLength(1);
+      }
     });
 
     test('an extraction answer gives the claims with the source of each passage', async () => {
@@ -1395,6 +1478,88 @@ describe('the research model of Cerebras', () => {
         expect(messagesOf(1)[2]?.content).toBe(JSON.stringify(answer));
         expect(messagesOf(1)[3]?.content).toContain('Keep the form that was asked for');
       }
+    });
+
+    test('an assumption with another form, or above the bound of the ledger, gets one repair', async () => {
+      const good = { ...PLAN_ANSWER, assumptions: ASSUMPTIONS };
+      // The answer, and the member with the defect.
+      const wrong: readonly [Record<string, unknown>, string][] = [
+        [{ ...PLAN_ANSWER, assumptions: 'none' }, 'answer.assumptions'],
+        [{ ...PLAN_ANSWER, assumptions: null }, 'answer.assumptions'],
+        [{ ...PLAN_ANSWER, assumptions: ['A sentence.'] }, 'answer.assumptions[0]'],
+        [{ ...PLAN_ANSWER, assumptions: [{ id: 'asm-language' }] }, 'answer.assumptions[0].text'],
+        [{ ...PLAN_ANSWER, assumptions: [{ text: 'A sentence.' }] }, 'answer.assumptions[0].id'],
+        // A blank text is no text. An identifier has at most 128 code points. A text has the bound of the hypothesis
+        // of a branch.
+        [{ ...PLAN_ANSWER, assumptions: [{ id: '   ', text: 'A sentence.' }] }, 'answer.assumptions[0].id'],
+        [{ ...PLAN_ANSWER, assumptions: [{ id: 'asm-language', text: '   ' }] }, 'answer.assumptions[0].text'],
+        [{ ...PLAN_ANSWER, assumptions: [{ id: OVERLONG(CONTRACT_LIMITS.idChars), text: 'A sentence.' }] }, 'answer.assumptions[0].id'],
+        [{ ...PLAN_ANSWER, assumptions: [{ id: 'asm-language', text: OVERLONG(CONTRACT_LIMITS.topicChars) }] }, 'answer.assumptions[0].text'],
+      ];
+      for (const [answer, detail] of wrong) {
+        script.length = 0;
+        sent.length = 0;
+        answers(completion(JSON.stringify(answer)), completion(JSON.stringify(good)));
+        const { model, ledger } = cerebras();
+        expect(await model.plan(AMBIGUOUS_QUESTION, context())).toStrictEqual(AMBIGUOUS_PLAN);
+        expect(sent).toHaveLength(2);
+        const [failed] = await ledger.listAttempts(RUN_ID);
+        expect([failed?.status, failed?.error?.code, failed?.error?.detail]).toEqual(['failed', 'invalid_response', detail]);
+        // The answer has JSON, so the repair shows it to the model and asks for the form that was asked for.
+        expect(messagesOf(1).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
+        expect(messagesOf(1)[2]?.content).toBe(JSON.stringify(answer));
+        expect(messagesOf(1)[3]?.content?.startsWith(`Your answer has a defect. Keep the form that was asked for and return JSON only. ${detail}: `)).toBe(true);
+      }
+      // The two bounds are inclusive. An identifier of 128 code points and a text of 4,000 are at the limit, and the
+      // adapter accepts them with one request.
+      script.length = 0;
+      sent.length = 0;
+      const atLimit = { ...PLAN_ANSWER, assumptions: [{ id: 'i'.repeat(CONTRACT_LIMITS.idChars), text: 't'.repeat(CONTRACT_LIMITS.topicChars) }] };
+      answers(completion(JSON.stringify(atLimit)));
+      const { model } = cerebras();
+      expect((await model.plan(AMBIGUOUS_QUESTION, context())).assumptions).toEqual(atLimit.assumptions);
+      expect(sent).toHaveLength(1);
+      // A member that the contract does not name is dropped, as in each other schema of an answer. It is no defect.
+      answers(completion(JSON.stringify({ ...PLAN_ANSWER, assumptions: [{ id: 'asm-language', text: 'A sentence.', rank: 1 }] })));
+      expect(await model.plan(AMBIGUOUS_QUESTION, context())).toStrictEqual({ ...AMBIGUOUS_PLAN, assumptions: [{ id: 'asm-language', text: 'A sentence.' }] });
+      expect(sent).toHaveLength(2);
+    });
+
+    test('two assumptions with one identifier get one repair, because the ledger refuses such a plan', async () => {
+      const stated = [
+        { id: 'asm-unit', text: 'The weight is in kilograms.' },
+        { id: 'asm-price', text: 'The price is in dollars.' },
+        { id: 'asm-unit', text: 'The schedule is that of the weekday.' },
+      ];
+      const answer = { ...PLAN_ANSWER, assumptions: stated };
+      answers(completion(JSON.stringify(answer)), completion(JSON.stringify(answer)));
+      const { model, ledger } = cerebras();
+      const error = await rejectionOf(() => model.plan(QUESTION, context()));
+      // A second answer with the same defect ends the call, with no third request.
+      expect(classOf(error)).toEqual(['invalid_response', true, false, 'answer.assumptions[2].id']);
+      expect(error.message).toBe('"assumptions[2].id" has the identifier of another assumption.');
+      expect(sent).toHaveLength(2);
+      // The repair shows the model its answer and states the change.
+      expect(messagesOf(1).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
+      expect(messagesOf(1)[2]?.content).toBe(JSON.stringify(answer));
+      expect(messagesOf(1)[3]?.content).toBe('Your answer has a defect. Give each assumption in "assumptions" its own "id". Return JSON only.');
+      expect((await ledger.listAttempts(RUN_ID)).map((attempt) => [attempt.status, attempt.error?.detail])).toEqual([
+        ['failed', 'answer.assumptions[2].id'],
+        ['failed', 'answer.assumptions[2].id'],
+      ]);
+      // The rule is that of the evidence ledger. The ledger refuses the whole plan when two assumptions have one
+      // identifier. The adapter states the defect before the plan leaves, so the model can repair it.
+      expect(setPlan(emptyLedger(QUESTION), { ...PLAN, assumptions: stated })).toMatchObject({
+        success: false,
+        error: { code: 'invalid_plan', path: 'assumptions[2].id' },
+      });
+      // A repair that gives each assumption its own identifier gives the plan.
+      script.length = 0;
+      sent.length = 0;
+      answers(completion(JSON.stringify(answer)), completion(JSON.stringify({ ...PLAN_ANSWER, assumptions: ASSUMPTIONS })));
+      const repaired = cerebras();
+      expect(await repaired.model.plan(AMBIGUOUS_QUESTION, context())).toStrictEqual(AMBIGUOUS_PLAN);
+      expect(sent).toHaveLength(2);
     });
 
     test('an answer whose message has reasoning and no content is not JSON: one repair without the reasoning', async () => {
@@ -2415,6 +2580,10 @@ describe('the model of generation without a provider', () => {
     expect(request?.messages[1]?.content).toContain(QUESTION);
     const accepted = request?.accept(PLAN_ANSWER);
     expect(accepted?.ok).toBe(true);
+    // The check gives the assumptions of the answer to the caller. It gives no member when the model states none, also
+    // when the model states an empty list. An adapter of a self-hosted model uses the same check.
+    expect(request?.accept({ ...PLAN_ANSWER, assumptions: ASSUMPTIONS })).toStrictEqual({ ok: true, value: { ...PLAN, assumptions: ASSUMPTIONS } });
+    expect(request?.accept({ ...PLAN_ANSWER, assumptions: [] })).toStrictEqual({ ok: true, value: PLAN });
     const refused = request?.accept({ requiredQuestions: [], branches: [] });
     expect(refused?.ok).toBe(false);
     const defect = refused !== undefined && !refused.ok ? refused.defect.detail : 'none';
@@ -2697,10 +2866,11 @@ describe('the live answers of 2026-11-29', () => {
       { inputTokens: 608, outputTokens: 989, cacheReadTokens: 0, reasoningTokens: 497 },
       { kind: 'estimated', costMicroUsd: 602 + 1_474 },
     ]);
-    // The reservation stayed above the tokens that the provider reported. The estimate of the prompt is that of the
-    // live call, and the mark of its block of data carries the digest of that call (evidence/live/plan.json). So the
-    // request of the adapter is the request that the deployed model accepted.
-    expect([attempt?.reservation.inputTokens, attempt?.reservation.outputTokens]).toEqual([694, 2_048]);
+    // The model wrote this answer to the earlier form of the prompt of `plan`, which had no sentence on "assumptions",
+    // and to the earlier schema, which had no member for them. The mark of the block of data carries the digest of the
+    // question of that call (evidence/live/plan.json). The estimate of the prompt of the adapter is 883 tokens with
+    // the prompt of 2026-12-01. It stays above the 608 tokens that the provider reported.
+    expect([attempt?.reservation.inputTokens, attempt?.reservation.outputTokens]).toEqual([883, 2_048]);
     expect(messagesOf(0)[1]?.content.startsWith('<<<e09d3d8926d2f412 research question\n')).toBe(true);
     expect(sent).toHaveLength(1);
   });
@@ -2783,6 +2953,100 @@ describe('the live answers of 2026-11-29', () => {
     // digest of that call (evidence/live/analyze.json).
     expect(attempt?.reservation.inputTokens).toBe(543);
     expect(messagesOf(0)[1]?.content.startsWith('<<<4561493f4ef6d977 objective\n')).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('the live answers of 2026-12-01', () => {
+  // The live validation of T018 for the assumptions of a plan made these requests to the deployed model through this
+  // adapter, with the prompt that asks for the assumptions. The `source` of each fixture states the settings.
+
+  test('the live plan for an ambiguous question gives the plan with each assumption that the model stated, and the ledger accepts it', async () => {
+    recorded('live-plan-assumptions');
+    const { model, ledger } = cerebras();
+    const plan = await model.plan(AMBIGUOUS_QUESTION, context());
+    // The model stated the identifier and the text of three assumptions about what the question means. The adapter
+    // makes no repair and changes no assumption.
+    const assumptions = [
+      {
+        id: 'lang',
+        text: "'Python' refers to the Python programming language, not a web framework or other project with the same name.",
+      },
+      {
+        id: 'popularity',
+        text: "'Popular' means adoption and usage among software developers and in the industry, measured by surveys, rankings, and usage metrics.",
+      },
+      {
+        id: 'timeframe',
+        text: 'The question asks about current (2024–2025) popularity, with some historical context for trend.',
+      },
+    ];
+    expect(plan.question).toBe(AMBIGUOUS_QUESTION);
+    expect(plan.assumptions).toEqual(assumptions);
+    expect(plan.requiredQuestions.map((question) => question.id)).toEqual(['rq-1', 'rq-2', 'rq-3', 'rq-4', 'rq-5']);
+    expect(plan.branches.map((branch) => branch.id)).toEqual(['branch-1', 'branch-2', 'branch-3', 'branch-4', 'branch-5']);
+    // The request states the member in the strict schema that the provider accepts, and no list names it as required.
+    const schema = bodyOf(0).response_format.json_schema.schema;
+    expect(schema.properties.assumptions).toEqual({
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { id: { type: 'string', maxLength: 128 }, text: { type: 'string', maxLength: 4_000 } },
+        required: ['id', 'text'],
+        additionalProperties: false,
+      },
+    });
+    expect(schema.required).toEqual(['requiredQuestions', 'branches']);
+    // The two functions of the coordinator that state a plan in the form that it dispatches keep each assumption, and
+    // the evidence ledger accepts the plan with the identifiers that the model stated.
+    const stated = dispatchablePlan(cappedPlan(plan));
+    expect(stated.assumptions).toEqual(assumptions);
+    const set = setPlan(emptyLedger(AMBIGUOUS_QUESTION), stated);
+    expect([set.success, set.success ? set.ledger.plan?.assumptions : set.error]).toEqual([true, assumptions]);
+    const [attempt] = await ledger.listAttempts(RUN_ID);
+    // 753 tokens at $0.99 for a million give 745.47, and 1,043 tokens at $1.49 give 1,554.07.
+    expect([attempt?.usage, attempt?.charge]).toEqual([
+      { inputTokens: 753, outputTokens: 1_043, cacheReadTokens: 0, reasoningTokens: 398 },
+      { kind: 'estimated', costMicroUsd: 746 + 1_555 },
+    ]);
+    // The estimate of the prompt is that of the live call (869 tokens), above the 753 tokens that the provider
+    // reported. The mark of the block of data carries the digest of the question of that call
+    // (evidence/live/records/ambiguous-python-1.json).
+    expect(attempt?.reservation.inputTokens).toBe(869);
+    expect(messagesOf(0)[1]?.content.startsWith('<<<884876d112c48a76 research question\n')).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  test('the live plan for a question with one meaning has no member for the assumptions', async () => {
+    const question = 'What is the chemical symbol for gold?';
+    recorded('live-plan-single');
+    const { model, ledger } = cerebras();
+    const plan = await model.plan(question, context());
+    // The model left the member out. The plan of the adapter has no member for it, and the adapter makes no repair.
+    expect(plan).toStrictEqual({
+      question,
+      requiredQuestions: [{ id: 'rq-1', text: question, importance: 1 }],
+      branches: [
+        {
+          id: 'branch-1',
+          objective: 'Confirm the chemical symbol for gold and its origin',
+          requiredQuestionIds: ['rq-1'],
+          queries: ['chemical symbol for gold', 'why is gold symbol Au not Go', 'gold element periodic table symbol'],
+        },
+      ],
+    });
+    const set = setPlan(emptyLedger(question), dispatchablePlan(cappedPlan(plan)));
+    expect([set.success, set.success ? 'assumptions' in (set.ledger.plan ?? {}) : set.error]).toEqual([true, false]);
+    const [attempt] = await ledger.listAttempts(RUN_ID);
+    // 747 tokens at $0.99 for a million give 739.53, and 217 tokens at $1.49 give 323.33.
+    expect([attempt?.usage, attempt?.charge]).toEqual([
+      { inputTokens: 747, outputTokens: 217, cacheReadTokens: 0, reasoningTokens: 154 },
+      { kind: 'estimated', costMicroUsd: 740 + 324 },
+    ]);
+    // The estimate of the prompt is that of the live call (874 tokens). The mark of the block of data carries the
+    // digest of the question of that call (evidence/live/records-2/single-gold-1.json).
+    expect(attempt?.reservation.inputTokens).toBe(874);
+    expect(messagesOf(0)[1]?.content.startsWith('<<<cfdc61c3ebfe235f research question\n')).toBe(true);
     expect(sent).toHaveLength(1);
   });
 });

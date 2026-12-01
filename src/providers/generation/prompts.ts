@@ -34,7 +34,10 @@ const PLAN_TASK =
   '(1 for essential, 0 for optional). Give 1 to 5 "branches" with different angles, and include counter-evidence ' +
   'or limits when the answer can be contested. Each branch has an "objective", "requiredQuestions" (the numbers of ' +
   'the required questions that it serves), "queries" (1 to 4 short web search queries) and, when a branch tests a ' +
-  'guess, a "hypothesis".';
+  'guess, a "hypothesis". When the question has more than one common meaning, or it leaves open a choice that ' +
+  'changes the answer, also give "assumptions": one for each assumption that you make about what the question ' +
+  'means, as a time, a place, a unit or a meaning. Each has an "id" (a short identifier) and a "text" (one ' +
+  'sentence). A question with one meaning needs no "assumptions".';
 
 /** The user message of a call of `plan`. The question is the research question as the caller stated it. */
 export function planUser(question: string): string {
