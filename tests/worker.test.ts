@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type TaskContext, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
+import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutError, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
 import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
 import type { ResearchPlan } from '../src/research/runs/index';
@@ -33,6 +33,7 @@ import {
   type SearchRequest,
   type SearchResult,
 } from '../src/providers/index';
+import { researchEndOf } from '../src/worker/research-loop';
 import { createSequentialRunLoop } from '../src/worker/sequential-loop';
 import {
   InMemoryRunStore,
@@ -208,7 +209,7 @@ interface Child {
 beforeAll(async () => {
   registerProcessCleanup(PREFIX);
   database = await createPrivateDatabase({ suffix: 'worker' });
-  admin = new pg.Pool({ connectionString: database.url, max: 12 });
+  admin = testPool(database.url, 12);
   await migrate(admin);
   // The tests of the kernel and of the signal call Absurd with no worker: the queue of the coordinator must exist.
   await admin.query('select absurd.create_queue($1::text)', [COORDINATOR_QUEUE]);
@@ -241,6 +242,20 @@ afterAll(async () => {
   await Promise.race([admin?.end(), sleep(20_000)]);
   await database?.close();
 }, SETUP);
+
+/**
+ * A pool of connections of a test. The hook `afterAll` ends its pools and then stops the server of the database. `end`
+ * of a pool does not wait for the end of each connection, so a connection can receive the stop of its server
+ * (`57P01`). That error is not an error of a test. Each other error of a connection is not handled, as in a pool
+ * that has no listener: the process of the test fails then.
+ */
+function testPool(connectionString: string, max: number): pg.Pool {
+  const pool = new pg.Pool({ connectionString, max });
+  pool.on('error', (error: Error & { code?: string }) => {
+    if (error.code !== '57P01') throw error;
+  });
+  return pool;
+}
 
 /** A log that keeps each line, so that a test reads what the worker wrote. */
 function captureLog(): Log {
@@ -275,6 +290,9 @@ async function startInProcess(options: Omit<WorkerOptions, 'databaseUrl'> = {}):
 }
 
 const textOf = (worker: WorkerHandle): string => logs.get(worker)?.text() ?? '';
+
+/** The lines of the log of a worker that report a handler that Absurd cancelled. */
+const cancellationLinesOf = (worker: WorkerHandle): string[] => textOf(worker).split('\n').filter((line) => line.includes('"cause":"cancelled"'));
 
 /**
  * The environment of a process of a test: the environment of the test without the settings of a deployment. Bun
@@ -632,11 +650,17 @@ async function runBranch(run: ResearchRun, branch: ResearchPlan['branches'][numb
   return (await store.tasks.get(run.id, taskKey)) as StoredTask;
 }
 
+/** A lock of the run row that a test holds. `pid` is the process of PostgreSQL that holds the lock. */
+interface HeldRow {
+  readonly pid: number;
+  release(): Promise<void>;
+}
+
 /** Takes one lock of the run row in a transaction of the test. A handler that starts the task of the run waits for it. */
-async function holdRunRow(runId: string): Promise<{ release(): Promise<void> }> {
+async function holdRunRow(runId: string): Promise<HeldRow> {
   const holder = await admin.connect();
   await holder.query('begin');
-  await holder.query('select id from research_runs where id = $1 for update', [runId]);
+  const locked = await holder.query<{ pid: number }>('select pg_backend_pid() as pid from research_runs where id = $1 for update', [runId]);
   let freed = false;
   const release = async (): Promise<void> => {
     if (freed) return;
@@ -646,7 +670,58 @@ async function holdRunRow(runId: string): Promise<{ release(): Promise<void> }> 
     holder.release();
   };
   heldLocks.add(release);
-  return { release };
+  return { pid: locked.rows[0]?.pid ?? 0, release };
+}
+
+/** The sessions of the database that wait for a lock that the holder has. */
+async function sessionsBlockedBy(holder: HeldRow): Promise<number> {
+  const result = await admin.query<{ count: number }>(
+    'select count(*)::int as count from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))',
+    [holder.pid],
+  );
+  return result.rows[0]?.count ?? 0;
+}
+
+/** A gate on the heartbeats of one task of Absurd. */
+interface HeartbeatGate {
+  /** How many heartbeats of the task came to the gate. */
+  readonly count: number;
+  /** Lets each heartbeat go. A heartbeat that comes later goes at once. */
+  open(): void;
+  /** Puts the method of the SDK back. */
+  restore(): void;
+}
+
+/**
+ * Counts the heartbeats of the handler of one task of Absurd. A closed gate holds each heartbeat until the test opens
+ * it, and a heartbeat that the gate holds reaches no database. The first heartbeat of a handler proves its claim before
+ * the handler writes: a test puts an action of its own before that heartbeat with a closed gate, or it proves with an
+ * open gate that the handler sent that heartbeat.
+ */
+function gateHeartbeatsOf(absurdTaskId: string, open = false): HeartbeatGate {
+  const heartbeat = TaskContext.prototype.heartbeat;
+  let count = 0;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  if (open) release();
+  const state: HeartbeatGate = {
+    get count() {
+      return count;
+    },
+    open: release,
+    restore: () => undefined,
+  };
+  const spy = spyOn(TaskContext.prototype, 'heartbeat').mockImplementation(async function (this: TaskContext, ...args: Parameters<typeof heartbeat>) {
+    if (this.taskID === absurdTaskId) {
+      count += 1;
+      await gate;
+    }
+    return heartbeat.apply(this, args);
+  });
+  state.restore = () => spy.mockRestore();
+  return state;
 }
 
 /** A worker that serves no queue and that runs the reconciler only when the test calls it. */
@@ -3601,8 +3676,8 @@ describe('the shared pools of the worker', () => {
     const opened: WorkerPools[] = [];
     let release: () => void = () => undefined;
     try {
-      const firstPool = new pg.Pool({ connectionString: fresh.url, max: 4 });
-      const secondPool = new pg.Pool({ connectionString: fresh.url, max: 4 });
+      const firstPool = testPool(fresh.url, 4);
+      const secondPool = testPool(fresh.url, 4);
       pools.push(firstPool, secondPool);
       await migrate(firstPool);
       const open = (pool: pg.Pool, workerName: string, options: { created: string[]; pauseAfterRead?: Promise<void> }) =>
@@ -3841,41 +3916,39 @@ describe('the shared pools of the worker', () => {
   }, SLOW);
 
   test('the coordinator wakes on the deadline of the research when no worker event comes', async () => {
-    await startInProcess({ queues: [COORDINATOR_QUEUE] });
-    const startedAt = Date.now();
     // No process serves the queues of the jobs: no task completes, and no event comes.
+    await startInProcess({ queues: [COORDINATOR_QUEUE] });
     const run = await newRun({ harness: { type: 'massively_parallel', researchDeadlineMs: 3_000 } });
 
-    // Phase 1: the research stops at its deadline by the timer of the coordinator.
-    const stopped = await until(async () => {
-      const current = await runOf(run.id);
-      return current.status === 'synthesizing' ? current : undefined;
-    }, 8_000, 'the stop of the research at its deadline');
-    const lateMs = Date.now() - startedAt;
-    expect(stopped.stopReason).toBe('deadline');
-    // The stop came no sooner than the deadline and well before the idle time of 5 seconds would end a wait of 30 seconds.
-    expect(lateMs).toBeGreaterThanOrEqual(2_900);
-    expect(lateMs).toBeLessThan(4_600);
-    const tasks = await tasksOf(run.id);
-    // The plan task never started: the coordinator cancelled it when the deadline passed.
-    const plan = tasks.find((task) => task.taskType === 'research.plan') as StoredTask;
-    expect(plan.state).toBe('cancelled');
-    expect(plan.startedAt).toBeNull();
-    // The coordinator cancelled the record in its round. It cancelled the task in the queue after that round.
-    await until(async () => ((await queueWorkOf(run.id, 'research.plan'))[0]?.state === 'cancelled' ? true : undefined), 15_000, 'the cancellation of the plan task in its queue');
-    expect((await queueWorkOf(run.id, 'research.plan')).map((work) => work.state)).toEqual(['cancelled']);
-    expect((await runOf(run.id)).status).toBe('synthesizing');
-    expect(await wakeEventsOf(run.id)).toEqual([]);
+    // The stop of the research, the freeze of the dossier and the failure of the run are three rounds without a wait.
+    // With no evidence, the status `synthesizing` lasts less than 60 ms, so a read of the run can miss it. The test
+    // waits for the end of the run and reads what the rounds stored.
+    const ended = await waitTerminal(run.id, 8_000);
+    expect(ended).toMatchObject({ status: 'failed', stopReason: 'deadline' });
 
-    // Phase 2: the coordinator ends the run. The dossier has no meaningful evidence, so the run fails before the
-    // coordinator admits a report task, and the reason is a text for a user.
-    await startInProcess({ workerName: 'jobs-of-the-deadline', queues: JOB_QUEUES });
-    const ended = await waitTerminal(run.id);
-    expect(ended.status).toBe('failed');
-    const terminal = (await eventsOf(run.id)).at(-1) as { type: string; reason?: string };
-    expect(terminal.type).toBe('run.terminal');
-    expect(terminal.reason).toBe('The research found no meaningful evidence, so there is no report.');
-    expect((await tasksOf(run.id)).find((task) => task.taskType === 'research.synthesize')).toBeUndefined();
+    // No task of the jobs woke the coordinator: the timer of its wait did. The plan task never started, because no
+    // worker serves its queue, and the round after the deadline cancelled its record. The time of that record is the
+    // clock of the wake: the stop came after the deadline of the research and less than 1,600 ms after it.
+    const tasks = await tasksOf(run.id);
+    const plan = tasks.find((task) => task.taskType === 'research.plan');
+    expect(plan).toMatchObject({ state: 'cancelled', startedAt: null });
+    const lateMs = Date.parse(plan?.completedAt ?? '') - researchEndOf(ended);
+    expect(lateMs).toBeGreaterThanOrEqual(0);
+    expect(lateMs).toBeLessThan(1_600);
+    // The coordinator cancelled the record in its round. It cancelled the task in the queue after that round.
+    expect((await queueWorkOf(run.id, 'research.plan')).map((work) => work.state)).toEqual(['cancelled']);
+
+    // The one wake event of the run names the task of the coordinator: `endTask` publishes that signal in the round
+    // that fails the run.
+    expect((await wakeEventsOf(run.id)).map((event) => event.payload)).toEqual([{ taskKey: coordinatorTaskKey(run.id, 1) }]);
+    // The dossier has no meaningful evidence, so the run fails before the coordinator admits a task of synthesis, and
+    // the reason is a text for a user.
+    expect((await eventsOf(run.id)).at(-1)).toMatchObject({
+      type: 'run.terminal',
+      status: 'failed',
+      reason: 'The research found no meaningful evidence, so there is no report.',
+    });
+    expect(tasks.find((task) => task.taskType === 'research.synthesize')).toBeUndefined();
   }, SLOW);
 
   test('a coordinator goes on in a new task of its queue after the set number of rounds, also when each wait puts its task to sleep', async () => {
@@ -4039,23 +4112,33 @@ describe('the shared pools of the worker', () => {
     // The queue has the task of the coordinator before the lock: the reconciler closes the record under the lock.
     const absurdTaskId = await dispatchCoordinator(run);
     const held = await holdRunRow(run.id);
-    // The process serves each queue. Its reconciler runs when the test calls it. Its coordinator waits for the lock of
-    // the run row before its first round, and its heartbeats keep its claim.
-    const worker = await startInProcess({ workerName: 'all-queues', settings: { reconcileIntervalMs: 3_600_000 } });
+    // The gate is open. It counts the heartbeats of the handler of that task, and it holds none.
+    const heartbeats = gateHeartbeatsOf(absurdTaskId, true);
+    let worker: WorkerHandle;
     try {
+      // The process serves each queue. Its reconciler runs when the test calls it. Its coordinator waits for the lock
+      // of the run row before its first round, and its heartbeats keep its claim.
+      worker = await startInProcess({ workerName: 'all-queues', settings: { reconcileIntervalMs: 3_600_000 } });
       await until(async () => {
         const work = (await queueWorkOf(run.id, COORDINATOR_QUEUE))[0];
         return work?.run_state === 'running' ? work : undefined;
-      }, 15_000, 'the coordinator that waits for the lock');
+      }, 15_000, 'the claim of the coordinator');
+      // The claim proves that a handler has the task. It does not prove that the first heartbeat of the handler ended.
+      // The handler sends that heartbeat before `startTask` waits for the lock of the run row. The gate counted that
+      // heartbeat, and a session of the handler waits for the lock that the test holds. So the first heartbeat of the
+      // handler came before the cancel of the test, and the handler waits for the lock.
+      await until(async () => ((heartbeats.count > 0 && (await sessionsBlockedBy(held)) > 0) ? true : undefined), 15_000, 'the handler that sent its first heartbeat and that waits for the lock of the run row');
       const first = (await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))) as StoredTask;
       expect(first).toMatchObject({ state: 'queued', startedAt: null });
       // The test cancels the Absurd task of the coordinator, as an operator does. The next heartbeat of the handler
-      // refuses. The handler waits for the lock, so it ends when the lock is free.
+      // refuses. The handler waits for the lock, so it ends when the lock is free. Until then its invocation writes
+      // nothing: no line of the log names the cancellation.
       await worker.pools.cancel(COORDINATOR_QUEUE, absurdTaskId);
       await until(async () => ((await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]?.state === 'cancelled' ? true : undefined), 5_000, 'the cancellation in Absurd');
       expect(await store.tasks.get(run.id, first.taskKey)).toMatchObject({ state: 'queued', startedAt: null });
-      expect(textOf(worker)).not.toContain('"cause":"cancelled"');
+      expect(cancellationLinesOf(worker)).toEqual([]);
     } finally {
+      heartbeats.restore();
       await held.release();
     }
 
@@ -4073,6 +4156,70 @@ describe('the shared pools of the worker', () => {
     expect(second).toMatchObject({ state: 'queued', attempt: 2 });
     expect(second.absurdTaskId).not.toBe(absurdTaskId);
     expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'failed', error: { code: 'cancelled', retryable: false } });
+
+    const ended = await waitTerminal(run.id);
+
+    expect(ended.status).toBe('partial');
+    const coordinators = (await tasksOf(run.id)).filter((task) => task.taskType === COORDINATOR_QUEUE).sort((a, b) => a.attempt - b.attempt);
+    expect(coordinators.map((task) => [task.taskKey, task.state, task.result ?? task.error])).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'failed', { code: 'cancelled', retryable: false }],
+      [coordinatorTaskKey(run.id, 2), 'succeeded', { kind: 'finished' }],
+    ]);
+    const work = await queueWorkOf(run.id, COORDINATOR_QUEUE);
+    expect(work.map((item) => [item.key, item.state]).sort()).toEqual([
+      [coordinatorTaskKey(run.id, 1), 'cancelled'],
+      [coordinatorTaskKey(run.id, 2), 'completed'],
+    ]);
+    // Each task of the jobs succeeded under the second coordinator.
+    expect((await tasksOf(run.id)).filter((task) => task.state !== 'succeeded').map((task) => task.taskKey)).toEqual([coordinatorTaskKey(run.id, 1)]);
+  }, SLOW);
+
+  test('the cancellation of the task of a coordinator before the first heartbeat of its handler starts no record, and the reconciler closes the record and starts the next task of the coordinator', async () => {
+    const run = await newRun();
+    // The queue has the task of the coordinator before the lock: the reconciler closes the record under the lock.
+    const absurdTaskId = await dispatchCoordinator(run);
+    const held = await holdRunRow(run.id);
+    // The gate is closed. The first heartbeat of the handler waits in it, and no heartbeat extends the claim while it
+    // waits. So the claim of the worker below has a long lease.
+    const gate = gateHeartbeatsOf(absurdTaskId);
+    let worker: WorkerHandle;
+    try {
+      // The process serves each queue. Its reconciler runs when the test calls it.
+      worker = await startInProcess({ workerName: 'late-heartbeat', settings: { reconcileIntervalMs: 3_600_000, claimTimeoutSeconds: 30 } });
+      // Absurd gave the claim, and the handler started. Its first heartbeat is in the gate: it reached no database.
+      await until(async () => ((gate.count > 0 && (await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]?.run_state === 'running') ? true : undefined), 15_000, 'the handler that waits in its first heartbeat');
+      // The test cancels the Absurd task of the coordinator, as an operator does. The cancel comes before the first
+      // heartbeat of the handler runs.
+      await worker.pools.cancel(COORDINATOR_QUEUE, absurdTaskId);
+      await until(async () => ((await queueWorkOf(run.id, COORDINATOR_QUEUE))[0]?.state === 'cancelled' ? true : undefined), 5_000, 'the cancellation in Absurd');
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', startedAt: null });
+      expect(cancellationLinesOf(worker)).toEqual([]);
+
+      // The first heartbeat of the handler refuses. The handler gives the error of Absurd back to Absurd, and it ends
+      // before the lock of the test is free. It started no record and it made no round: the coordinator took no epoch,
+      // and the run has no other task. One line of the log names the cancellation and the task.
+      gate.open();
+      await until(() => (cancellationLinesOf(worker).length > 0 ? true : undefined), 5_000, 'the end of the handler of the cancelled task');
+      expect(cancellationLinesOf(worker)).toEqual([expect.stringContaining(coordinatorTaskKey(run.id, 1))]);
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', startedAt: null });
+      expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 0, status: 'active', cursor: 0 });
+      expect((await tasksOf(run.id)).map((task) => task.taskType)).toEqual([COORDINATOR_QUEUE]);
+    } finally {
+      gate.open();
+      gate.restore();
+      await held.release();
+    }
+
+    // The lock is free. The record is still the record of a task that did not start.
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'queued', startedAt: null });
+
+    // The pass of the reconciler closes the record with the reason and puts the next task of the coordinator in the
+    // queue. That task goes on with the run.
+    expect(await worker.reconcile()).toMatchObject({ failed: 1, coordinators: 1, failedRuns: 0 });
+    const second = (await store.tasks.get(run.id, coordinatorTaskKey(run.id, 2))) as StoredTask;
+    expect(second).toMatchObject({ state: 'queued', attempt: 2 });
+    expect(second.absurdTaskId).not.toBe(absurdTaskId);
+    expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'failed', startedAt: null, error: { code: 'cancelled', retryable: false } });
 
     const ended = await waitTerminal(run.id);
 
