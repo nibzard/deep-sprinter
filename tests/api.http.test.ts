@@ -1015,12 +1015,14 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       const path = `${runPath(id)}/actions/finalize`;
       const first = await r.call('POST', path);
       const firstBody = await first.text();
-      const before = [await r.service.getRun(CALLER, id), await eventCount(r, id)];
+      // The elapsed time of the stage in course follows the clock, so the comparison leaves it out.
+      const state = async () => [{ ...await r.service.getRun(CALLER, id), timings: {} }, await eventCount(r, id)];
+      const before = await state();
       r.tick(60_000);
       const second = await r.call('POST', path);
       const third = await r.call('POST', path);
       expect([first.status, second.status, third.status, await second.text(), await third.text()]).toEqual([200, 200, 200, firstBody, firstBody]);
-      expect([await r.service.getRun(CALLER, id), await eventCount(r, id)]).toEqual(before);
+      expect(await state()).toEqual(before);
     });
 
     test('a request after the run has its report answers the persisted report, and the run stays as it is', async () => {

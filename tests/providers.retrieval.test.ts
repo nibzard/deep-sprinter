@@ -36,6 +36,7 @@ import {
   type RetrievalCall,
   type RetrievalConfiguration,
   type RetrievalPolicy,
+  type RetrievalPolicyOptions,
   type RetrievalSleep,
   type SearchRequest,
   type SearchResult,
@@ -1033,6 +1034,67 @@ describe('a new attempt after a failure', () => {
   });
 });
 
+describe('the reservation of the budget', () => {
+  /** A policy with one provider over the adapters of a rig, with the hooks of the budget of the test. */
+  function policyWith(r: Rig, hooks: Pick<RetrievalPolicyOptions, 'reserve' | 'release'>): RetrievalPolicy {
+    return createRetrievalPolicy({
+      default: { name: 'parallel', search: r.parallel },
+      configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+      now: r.clock.now,
+      sleep: sleepOf(r.clock),
+      ...hooks,
+    });
+  }
+
+  test('a reservation that fails ends the retrieval with an error of the provider, before any call', async () => {
+    const r = rig({ parallel: [{ results: PAGES }], single: true });
+    const policy = policyWith(r, { reserve: () => Promise.reject(new Error('The ledger is not available.')) });
+    const error = await rejectionOf(() => policy.retrieve({ query: QUERY }, contextOf(r.clock)));
+    expect([error instanceof ProviderError, error.code, error.cause]).toEqual([
+      true,
+      'adapter_error',
+      new Error('The ledger is not available.'),
+    ]);
+    expect(r.parallel.calls).toHaveLength(0);
+  });
+
+  test('a call that made no attempt ends its reservation, also when the ledger cannot record that end', async () => {
+    // The adapter ended the call before it recorded an attempt, so no attempt can end the reservation.
+    const failure = failureOf('cancelled', { sent: false, message: 'The call ended before its attempt.' });
+    const r = rig({ parallel: [{ thrown: failure }], single: true });
+    const ended: [CallContext, string][] = [];
+    const policy = policyWith(r, {
+      reserve: () => 'reservation_1',
+      release: async (context, reservationId) => {
+        ended.push([context, reservationId]);
+        throw new Error('The ledger is not available.');
+      },
+    });
+    const context = contextOf(r.clock);
+    const error = await rejectionOf(() => policy.retrieve({ query: QUERY }, context));
+    expect(error).toBe(failure);
+    expect(ended).toEqual([[context, 'reservation_1']]);
+  });
+
+  test('a call that recorded its attempt ends no reservation by the hook, and a call that answers ends none', async () => {
+    // The attempt of the call ends its reservation in the ledger.
+    const failure = failureOf('provider_rejected').withAttempt('attempt_1');
+    const r = rig({ parallel: [{ error: failure }, { results: PAGES }], single: true });
+    const ended: string[] = [];
+    const policy = policyWith(r, {
+      reserve: () => 'reservation_1',
+      release: async (_, reservationId) => {
+        ended.push(reservationId);
+      },
+    });
+    const first = await rejectionOf(() => policy.retrieve({ query: QUERY }, contextOf(r.clock)));
+    expect(first).toBe(failure);
+    const second = await policy.retrieve({ query: QUERY }, contextOf(r.clock));
+    expect(second.results.map((result) => result.url)).toEqual([A_URL, B_URL]);
+    expect([r.parallel.calls.length, ended]).toEqual([2, []]);
+  });
+});
+
 describe('a hedge on a critical gap', () => {
   test('a first call that did not answer after the delay of the hedge gets a call to the other provider', async () => {
     const r = rig({ parallel: [{ delay: 5_000, results: PAGES }], exa: [{ results: EXA_PAGES }] });
@@ -1223,6 +1285,31 @@ describe('a hedge on a critical gap', () => {
     const outcome = await pending;
     expect(classesOf(outcome.attempts)).toEqual([['parallel', 'first', 'succeeded', 2_500, 2, undefined]]);
     expect(r.clock.waits).toEqual([LIMITS.hedgeDelayMs]);
+  });
+
+  test('a hedge whose reservation fails starts no call: the first call stays and can answer', async () => {
+    const r = rig({ parallel: [{ delay: 2_500, results: PAGES }], exa: [{ results: EXA_PAGES }] });
+    const asked: string[] = [];
+    const policy = createRetrievalPolicy({
+      default: { name: 'parallel', search: r.parallel },
+      complementary: { name: 'exa', search: r.exa },
+      configuration: DOCUMENTED_RETRIEVAL_CONFIGURATION,
+      reserve: (call) => {
+        asked.push(call.kind);
+        // The ledger did not record the reservation of the hedge.
+        return call.kind === 'hedge' ? Promise.reject(new Error('The ledger is not available.')) : 'reservation_1';
+      },
+      now: r.clock.now,
+      sleep: sleepOf(r.clock),
+    });
+    const pending = policy.retrieve({ query: QUERY, critical: true }, contextOf(r.clock));
+    await r.clock.advance(LIMITS.hedgeDelayMs);
+    expect(asked).toEqual(['first', 'hedge']);
+    await r.clock.advance(500);
+    const outcome = await pending;
+    expect(outcome.results.map((result) => result.provider)).toEqual(['parallel', 'parallel']);
+    expect(classesOf(outcome.attempts)).toEqual([['parallel', 'first', 'succeeded', 2_500, 2, undefined]]);
+    expect(r.exa.calls).toHaveLength(0);
   });
 
   test('only one call hedges a retrieval', async () => {

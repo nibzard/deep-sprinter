@@ -11,7 +11,7 @@ export interface RoundPosition {
   readonly cursor: number;
   /** The number of the wake that the round before stored. It counts the waits of the coordinator of the run. */
   readonly wakeGeneration: number;
-  /** The time at which the research of the run must stop, or `null` when the round before set no deadline. */
+  /** The deadline of the current stage, or `null` when the round before set no deadline. */
   readonly deadlineAt: string | null;
 }
 
@@ -47,8 +47,8 @@ export type RoundDecision =
   /** The loop starts the next round at once, for example after a change of the status of the run. */
   | { readonly action: 'again' }
   /**
-   * The loop waits for a completion or for the end of the wait. `deadlineAt` is the time at which the research of the
-   * run must stop. The loop wakes at that time also when no task completes. `null` removes the deadline.
+   * The loop waits for a completion or for the end of the wait. The loop wakes at `deadlineAt` even when no task
+   * completes. `null` removes the deadline.
    */
   | { readonly action: 'wait'; readonly deadlineAt?: string | null }
   /** The run ended. The coordinator stops. */

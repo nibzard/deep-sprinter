@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import openapiDocument from '../src/api/openapi.json';
+import { InMemoryProviderAttemptLedger, type AttemptOutcome } from '../src/providers/attempt-ledger';
+import { runUsageOf } from '../src/persistence/run-usage';
 import type { CandidateClaimInput, CardEvent, EvidenceLedger, FindingCard, PassageInput, SourceCapture } from '../src/research/evidence/index';
 import { DOSSIER_STOP_REASONS, appendBatch, consolidate, createEvidenceLedger, freezeDossier } from '../src/research/evidence/index';
 import {
@@ -41,6 +43,7 @@ import {
   type RunParams,
   type RunSnapshot,
   type RunStore,
+  type RunUsageReader,
   type RunView,
   type ServiceErrorCode,
   type StoreErrorCode,
@@ -248,17 +251,18 @@ interface Rig {
   heal(method: string): void;
 }
 
-function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { cardLimit?: number } = {}): Rig {
+function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { cardLimit?: number; usage?: RunUsageReader } = {}): Rig {
   let now = Date.parse(AT);
   let count = 0;
   const clock = (): string => new Date(now).toISOString();
-  const base = InMemoryRunStore.open({ now: clock });
+  const { usage, ...serviceOptions } = options;
+  const base = InMemoryRunStore.open({ now: clock, ...(usage === undefined ? {} : { usage }) });
   const view = observed(base);
   const service = createResearchService({
     store: view.store,
     configuration,
     identity: { newRunId: () => `run_${String(++count).padStart(3, '0')}`, now: clock },
-    ...options,
+    ...serviceOptions,
   });
   return {
     store: base,
@@ -431,11 +435,19 @@ describe('the research service', () => {
       expect(created).toEqual({
         id: 'run_001',
         status: 'queued',
+        stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+        timings: { queued: 0 },
+        coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
+        usage: {
+          inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+          reportedCostUsd: 0, estimatedCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+        },
         topic: TOPIC,
         depth: 'quick',
         optimizeFor: 'balanced',
         harness: { type: 'massively_parallel', reportWriterMode: 'default' },
         limits: limitsOfFast,
+        deadlineAt: null,
         eventWatermark: 0,
         findings: [],
         createdAt: AT,
@@ -446,11 +458,16 @@ describe('the research service', () => {
       expect(Object.keys(created)).toEqual([
         'id',
         'status',
+        'stats',
+        'timings',
+        'coverage',
+        'usage',
         'topic',
         'depth',
         'optimizeFor',
         'harness',
         'limits',
+        'deadlineAt',
         'eventWatermark',
         'findings',
         'createdAt',
@@ -556,7 +573,7 @@ describe('the research service', () => {
       const r = rig();
       const first = await create(r, { idempotencyKey: KEY });
       r.tick();
-      expect(await create(r, { idempotencyKey: KEY })).toEqual(first);
+      expect(await create(r, { idempotencyKey: KEY })).toEqual({ ...first, timings: { queued: 1_000 } });
       expect(idsOf(await r.service.listRuns(OWNER))).toEqual([first.id]);
     });
 
@@ -962,6 +979,120 @@ describe('the research service', () => {
   });
 
   describe('the events and the report of a run', () => {
+    test('snapshots keep progress at their watermark and report stage times, coverage and usage after completion', async () => {
+      const attempts = new InMemoryProviderAttemptLedger();
+      const r = rig(CONFIGURATION, { usage: { summarize: async (id) => runUsageOf(await attempts.summarize(id)) } });
+      const { id } = await create(r);
+      const initial = await r.service.getRun(OWNER, id);
+      expect(initial).not.toHaveProperty('phase');
+      expect(initial.stats).toEqual({ activeBranches: 0, sourcesExamined: 0, findings: 0 });
+      expect(initial.deadlineAt).toBeNull();
+
+      r.tick(250);
+      await r.service.advanceRun(id, { to: 'researching' });
+      // The deadline is the wall clock of the run from its creation. It stays after the run ends.
+      const deadlineAt = new Date(Date.parse(initial.createdAt) + initial.limits.maxWallClockMs).toISOString();
+      expect(deadlineAt).toBe(at(60));
+      expect((await r.service.getRun(OWNER, id)).deadlineAt).toBe(deadlineAt);
+      await r.service.setPlan(id, { plan: TOLL_PLAN });
+      expect((await r.service.getRun(OWNER, id)).coverage).toEqual({ requiredQuestions: 1, missing: 1, covered: 0, partial: 0 });
+      await r.service.recordEvidence(id, batchOf(id, TOLL_BATCH));
+      await r.service.consolidateEvidence(id);
+      await r.service.publishEvents(id, [
+        { type: 'run.phase', phase: 'discovering' },
+        { type: 'run.stats', activeBranches: 2, sourcesExamined: 1, findings: 0 },
+      ]);
+      const previous = await r.service.getRun(OWNER, id);
+      const stats = { activeBranches: 0, sourcesExamined: 3, findings: 1 };
+      await r.service.publishEvents(id, [{ type: 'run.phase', phase: 'checking' }, { type: 'run.stats', ...stats }]);
+      expect(previous.phase).toBe('discovering');
+      expect(previous.stats.activeBranches).toBe(2);
+      expect((await r.service.getRun(OWNER, id)).eventWatermark).toBe(previous.eventWatermark + 2);
+
+      const charge = async (provider: string, outcome?: AttemptOutcome) => {
+        const attempt = await attempts.startAttempt({
+          runId: id, taskId: 'task', traceId: 'trace', reservationId: provider, provider, model: 'model',
+          operation: 'plan', startedAtMs: 1, deadlineMs: 100, timeoutMs: 99,
+          reservation: { costMicroUsd: 500, requests: 1 },
+        });
+        if (outcome !== undefined) await attempts.finishAttempt(attempt.id, outcome);
+      };
+      await charge('first', { status: 'succeeded', endedAtMs: 2, charge: { kind: 'reported', costMicroUsd: 400 }, usage: { inputTokens: 7, outputTokens: 3 } });
+      await charge('second', { status: 'succeeded', endedAtMs: 2, charge: { kind: 'estimated', costMicroUsd: 200 }, usage: { inputTokens: 4, outputTokens: 2, cacheReadTokens: 1 } });
+      await charge('third');
+
+      r.tick(500);
+      await r.service.stopResearch(id, { reason: 'sufficient' });
+      r.tick(750);
+      await r.service.advanceRun(id, { to: 'verifying' });
+      r.tick(1_000);
+      await r.service.advanceRun(id, { to: 'completed' });
+      const completed = await r.service.getRun(OWNER, id);
+      expect(completed).toMatchObject({
+        phase: 'checking', stats, stopReason: 'sufficient', deadlineAt,
+        timings: { queued: 250, researching: 500, synthesizing: 750, verifying: 1_000 },
+        coverage: { requiredQuestions: 1, missing: 0, covered: 1, partial: 0 },
+        usage: {
+          inputTokens: 11, outputTokens: 5, cacheReadTokens: 1,
+          reportedCostUsd: 0.0004, estimatedCostUsd: 0.0006, pendingReservationCostUsd: 0.0005,
+          sources: new Set(TOLL_BATCH.sources.map(({ url }) => url)).size,
+          models: { model: { inputTokens: 11, outputTokens: 5, cacheReadTokens: 1 } },
+        },
+      });
+      r.tick(5_000);
+      expect(await r.service.getRun(OWNER, id)).toEqual(completed);
+      const reads = r.calls.length;
+      expect((await r.service.listRuns(OWNER)).runs).toEqual([completed]);
+      expect(r.calls.slice(reads)).not.toContain('events.listAfter');
+      expect(r.calls.slice(reads)).not.toContain('events.latest');
+    });
+
+    test('a batch of events gives its last phase and its last stats to the snapshot, and two captures of one page count as one source', async () => {
+      const r = rig();
+      const { id } = await create(r);
+      await r.service.advanceRun(id, { to: 'researching' });
+      // The batch has two events of each type. The snapshot has the last one of each.
+      await r.service.publishEvents(id, [
+        { type: 'run.phase', phase: 'discovering' },
+        { type: 'run.stats', activeBranches: 4, sourcesExamined: 9, findings: 7 },
+        { type: 'run.stats', activeBranches: 1, sourcesExamined: 0, findings: 0 },
+        { type: 'run.phase', phase: 'checking' },
+      ]);
+      expect(await r.service.getRun(OWNER, id)).toMatchObject({ phase: 'checking', stats: { activeBranches: 1, sourcesExamined: 0, findings: 0 } });
+      expect(await r.store.runs.find(id)).toMatchObject({ phase: 'checking', stats: { activeBranches: 1, sourcesExamined: 0, findings: 0 } });
+
+      // The second capture is at the same link as the first, with other content. It is a source of its own.
+      const changed = 'The district changed the toll on Tuesday.';
+      const again: SourceSpec = { ...DISTRICT, id: 'src_district_again', content: `${DISTRICT_CONTENT}\n${changed}` };
+      await r.service.setPlan(id, { plan: TOLL_PLAN });
+      const recorded = await r.service.recordEvidence(id, batchOf(id, {
+        taskKey: 'branch_a:2', branchId: 'branch_a', sources: [DISTRICT, again],
+        claims: [TOLL, { text: changed, quotes: [['src_district_again', changed]] }],
+      }));
+      expect(recorded).toMatchObject({ outcome: 'applied', accepted: { sources: 2 } });
+      // The usage counts the distinct pages that the run examined.
+      expect([(await r.service.getRun(OWNER, id)).usage.sources, (await r.service.listSources(OWNER, id)).length]).toEqual([1, 2]);
+    });
+
+    test('the head of a run states the time of the synthesis, and not the time of the verification: the loader of the worker gets that time', async () => {
+      const r = rig();
+      const { id } = await create(r);
+      const researching = await r.service.advanceRun(id, { to: 'researching' });
+      // A run that did not start its synthesis has no time of synthesis in its head.
+      expect(await r.store.runs.head(id)).toEqual({ run: researching });
+      // The clock of the rig starts at `AT`. The synthesis starts 2,000 ms after the creation of the run.
+      r.tick(2_000);
+      const synthesizing = await r.service.stopResearch(id, { reason: 'sufficient' });
+      expect(synthesizing.status).toBe('synthesizing');
+      const synthesisStartedAt = Date.parse(AT) + 2_000;
+      expect(await r.store.runs.head(id)).toEqual({ run: synthesizing, synthesisStartedAt });
+      r.tick(5_000);
+      // The run is in `verifying`, 5,000 ms after the start of its synthesis. The head keeps the time of the synthesis.
+      const verifying = await r.service.advanceRun(id, { to: 'verifying' });
+      expect(await r.store.runs.head(id)).toEqual({ run: verifying, synthesisStartedAt });
+      expect((await r.service.loadRun(id)).synthesisStartedAt).toBe(synthesisStartedAt);
+    });
+
     test('come in the order of the sequence, and each passes the schema of the contract', async () => {
       const r = rig();
       const { id } = await create(r);
@@ -1091,7 +1222,10 @@ describe('the research service', () => {
       const sources = await r.service.listSources(OWNER, run.id);
       r.tick();
       const finalized = await r.service.finalizeRun(OWNER, run.id);
-      expect(finalized).toEqual({ ...run, status: 'synthesizing', stopReason: 'user_finalize', updatedAt: at(1) });
+      expect(finalized).toEqual({
+        ...run, status: 'synthesizing', stopReason: 'user_finalize', updatedAt: at(1),
+        timings: { queued: 0, researching: 1_000, synthesizing: 0 },
+      });
       expect(await storedRun(r, run.id)).toMatchObject({ status: 'synthesizing', stopReason: 'user_finalize', finalizeRequested: true });
       // The committed evidence stays. The action publishes no event: the coordinator publishes the phases of the report.
       expect(finalized.findings).toEqual(run.findings);
@@ -1140,7 +1274,7 @@ describe('the research service', () => {
       const r = rig();
       const run = await create(r);
       r.tick();
-      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual({ ...run, updatedAt: at(1) });
+      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual({ ...run, updatedAt: at(1), timings: { queued: 1_000 } });
       const stored = await storedRun(r, run.id);
       expect(stored).toMatchObject({ status: 'queued', finalizeRequested: true });
       expect(stored.stopReason).toBeUndefined();
@@ -1172,8 +1306,9 @@ describe('the research service', () => {
       const first = await r.service.finalizeRun(OWNER, run.id);
       const mark = r.calls.length;
       r.tick(60_000);
-      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual(first);
-      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual(first);
+      const later = { ...first, timings: { ...first.timings, synthesizing: 60_000 } };
+      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual(later);
+      expect(await r.service.finalizeRun(OWNER, run.id)).toEqual(later);
       // Each repeated request read the run and wrote nothing.
       expect(r.calls.slice(mark)).toEqual([
         'transaction.begin',
@@ -1198,7 +1333,11 @@ describe('the research service', () => {
       for (const { id } of [synthesizing, verifying, ended]) {
         const current = await r.service.getRun(OWNER, id);
         r.tick();
-        expect(await r.service.finalizeRun(OWNER, id)).toEqual(current);
+        const stage = current.status;
+        const timings = stage === 'synthesizing' || stage === 'verifying'
+          ? { ...current.timings, [stage]: current.timings[stage]! + 1_000 }
+          : current.timings;
+        expect(await r.service.finalizeRun(OWNER, id)).toEqual({ ...current, timings });
         expect((await storedRun(r, id)).finalizeRequested).toBe(false);
       }
     });

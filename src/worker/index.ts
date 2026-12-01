@@ -141,7 +141,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     providers = makeProviders({
       mode,
       environment,
-      ledger: PostgresStore.open(pool).providerAttempts,
+      ledger: PostgresStore.open(pool).providerAttempts.budgeted(now),
       now,
       ...(researchApiKey === undefined ? {} : { researchApiKey }),
       ...(searchApiKey === undefined ? {} : { searchApiKey }),

@@ -82,7 +82,8 @@ import type {
   TaskDispatch,
   WriterReportInput,
 } from './index';
-import type { RunIdentity, RunScheduling, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
+import type { RunHead, RunIdentity, RunScheduling, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
+import { deadlineOf } from './snapshot';
 import { parseContract, safeParseContract } from './validation/errors';
 import { CONTRACT_LIMITS, STORE_LIMITS } from './validation/limits';
 import { CountSchema, IdSchema, text } from './validation/primitives';
@@ -146,8 +147,14 @@ function snapshotOf(view: RunView): RunSnapshot {
   return {
     id: run.id,
     status: run.status,
+    ...(view.phase === undefined ? {} : { phase: view.phase }),
+    stats: view.stats,
+    timings: view.timings,
+    coverage: view.coverage,
+    usage: view.usage,
     ...paramsOf(run),
     limits: limitsOf(run),
+    deadlineAt: deadlineOf(run),
     ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
     eventWatermark: view.eventWatermark,
     findings: [...view.cards],
@@ -336,7 +343,7 @@ class DefaultResearchService {
   listSources(ownerId: Id, runId: Id): Promise<SourceSnapshot[]> {
     return this.use(async () => {
       const store = this.owned(ownerId, runId);
-      await this.view(store, runId);
+      await this.head(store, runId);
       return parseContract(z.array(SourceSnapshotSchema), await store.evidence.listSources(runId));
     });
   }
@@ -345,7 +352,7 @@ class DefaultResearchService {
     return this.use(async () => {
       const store = this.owned(ownerId, runId);
       const query = this.parse(ListEventsInputSchema, input);
-      await this.view(store, runId);
+      await this.head(store, runId);
       const events = await store.events.listAfter(runId, query.afterSeq ?? 0, query.limit ?? PAGE_LIMIT.default);
       return parseContract(z.array(RunEventSchema), events);
     });
@@ -354,7 +361,7 @@ class DefaultResearchService {
   getReport(ownerId: Id, runId: Id): Promise<ReportArtifact | null> {
     return this.use(async () => {
       const store = this.owned(ownerId, runId);
-      await this.view(store, runId);
+      await this.head(store, runId);
       const report = await store.reports.findLatestReport(runId);
       return report === null ? null : parseContract(ReportArtifactSchema, report);
     });
@@ -511,18 +518,24 @@ class DefaultResearchService {
   lastEvent(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null> {
     return this.use(async () => {
       // The read refuses a run that the store cannot read.
-      await this.view(this.store, runId);
+      await this.head(this.store, runId);
       return this.store.events.latest(runId, types);
     });
   }
 
   loadRun(runId: Id): Promise<LoadedRun> {
-    return this.use(async () => ({
-      run: (await this.view(this.store, runId)).run,
-      ledger: await this.store.evidence.loadLedger(runId),
-      draft: await this.store.reports.findLatestDraft(runId),
-      report: await this.store.reports.findLatestReport(runId),
-    }));
+    return this.use(async () => {
+      // The worker reads the run in each of its rounds. It needs no view: the details of a view cost reads of the
+      // events, of the sources and of the provider attempts of the run.
+      const head = await this.store.runs.head(runId);
+      if (head === null) throw runNotFound(runId);
+      return {
+        ...head,
+        ledger: await this.store.evidence.loadLedger(runId),
+        draft: await this.store.reports.findLatestDraft(runId),
+        report: await this.store.reports.findLatestReport(runId),
+      };
+    });
   }
 
   startTask(runId: Id, taskKey: string, dispatch?: TaskDispatch): Promise<StoredTask> {
@@ -761,7 +774,17 @@ class DefaultResearchService {
     return { run, ledger: created.ledger };
   }
 
-  /** The run in the store, or `not_found` when the store has no run that the caller may read. */
+  /**
+   * Refuses with `not_found` when the store has no run that the caller may read. The read builds no view: an operation
+   * that needs the existence of the run needs none of its details.
+   */
+  private async head(store: RunStore, runId: Id): Promise<RunHead> {
+    const head = await store.runs.head(runId);
+    if (head === null) throw runNotFound(runId);
+    return head;
+  }
+
+  /** The run in the store with the data of its snapshot, or `not_found` when the store has no run that the caller may read. */
   private async view(store: RunStore, runId: Id): Promise<RunView> {
     const view = await store.runs.find(runId);
     if (view === null) throw runNotFound(runId);

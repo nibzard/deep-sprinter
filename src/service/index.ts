@@ -28,10 +28,41 @@ import type {
 } from '../research/runs/index';
 import type { RunCursor, StoredTask, TaskOutcome } from './ports';
 
+export type RunPhase = 'discovering' | 'investigating' | 'checking' | 'writing';
+
+export interface RunStats {
+  activeBranches: number;
+  sourcesExamined: number;
+  findings: number;
+}
+
+export type RunTimings = Partial<Record<'queued' | 'researching' | 'synthesizing' | 'verifying', number>>;
+
+export interface RunCoverage {
+  requiredQuestions: number;
+  covered: number;
+  partial: number;
+  missing: number;
+}
+
+export interface RunTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+}
+
+export interface RunUsage extends RunTokenUsage {
+  reportedCostUsd: number;
+  estimatedCostUsd: number;
+  pendingReservationCostUsd: number;
+  sources: number;
+  models: Record<string, RunTokenUsage>;
+}
+
 export type RunEventPayload =
   | { type: 'run.started'; startedAt: ISODateTime }
-  | { type: 'run.phase'; phase: 'discovering' | 'investigating' | 'checking' | 'writing' }
-  | { type: 'run.stats'; activeBranches: number; sourcesExamined: number; findings: number }
+  | { type: 'run.phase'; phase: RunPhase }
+  | ({ type: 'run.stats' } & RunStats)
   | { type: 'finding.upserted'; finding: FindingCard }
   | { type: 'finding.removed'; findingId: Id; version: number }
   | { type: 'report.started'; version: number }
@@ -79,8 +110,15 @@ export interface RunParams {
 export interface RunSnapshot extends RunParams {
   id: Id;
   status: RunLifecycleStatus;
+  phase?: RunPhase;
+  stats: RunStats;
+  timings: RunTimings;
+  coverage: RunCoverage;
+  usage: RunUsage;
   /** The limits in force for the run. Admission computed them from the preset and the limits of the request. */
   limits: RunLimits;
+  /** The end of the time limit of the run (`limits.maxWallClockMs` from its creation). It is `null` until the run starts. */
+  deadlineAt: ISODateTime | null;
   stopReason?: StopReason;
   /** Event `id` of the last event that this snapshot includes. Start a stream or an events request at `afterSeq = eventWatermark`. */
   eventWatermark: number;
@@ -196,6 +234,7 @@ export type DossierFreeze = Extract<FreezeResult, { success: true }>;
 /** The committed state of a run, as a worker reads it before it works. The ledger, the draft and the report are `null` until the first write. */
 export interface LoadedRun {
   run: ResearchRun;
+  synthesisStartedAt?: number;
   ledger: EvidenceLedger | null;
   /** The draft of the report that has the highest version. */
   draft: ReportDraft | null;
@@ -339,10 +378,12 @@ export type {
   NewRunRecord,
   ReportRecords,
   RunCursor,
+  RunHead,
   RunIdentity,
   RunRecords,
   RunScheduling,
   RunStore,
+  RunUsageReader,
   RunView,
   StoreErrorCode,
   StoredTask,

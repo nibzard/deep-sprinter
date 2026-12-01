@@ -17,7 +17,7 @@ import {
   type ResearchClaim,
 } from '../src/research/evidence/index';
 import { reassembleDraft } from '../src/research/reports/index';
-import { isTerminalStatus, type ResearchPlan, type ResearchRun, type RunPolicy } from '../src/research/runs/index';
+import { isTerminalStatus, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
@@ -84,6 +84,7 @@ import {
   type WorkerTaskType,
 } from '../src/worker/index';
 import { TERMINAL_REASONS, createResearchLoop, hasMaterialGap, terminalOf, wallClockEndOf } from '../src/worker/research-loop';
+import { finalizationDeadlineOf, synthesisDeadlineOf } from '../src/research/runs/presets';
 import { SPECULATIVE_BRANCH_ID, type BranchInput, type JobHandlerDependencies } from '../src/worker/jobs';
 import type { TaskParameters } from '../src/worker/pools';
 import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
@@ -513,7 +514,7 @@ async function until<T>(read: () => Promise<T | undefined | null | false> | T | 
   }
 }
 
-const runOf = async (runId: string): Promise<ResearchRun> => (await store.runs.find(runId))?.run as ResearchRun;
+const runOf = async (runId: string): Promise<ResearchRun> => (await store.runs.head(runId))?.run as ResearchRun;
 
 const tasksOf = (runId: string): Promise<StoredTask[]> => store.tasks.list(runId, { limit: 1_000 });
 
@@ -784,6 +785,13 @@ function isSearchRequest(query: unknown): boolean {
 
 /** The error of a call that ended at its deadline before the provider answered. A new attempt can succeed. */
 const TIMED_OUT = (operation: string): TaskOutcome => ({ ok: false, error: { code: 'timeout', provider: 'fixture', operation, sent: true, retryable: true } });
+
+/** The outcome of a task whose provider call the budget of the run refused. The job adapter asks for no new attempt. */
+const REFUSED_BY_BUDGET: TaskOutcome = { ok: false, error: { code: 'budget', retryable: false } };
+/** The outcome of a task whose provider failed for a cause other than the budget, with no new attempt. */
+const UNRETRYABLE_FAILURE: TaskOutcome = { ok: false, error: { code: 'provider_unavailable', provider: 'fixture', operation: 'analyze', sent: true, retryable: false } };
+/** The outcome of a branch task that ended and that states no follow-up query. */
+const APPLIED: TaskOutcome = { ok: true, result: { outcome: 'applied', followUpQueries: [], notes: '' } };
 
 /** The operations of the service that write. A round that calls none of them writes nothing. */
 const WRITERS = new Set(['publishEvents', 'consolidateEvidence', 'setPlan', 'stopResearch', 'advanceRun', 'freezeDossier', 'recordEvidence', 'startReportDraft', 'writeFallbackReport', 'storeWriterReport', 'verifyReport', 'endTask', 'startTask']);
@@ -1092,7 +1100,7 @@ describe('the research loop of the coordinator: the first round and its state', 
     const providers = providersOf();
     const steady = await newRun();
     const restarted = await newRun();
-    /** The decision and the records of one round. The deadline is an offset from the creation of the run, and a key has no identifier of a run. */
+    /** A deadline is relative to the stage start. A key omits the run identifier. */
     interface Shape {
       decision: RoundDecision | { action: 'wait'; offset: number };
       tasks: { key: string; type: string; attempt: number; state: string; input: unknown }[];
@@ -1117,10 +1125,15 @@ describe('the research loop of the coordinator: the first round and its state', 
           now: Date.parse(run.createdAt) + 1_000 * rounds[index]!,
           ...(fresh ? { loop: createResearchLoop(), outcomes: (await tasksOf(steady.id)).filter((task) => task.state === 'succeeded') } : {}),
         });
+        const createdAt = Date.parse(run.createdAt);
+        const { synthesisStartedAt } = await service.loadRun(run.id);
+        const stageStart = synthesisStartedAt === undefined
+          ? createdAt
+          : Math.min(synthesisStartedAt, createdAt + run.configuration.limits.researchDeadlineMs);
         shapes[index]?.push({
           decision:
             result.decision.action === 'wait' && typeof result.decision.deadlineAt === 'string'
-              ? { action: 'wait', offset: Date.parse(result.decision.deadlineAt) - Date.parse(run.createdAt) }
+              ? { action: 'wait', offset: Date.parse(result.decision.deadlineAt) - stageStart }
               : result.decision,
           tasks: result.tasks.map((task) => ({ key: task.taskKey.replace(run.id, ''), type: task.taskType, attempt: task.attempt, state: task.state, input: task.input })),
         });
@@ -1225,8 +1238,8 @@ describe('the research loop of the coordinator: the plan and its limits', () => 
 
   test('a plan with more branches and queries than the limits of the run admit gives tasks to the work inside the limits, and the research stops with the reason `budget`', async () => {
     const providers = providersOf(WIDE_FIXTURES);
-    const limited = await newRun({ topic: WIDE_QUESTION, harness: { type: 'massively_parallel', maxBranches: 3, maxSearchRequests: 10, researchDeadlineMs: 30_000 } });
-    expect(limited.configuration.limits).toMatchObject({ maxBranches: 3, maxSearchRequests: 10 });
+    const limited = await newRun({ topic: WIDE_QUESTION, harness: { type: 'massively_parallel', maxBranches: 4, maxSearchRequests: 10, researchDeadlineMs: 30_000 } });
+    expect(limited.configuration.limits).toMatchObject({ maxBranches: 4, maxSearchRequests: 10 });
     const first = await roundOf(limited);
     for (const task of first.tasks) await perform(limited, task, providers);
     // The plan that the job stored has the counts that the prompt of the plan asks for. The model stated 7 questions,
@@ -1237,8 +1250,7 @@ describe('the research loop of the coordinator: the plan and its limits', () => 
 
     const second = await roundOf(limited);
     const branches = planBranches(second.tasks);
-    // The limit of 10 search requests admits the speculative search, two branches and one query of the third. The limit
-    // of 3 branches refuses the other two.
+    // Both limits include the speculative search.
     expect(branches.map((task) => task.input?.branchId)).toEqual(['b-wide-1', 'b-wide-2', 'b-wide-3']);
     expect(branches.map((task) => (task.input?.queries as string[]).length)).toEqual([4, 4, 1]);
     const stated = second.tasks.filter((task) => task.taskType === 'research.branch').flatMap((task) => task.input?.queries as string[]);
@@ -1254,7 +1266,7 @@ describe('the research loop of the coordinator: the plan and its limits', () => 
 
     // Another run has room for the follow-up searches. An analysis that states seven follow-up queries gives a task
     // with at most five, and each of them is a search request.
-    const roomy = await newRun({ topic: WIDE_QUESTION, harness: { type: 'massively_parallel', maxBranches: 2, maxSearchRequests: 20, researchDeadlineMs: 30_000 } });
+    const roomy = await newRun({ topic: WIDE_QUESTION, harness: { type: 'massively_parallel', maxBranches: 3, maxSearchRequests: 20, researchDeadlineMs: 30_000 } });
     const open = await roundOf(roomy);
     for (const task of open.tasks) await perform(roomy, task, providers);
     const admitted = await roundOf(roomy);
@@ -1271,6 +1283,46 @@ describe('the research loop of the coordinator: the plan and its limits', () => 
       expect(task).toMatchObject({ attempt: 1, state: 'intended', input: { branchId: task.input?.branchId, round: 2, requiredQuestionIds: [`rq-wide-${String(task.input?.branchId).slice(-1)}`] } });
     }
     await service.cancelRun(OWNER, roomy.id);
+  }, DATABASE);
+
+  test('the research stops with the reason `budget` when the budget ended a branch, and a failure of another cause gives no such reason', async () => {
+    const noFollowUp = { followUpQueries: [] as string[] };
+    const budgetNotes = 'The budget of the run refused more research.';
+    const cases: readonly [string, TaskOutcome, RunStopReason][] = [
+      ['a branch that failed because the budget refused its call', REFUSED_BY_BUDGET, 'budget'],
+      ['a branch whose extraction or analysis the budget refused', { ok: true, result: { outcome: 'budget', ...noFollowUp, notes: budgetNotes } }, 'budget'],
+      ['a branch whose search the budget refused', { ok: true, result: { outcome: 'applied', ...noFollowUp, notes: '', refusedByBudget: 1 } }, 'budget'],
+      ['a branch that failed for another cause, so that no worker retries it', UNRETRYABLE_FAILURE, 'low_expected_value'],
+      ['a branch that ended and that no limit refused', { ok: true, result: { outcome: 'applied', ...noFollowUp, notes: '', refusedByBudget: 0 } }, 'low_expected_value'],
+    ];
+    for (const [name, outcome, reason] of cases) {
+      const providers = providersOf();
+      const { run, branches } = await plannedThroughTheLoop(providers);
+      for (const task of branches) await endAttempt(run, task.taskKey, outcome);
+      // No task of the research is open. The run is in synthesis, and its reason states what ended the research.
+      const round = await roundOf(run);
+      expect([round.run.status, round.run.stopReason], name).toEqual(['synthesizing', reason]);
+      await service.cancelRun(OWNER, run.id);
+    }
+  }, DATABASE);
+
+  test('a planning task that the budget refused gives way to the deterministic plan, and the research then ends with the reason `budget`', async () => {
+    const run = await newRun();
+    const first = await roundOf(run);
+    await endAttempt(run, planKeyOf(run, 1), REFUSED_BY_BUDGET);
+    const search = jobs(first.tasks, 'research.branch')[0] as StoredTask;
+    await endAttempt(run, search.taskKey, APPLIED);
+    // The plan needs no model. The round admits the first round of each of its branches.
+    const second = await roundOf(run);
+    expect(second.decision.action).toBe('wait');
+    const branches = planBranches(second.tasks);
+    expect(branches.length).toBeGreaterThan(0);
+    expect((await service.loadRun(run.id)).ledger?.plan?.branches.map((branch) => branch.id)).toEqual(branches.map((task) => String(task.input?.branchId)));
+    for (const task of branches) await endAttempt(run, task.taskKey, APPLIED);
+    // The plan failed with the code `budget`. The research of the run ends with that reason, also when each branch ended.
+    const third = await roundOf(run);
+    expect(third.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
+    await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
   test('an analysis that states no follow-up query is a success, and an extraction that states no claim is a success', async () => {
@@ -1556,7 +1608,8 @@ describe('the research loop of the coordinator: admission closes at the freeze',
     expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ stopReason: 'deadline' });
     // The evidence of the speculative search is meaningful, so the run goes on with its report.
     const next = await roundOf(frozen.run);
-    expect(next.decision).toEqual({ action: 'wait', deadlineAt: null });
+    const { synthesisStartedAt } = await service.loadRun(run.id);
+    expect(next.decision).toEqual({ action: 'wait', deadlineAt: new Date(synthesisDeadlineOf(run, synthesisStartedAt)).toISOString() });
     expect(jobs(next.tasks, 'research.plan')).toHaveLength(1);
     expect(jobs(next.tasks, 'research.synthesize').map((task) => task.state)).toEqual(['intended']);
     await service.cancelRun(OWNER, run.id);
@@ -1814,6 +1867,27 @@ function scriptedModel(script: ModelScript, selection: { provider?: string; mode
 }
 
 describe('the research loop of the coordinator: through the entry of the worker', () => {
+  test('fixture research exhausts spend across branches and keeps the finalization reserve', async () => {
+    const worker = await startInProcess({ providers: { fixtures: WIDE_FIXTURES } });
+    const { id } = await worker.operations.createRun(OWNER, requestOf({
+      topic: WIDE_QUESTION,
+      harness: { type: 'massively_parallel', maxCostUsd: 0.036 },
+    }));
+    const ended = await waitTerminal(id);
+    expect(ended.stopReason).toBe('budget');
+    const snapshot = await worker.operations.getRun(OWNER, id);
+    expect(snapshot.limits.maxCostUsd).toBe(0.036);
+    expect(snapshot.usage.reportedCostUsd).toBeGreaterThan(0);
+    expect(snapshot.usage.estimatedCostUsd).toBeLessThanOrEqual(0.01);
+    const branches = jobs(await tasksOf(id), 'research.branch');
+    expect(branches.some((task) => Number(task.result?.refusedByBudget) > 0)).toBe(true);
+    for (const branch of branches) {
+      if (Number(branch.result?.refusedByBudget) > 0) {
+        expect(Number(branch.result?.skipped)).toBeGreaterThanOrEqual(Number(branch.result?.refusedByBudget));
+      }
+    }
+  }, SLOW);
+
   test('a run of the fixture mode goes from its creation to its report through the loop of the worker', async () => {
     const worker = await startInProcess();
     const created = await worker.operations.createRun(OWNER, requestOf());
@@ -1830,6 +1904,8 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect(events.at(-2)).toBe(completed);
     expect(payloadOf(completed as RunEvent)).toEqual({ type: 'report.completed', artifactId: expect.any(String), version: 1, revised: false, verificationStatus: 'verified' });
     const { draft, report, ledger } = await service.loadRun(created.id);
+    expect(ended.stopReason).toBe('sufficient');
+    expect(Date.parse(ledger?.dossier?.frozenAt ?? '')).toBeLessThan(Date.parse(ended.createdAt) + ended.configuration.limits.researchDeadlineMs);
     expect(draft).toMatchObject({ origin: 'fallback', completion: 'complete', version: 1 });
     expect(report).toMatchObject({ id: (completed as Extract<RunEvent, { type: 'report.completed' }>).artifactId, version: 1, verificationStatus: 'verified' });
     // The run did the work of the loop: one plan, one speculative search, the branches of the plan, one draft and its verification.
@@ -2590,7 +2666,8 @@ describe('the report writer of the coordinator: a fake text model through the en
     const call = model.calls[0] as SentCall;
     expect(call.request).toMatchObject({ task: 'report', mode: ended.request.mode });
     expect(Object.keys(call.context).sort()).toEqual(['deadlineMs', 'reservationId', 'runId', 'signal', 'taskId', 'traceId']);
-    expect(call.context).toMatchObject({ runId: created.id, taskId: writing[0]?.taskKey, deadlineMs: wallClockEndOf(ended) });
+    const { synthesisStartedAt } = await service.loadRun(ended.id);
+    expect(call.context).toMatchObject({ runId: created.id, taskId: writing[0]?.taskKey, deadlineMs: synthesisDeadlineOf(ended, synthesisStartedAt) });
     expect(call.context.signal).toBeInstanceOf(AbortSignal);
     expect(call.context.traceId).toEqual(expect.any(String));
     expect(call.context.reservationId).toEqual(expect.any(String));
@@ -3063,6 +3140,111 @@ describe('the report writer of the coordinator: a fake text model through the en
     expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.wallClock });
     expectUserReason(terminalEventOf(events).reason);
     expect(reportEventsOf(events)).toEqual([]);
+  }, DATABASE);
+
+  test('the verification window excludes new drafting before the run wall clock ends', async () => {
+    const run = await newRun({ harness: { type: 'massively_parallel', maxWallClockMs: 20_000 } });
+    const first = await roundOf(run);
+    expect((await perform(run, jobs(first.tasks, 'research.branch')[0] as StoredTask, providersOf())).ok).toBe(true);
+    await service.stopResearch(run.id, { reason: 'user_finalize' });
+    const frozen = await roundOf(run);
+    const { synthesisStartedAt } = await service.loadRun(run.id);
+    expect(synthesisStartedAt).toBeNumber();
+    const end = synthesisDeadlineOf(run, synthesisStartedAt);
+    const final = finalizationDeadlineOf(run, synthesisStartedAt);
+    expect(final - Math.min(synthesisStartedAt!, Date.parse(run.createdAt) + 3_000)).toBe(17_000);
+    expect(final - end).toBe(3_400);
+    expect(final).toBeLessThanOrEqual(wallClockEndOf(run));
+    const late = await roundOf(frozen.run, { now: end });
+    expect(late.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock });
+    expect(jobs(late.tasks, 'research.synthesize')).toEqual([]);
+  }, DATABASE);
+
+  /**
+   * A run whose research one branch served and that a user stopped. The dossier is frozen, and the loop admitted the
+   * synthesis: its task is intended.
+   */
+  async function runAtSynthesis(): Promise<{ run: ResearchRun; providers: WorkerProviders; admitted: StoredTask[] }> {
+    const providers = providersOf();
+    const run = await newRun();
+    const first = await roundOf(run);
+    expect((await perform(run, jobs(first.tasks, 'research.branch')[0] as StoredTask, providers)).ok).toBe(true);
+    await service.stopResearch(run.id, { reason: 'user_finalize' });
+    await roundOf(run);
+    const admitted = await roundOf(run);
+    return { run, providers, admitted: admitted.tasks };
+  }
+
+  /** Stores the draft of the fallback report as a worker of the fixture mode does, then gives the end of the finalization. */
+  async function writeFallback(run: ResearchRun, providers: WorkerProviders, admitted: readonly StoredTask[]): Promise<number> {
+    expect((await perform(run, jobs(admitted, 'research.synthesize')[0] as StoredTask, providers)).ok).toBe(true);
+    const { synthesisStartedAt } = await service.loadRun(run.id);
+    return finalizationDeadlineOf(run, synthesisStartedAt);
+  }
+
+  test('the verification has its window: the loop waits for the end of the finalization, the job refuses to start at that end, and the loop fails the run', async () => {
+    const { run, providers, admitted } = await runAtSynthesis();
+    // A worker of the fixture mode wrote the draft of the fallback report. The round that follows admits its
+    // verification, and it waits for the end of the finalization.
+    const end = await writeFallback(run, providers, admitted);
+    const written = await roundOf(run);
+    expect(written.decision).toEqual({ action: 'wait', deadlineAt: new Date(end).toISOString() });
+    expect(written.run.status).toBe('verifying');
+    const verifying = jobs(written.tasks, 'research.verify');
+    expect(verifying.map((task) => task.state)).toEqual(['intended']);
+
+    // The verification starts at the end of its window. It refuses before it reads the draft, and its refusal asks for no
+    // new attempt. No event of a report comes.
+    expect(await perform(run, verifying[0] as StoredTask, providers, { now: () => end })).toEqual({ ok: false, error: { code: 'report_refused', retryable: false } });
+    expect(jobs(await tasksOf(run.id), 'research.verify')).toMatchObject([{ state: 'failed', attempt: 1, error: { code: 'report_refused', retryable: false } }]);
+    expect(completedOf(await eventsOf(run.id))).toEqual([]);
+    expect(await service.loadRun(run.id)).toMatchObject({ draft: { origin: 'fallback', version: 1 }, report: null });
+
+    // The run is in verification, the end of the finalization passed, and the draft has no report. The loop fails the run.
+    const late = await roundOf(run, { now: end });
+    expect(late.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock });
+    expect(late.run).toMatchObject({ status: 'failed' });
+  }, DATABASE);
+
+  test('a draft that has no report at the end of the finalization ends the run: the loop fails with the wall clock and admits no verification', async () => {
+    const { run, providers, admitted } = await runAtSynthesis();
+    // The draft came a moment before the end of the finalization. The next round of the loop comes at that end.
+    const end = await writeFallback(run, providers, admitted);
+    const late = await roundOf(run, { now: end });
+    expect(late.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock });
+    expect(late.writes.filter((write) => write.startsWith('admit:'))).toEqual([]);
+    expect(late.run).toMatchObject({ status: 'failed' });
+  }, DATABASE);
+
+  test('a verification whose record still runs has the end of the finalization as its deadline: the loop waits until that end, then it fails the run', async () => {
+    const { run, providers, admitted } = await runAtSynthesis();
+    const end = await writeFallback(run, providers, admitted);
+    const verifying = jobs((await roundOf(run)).tasks, 'research.verify')[0] as StoredTask;
+    // A worker started the verification. Its record is still running: it did not end, and its lease did not end either.
+    await dispatch(run, verifying.taskKey, verifying.taskType);
+    await service.startTask(run.id, verifying.taskKey);
+    // The loop waits for the end of the finalization, and no report is there at that end. The loop fails the run.
+    expect((await roundOf(run)).decision).toEqual({ action: 'wait', deadlineAt: new Date(end).toISOString() });
+    expect((await roundOf(run, { now: end })).decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock });
+  }, DATABASE);
+
+  test('a writer whose record still runs after the end of the drafting: the loop waits until the end of the finalization, then it fails the run', async () => {
+    const { run, providers, admitted } = await runAtSynthesis();
+    const task = jobs(admitted, 'research.synthesize')[0] as StoredTask;
+    expect(task.state).toBe('intended');
+    // A worker started the draft. Its record is still running: its call did not end, and its lease did not end either.
+    await dispatch(run, task.taskKey, task.taskType);
+    await service.startTask(run.id, task.taskKey);
+    expect(jobs(await tasksOf(run.id), 'research.synthesize').map((item) => item.state)).toEqual(['running']);
+    const { synthesisStartedAt } = await service.loadRun(run.id);
+    const final = finalizationDeadlineOf(run, synthesisStartedAt);
+
+    // Inside the finalization the loop waits for the writer that runs. The loop does not wait for a deadline that passed.
+    const inside = await roundOf(run, { now: final - 1 });
+    expect(inside.decision).toEqual({ action: 'wait', deadlineAt: new Date(final).toISOString() });
+    const late = await roundOf(run, { now: final });
+    expect(late.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock });
+    expect(late.run).toMatchObject({ status: 'failed' });
   }, DATABASE);
 
   test('the process refuses to start when its policy names a writer without its adapter, before it opens a queue', async () => {

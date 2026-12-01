@@ -1,4 +1,4 @@
-import type { CalibrationSettings, ModelSelection, ResearchMode, ReportWriterMode } from './types';
+import type { CalibrationSettings, ModelSelection, ResearchMode, ResearchRun, ReportWriterMode } from './types';
 
 /** The limits of one mode that a deployment can override. They are the `limits` of `/v1/capabilities`. */
 export interface PresetLimits {
@@ -115,4 +115,39 @@ export function minimumLimits(
     maxCostUsd: addUsd(preset.minimumResearchCostUsd, preset.synthesisCostUsd[writerMode], preset.verificationCostUsd),
     maxWallClockMs: preset.minimumResearchMs + preset.synthesisVerificationMs,
   };
+}
+
+/** The share of the verification in the time of synthesis and verification. The specification asks for an explicit window and gives no split. */
+const VERIFICATION_SHARE = 1 / 5;
+
+/**
+ * What a run keeps for its report: the time and the spend of its selected writer and of its verification. The research
+ * admits no work that needs one of them (spec.md §2.4, §7.2). The writer gets the time that the verification leaves.
+ */
+export function finalizationReserveOf(run: ResearchRun) {
+  const preset = RESEARCH_MODE_PRESETS[run.request.mode];
+  return {
+    totalMs: preset.synthesisVerificationMs,
+    verificationMs: Math.round(preset.synthesisVerificationMs * VERIFICATION_SHARE),
+    writerCostUsd: preset.synthesisCostUsd[run.configuration.writer.mode],
+    verificationCostUsd: preset.verificationCostUsd,
+  };
+}
+
+/**
+ * The time at which the report of the run is final, in UTC milliseconds. Synthesis and verification have their time
+ * budget from the start of the synthesis. The admission gives the research a deadline that leaves that budget inside
+ * the wall clock of the run (spec.md §2.4), so the report is final before the wall clock ends. A synthesis that
+ * starts after the deadline of the research has the time that is left there. Without the time of the start, the
+ * synthesis starts when the research ends at its deadline.
+ */
+export function finalizationDeadlineOf(run: ResearchRun, synthesisStartedAt?: number): number {
+  const researchEnd = Date.parse(run.createdAt) + run.configuration.limits.researchDeadlineMs;
+  const start = Math.min(synthesisStartedAt ?? researchEnd, researchEnd);
+  return start + finalizationReserveOf(run).totalMs;
+}
+
+/** The time at which the drafting ends. The verification has its window after it (spec.md §2.4). */
+export function synthesisDeadlineOf(run: ResearchRun, synthesisStartedAt?: number): number {
+  return finalizationDeadlineOf(run, synthesisStartedAt) - finalizationReserveOf(run).verificationMs;
 }

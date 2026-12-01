@@ -12,12 +12,13 @@ import type {
 import { usageSummaryOf } from '../../providers/attempt-ledger';
 import type { Charge, ReservationAmounts, TokenUsage } from '../../providers/usage';
 import { isCount } from '../../providers/usage';
-import type { ProviderErrorInfo } from '../../providers/errors';
+import { ProviderError, type ProviderErrorInfo } from '../../providers/errors';
 import { PersistenceError } from '../errors';
 import { OWNED, OWNED_RUN } from './internal';
+import { budgetedProviderAttempts, type BudgetedProviderAttempts } from './run-budget';
 import type { PostgresStore } from './store';
 
-interface AttemptRow extends QueryResultRow {
+export interface AttemptRow extends QueryResultRow {
   id: Id;
   run_id: Id;
   task_id: Id;
@@ -56,7 +57,7 @@ function requireCounts(amounts: object, where: string, members: readonly string[
   }
 }
 
-function attemptOf(row: AttemptRow): ProviderAttempt {
+export function attemptOf(row: AttemptRow): ProviderAttempt {
   const ended = row.ended_at_ms === null ? {} : { endedAtMs: Number(row.ended_at_ms), durationMs: Number(row.duration_ms) };
   return {
     id: row.id,
@@ -79,6 +80,10 @@ function attemptOf(row: AttemptRow): ProviderAttempt {
   };
 }
 
+export function summarizeAttemptRows(rows: readonly AttemptRow[]): UsageSummary {
+  return usageSummaryOf(rows.map(attemptOf));
+}
+
 /**
  * The provider-attempt ledger on PostgreSQL (spec.md §7.2, §8.1). It has the operations and the records of
  * `InMemoryProviderAttemptLedger`, and its records survive a restart of the process.
@@ -95,7 +100,53 @@ function attemptOf(row: AttemptRow): ProviderAttempt {
 export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
   constructor(private readonly store: PostgresStore) {}
 
+  budgeted(now: () => number): BudgetedProviderAttempts {
+    return budgetedProviderAttempts(this.store, now);
+  }
+
   async startAttempt(input: AttemptStart): Promise<ProviderAttempt> {
+    return this.insertAttempt(input, null);
+  }
+
+  async bookSearch(input: AttemptStart): Promise<ProviderAttempt> {
+    return this.insertAttempt(input, false);
+  }
+
+  async claimSearch(input: AttemptStart): Promise<ProviderAttempt | null> {
+    const result = await this.store.query<AttemptRow>(
+      `update provider_attempts
+       set budget_claimed = true, started_at_ms = $6, deadline_ms = $7, timeout_ms = $8
+       where ${OWNED} and run_id = $2 and reservation_id = $3 and budget_claimed = false
+         and provider = $4 and reservation = $5::jsonb
+         and task_id = $9 and trace_id = $10 and model is not distinct from $11
+       returning ${COLUMNS}`,
+      [this.store.owner, input.runId, input.reservationId, input.provider, JSON.stringify(input.reservation),
+        input.startedAtMs, input.deadlineMs, input.timeoutMs, input.taskId, input.traceId, input.model ?? null],
+    );
+    return result.rows[0] === undefined ? null : attemptOf(result.rows[0]);
+  }
+
+  async hasSearchReservation(runId: Id, reservationId: Id): Promise<boolean> {
+    const result = await this.store.query(
+      `select 1 from provider_attempts where run_id = $2 and reservation_id = $3 and budget_claimed is not null and ${OWNED}`,
+      [this.store.owner, runId, reservationId],
+    );
+    return result.rows.length !== 0;
+  }
+
+  async releaseSearch(runId: Id, reservationId: Id, now: number): Promise<void> {
+    const error = new ProviderError('cancelled', { provider: 'retrieval', operation: 'search', sent: false, message: 'The reserved search did not start.' });
+    await this.store.query(
+      `update provider_attempts
+       set budget_claimed = true, status = 'failed', ended_at_ms = greatest(started_at_ms, $4::bigint),
+           duration_ms = greatest(0, $4::bigint - started_at_ms), error = $5::jsonb,
+           charge = '{"kind":"none","costMicroUsd":0}'::jsonb
+       where ${OWNED} and run_id = $2 and reservation_id = $3 and budget_claimed = false`,
+      [this.store.owner, runId, reservationId, now, JSON.stringify(error.toInfo())],
+    );
+  }
+
+  private async insertAttempt(input: AttemptStart, budgetClaimed: boolean | null): Promise<ProviderAttempt> {
     requireCounts(input.reservation as object, 'reservation', RESERVATION_MEMBERS);
     const { reservation, model } = input;
     return this.store.transaction(async (tx) => {
@@ -103,9 +154,9 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
       const inserted = await tx.query<AttemptRow>(
         `with slot as (select nextval('provider_attempt_seq') as n)
          insert into provider_attempts (id, start_seq, run_id, owner_id, task_id, trace_id, reservation_id, provider, model,
-           operation, status, started_at_ms, deadline_ms, timeout_ms, reservation)
+           operation, status, started_at_ms, deadline_ms, timeout_ms, reservation, budget_claimed)
          select 'att_' || slot.n::text, slot.n, r.id, r.owner_id, $3, $4, $5, $6, $7, $8, 'pending', $9::bigint, $10::bigint,
-           $11::bigint, $12::jsonb
+           $11::bigint, $12::jsonb, $13
          from slot
          cross join research_runs r
          where r.id = $2 and ${OWNED_RUN}
@@ -123,6 +174,7 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
           input.deadlineMs,
           input.timeoutMs,
           JSON.stringify({ ...reservation }),
+          budgetClaimed,
         ],
       );
       const row = inserted.rows[0];

@@ -49,6 +49,7 @@ import {
   type RunEventPayload,
   type RunIdentity,
   type RunStore,
+  type RunView,
 } from '../src/service/index';
 import { ContractValidationError, parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
@@ -108,7 +109,7 @@ const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize'];
+const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot'];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -854,7 +855,7 @@ function generatedBatch(dice: Dice, runId: string, index: number, batchIds: read
 }
 
 describe('the migration runner', () => {
-  it('reads the three migrations of the package in order, and the Absurd migration is the pinned file', () => {
+  it('reads the migrations of the package in order, and the Absurd migration is the pinned file', () => {
     const migrations = readMigrations(MIGRATIONS);
     expect(migrations.map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     expect(migrations[1].checksum).toBe(ABSURD_SHA256);
@@ -885,7 +886,7 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third] = readMigrations(MIGRATIONS);
+    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -893,6 +894,7 @@ describe('the migration runner', () => {
       { id: first.id, checksum: first.checksum, execution_ms: expect.any(Number) },
       { id: second.id, checksum: ABSURD_SHA256, execution_ms: expect.any(Number) },
       { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
+      { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -922,7 +924,7 @@ describe('the migration runner', () => {
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
-      expect(second.stdout).toContain('The database schema is up to date: 3 migrations.');
+      expect(second.stdout).toContain(`The database schema is up to date: ${MIGRATION_IDS.length} migrations.`);
       const cliPool = new pg.Pool({ connectionString: cli.url });
       try {
         expect((await cliPool.query('select absurd.get_schema_version() as version')).rows[0].version).toBe('0.5.1');
@@ -999,7 +1001,7 @@ describe('the migration runner', () => {
         `select table_name from information_schema.tables where table_schema = 'public'`,
       );
       expect(tables.rows).toEqual([]);
-      expect((await migrate(atomicPool, [first, second, third])).applied.map((item) => item.id)).toEqual(MIGRATION_IDS);
+      expect((await migrate(atomicPool)).applied.map((item) => item.id)).toEqual(MIGRATION_IDS);
       expect((await atomicPool.query('select absurd.get_schema_version() as version')).rows[0].version).toBe('0.5.1');
     } finally {
       await atomicPool.end();
@@ -1038,8 +1040,8 @@ describe('the migration runner', () => {
   }, READY_MS + limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
-    const [first, second, third] = readMigrations(MIGRATIONS);
-    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }]));
+    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
+    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }, fourth]));
     expect(changed.message).toContain('changed after the database applied it');
     // The fault is in the files and not in the database: the runner gives a plain error, and no code of the store.
     expect(changed).not.toBeInstanceOf(PersistenceError);
@@ -1047,7 +1049,7 @@ describe('the migration runner', () => {
     expect(missing.message).toContain('the migrations have no file for it');
     expect(missing).not.toBeInstanceOf(PersistenceError);
     const count = await pool.query<{ count: number }>('select count(*)::int as count from schema_migrations');
-    expect(count.rows[0].count).toBe(3);
+    expect(count.rows[0].count).toBe(MIGRATION_IDS.length);
   });
 });
 
@@ -3703,7 +3705,7 @@ describe('the adapter of the service port', () => {
     // The hash covers the effective request.
     expect(stored?.requestHash).toBe(requestHashOf({ topic: created.topic, depth: created.depth, optimizeFor: created.optimizeFor, harness: created.harness }));
     // The same request with another identifier gives the run of the first request.
-    expect(await service.createRun(CLIENT, input)).toEqual(created);
+    expect(await service.createRun(CLIENT, input)).toEqual({ ...created, timings: { queued: expect.any(Number) } });
     expect((await refusal(() => service.createRun(CLIENT, { ...input, topic: 'Another question.' }))).code).toBe('idempotency_conflict');
     expect(await fresh.runs.find(created.id)).toEqual(stored);
     // Requests with the same key that start at the same time make one run.
@@ -3788,14 +3790,339 @@ describe('the adapter of the service port', () => {
     expect(page.runs[0]?.findings).toEqual([]);
     expect(page.runs[1]?.findings).toEqual([...result.ledger.cards]);
     expect(page.runs.map((run) => run.eventWatermark)).toEqual([0, 1 + result.events.length]);
-    for (const run of page.runs) expect(await service.getRun(PAGE_OWNER, run.id)).toEqual(run);
+    for (const run of page.runs) expect(await service.getRun(PAGE_OWNER, run.id)).toEqual({ ...run, timings: expect.any(Object) });
     // A repeated request returns the run as it is now, with its cards.
-    expect(await service.createRun(PAGE_OWNER, { ...REQUEST, idempotencyKey: 'key-service-page-1' })).toEqual(page.runs[1]);
+    expect(await service.createRun(PAGE_OWNER, { ...REQUEST, idempotencyKey: 'key-service-page-1' })).toEqual({
+      ...page.runs[1]!, timings: expect.any(Object),
+    });
     // A page ends where the next page starts.
     const head = await service.listRuns(PAGE_OWNER, { limit: 1 });
     expect([head.runs.map((run) => run.id), head.nextCursor]).toEqual([[second.id], { createdAt: '2026-11-27T12:38:00.000Z', id: second.id }]);
     const tail = await service.listRuns(PAGE_OWNER, { limit: 1, cursor: head.nextCursor ?? undefined });
     expect([tail.runs.map((run) => run.id), tail.nextCursor]).toEqual([[first.id], null]);
+  });
+
+  it('snapshots read progress at the watermark and keep coverage, usage and timings after completion', async () => {
+    const owner = 'owner_snapshot_details';
+    const service = serviceOn(PostgresRunStore.open(pool), { now: () => new Date().toISOString() });
+    const { id } = await service.createRun(owner, { ...REQUEST, idempotencyKey: 'snapshot-details' });
+    const empty = await service.createRun(owner, { ...REQUEST, idempotencyKey: 'snapshot-empty' });
+    expect(empty).not.toHaveProperty('phase');
+    expect(empty.stats).toEqual({ activeBranches: 0, sourcesExamined: 0, findings: 0 });
+    // A run that did not start has no deadline.
+    expect(empty.deadlineAt).toBeNull();
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic, [['q1', 1], ['q2', 1], ['q3', 1]]) });
+    expect((await service.getRun(owner, id)).coverage).toEqual({ requiredQuestions: 3, covered: 0, partial: 0, missing: 3 });
+    const batch = sampleBatch(id, 'snapshot-batch', 'b1');
+    await service.recordEvidence(id, recordOf(batch));
+    const { ledger } = await service.consolidateEvidence(id);
+    await system.evidence.saveLedger({
+      ...ledger,
+      coverage: ledger.coverage.map((entry) => entry.requiredQuestionId === 'q2' ? { ...entry, state: 'partial' } : entry),
+    });
+    const stats = { activeBranches: 1, sourcesExamined: 3, findings: 2 };
+    await service.publishEvents(id, [
+      { type: 'run.phase', phase: 'discovering' },
+      { type: 'run.stats', activeBranches: 2, sourcesExamined: 1, findings: 0 },
+      { type: 'run.phase', phase: 'investigating' },
+      { type: 'run.stats', ...stats },
+      { type: 'finding.removed', findingId: 'other', version: 1 },
+    ]);
+    const settled = await system.providerAttempts.startAttempt({ ...START, runId: id });
+    await system.providerAttempts.finishAttempt(settled.id, DONE);
+    await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'pending-snapshot' });
+    await service.stopResearch(id, { reason: 'sufficient' });
+    await service.advanceRun(id, { to: 'verifying' });
+    await service.advanceRun(id, { to: 'completed' });
+    const stored = (await system.runs.find(id))!;
+    const { researching, synthesizing, verifying } = stored.stageStarts;
+    const snapshot = await service.getRun(owner, id);
+    expect(snapshot).toMatchObject({
+      phase: 'investigating', stats, stopReason: 'sufficient',
+      timings: {
+        queued: researching! - Date.parse(stored.createdAt),
+        researching: synthesizing! - researching!,
+        synthesizing: verifying! - synthesizing!,
+        verifying: Date.parse(stored.updatedAt) - verifying!,
+      },
+      coverage: {
+        requiredQuestions: 3, covered: 1, partial: 1, missing: 1,
+      },
+      usage: {
+        inputTokens: 12, outputTokens: 30, cacheReadTokens: 3,
+        reportedCostUsd: 0.00018, estimatedCostUsd: 0.00018, pendingReservationCostUsd: 0.00025,
+        sources: new Set(ledger.sources.map(({ canonicalUrl }) => canonicalUrl)).size,
+        models: { 'model-1': { inputTokens: 12, outputTokens: 30, cacheReadTokens: 3 } },
+      },
+    });
+    // The deadline is the wall clock of the run from its creation. It stays after a terminal status.
+    const deadlineAt = new Date(Date.parse(snapshot.createdAt) + snapshot.limits.maxWallClockMs).toISOString();
+    expect([snapshot.deadlineAt, snapshot.limits.maxWallClockMs]).toEqual([deadlineAt, 120_000]);
+    for (const [index, event] of [PHASE, { type: 'run.stats', activeBranches: 9, sourcesExamined: 9, findings: 9 }].entries()) {
+      await pool.query('insert into research_run_events (run_id, owner_id, seq, payload, created_at) values ($1, $2, $3, $4, now())',
+        [id, owner, snapshot.eventWatermark + index + 1, JSON.stringify(event)]);
+    }
+    expect(await service.getRun(owner, id)).toEqual(snapshot);
+    const page = await service.listRuns(owner);
+    expect(page.runs.find((run) => run.id === id)).toEqual(snapshot);
+    expect(page.runs.find((run) => run.id === empty.id)?.phase).toBeUndefined();
+  });
+
+  /** A pool that keeps the text of each statement that runs on its connections. */
+  function countingPool(url: string): { pool: Pool; texts: string[] } {
+    const texts: string[] = [];
+    const pool = new pg.Pool({ connectionString: url, max: 2 });
+    // The pool tells its listeners of each connection one time. A statement of the pool and a statement of a
+    // transaction both run on a connection.
+    pool.on('connect', (client: InstanceType<typeof pg.Client>) => {
+      const query = client.query.bind(client);
+      Object.assign(client, {
+        query: (...args: unknown[]) => {
+          const [first] = args;
+          texts.push(typeof first === 'string' ? first : String((first as { text?: string } | undefined)?.text));
+          return (query as (...queryArgs: unknown[]) => unknown)(...args);
+        },
+      });
+    });
+    return { pool, texts };
+  }
+
+  it('a page reads the progress, the coverage, the usage and the cards of each of its runs in one statement', async () => {
+    const owner = 'owner_view_statements';
+    const counted = countingPool(database.url);
+    try {
+      const service = serviceOn(PostgresRunStore.open(counted.pool));
+      const ids: string[] = [];
+      for (const key of ['plain', 'cards', 'events']) {
+        const { id } = await service.createRun(owner, { ...REQUEST, idempotencyKey: `key-view-statements-${key}` });
+        ids.push(id);
+        await service.advanceRun(id, { to: 'researching' });
+      }
+      await service.setPlan(ids[1]!, { plan: planOf(REQUEST.topic, [['q1', 1], ['q2', 1], ['q3', 1]]) });
+      await service.recordEvidence(ids[1]!, recordOf(sampleBatch(ids[1]!)));
+      // A second capture of the first page, at another address and with other content. It is a source of its own, and
+      // the usage of the run counts the page one time.
+      const changed = 'The board changed the toll on Tuesday.';
+      await service.recordEvidence(ids[1]!, recordOf(batchOf(
+        ids[1]!, 'snapshot-again', 'b1',
+        [{ id: 's1-again', url: 'https://one.example.org/toll?utm_medium=mail', canonicalUrl: ONE.url, content: `${CONTENT} ${changed}`, hash: 'hash-of-the-other-capture' }],
+        [{ key: 'p9', source: 's1-again', text: changed }],
+        [{ text: changed, evidence: [on('p9', 'supports')] }],
+      )));
+      await service.consolidateEvidence(ids[1]!);
+      await service.publishEvents(ids[2]!, [PHASE, { type: 'run.stats', activeBranches: 2, sourcesExamined: 1, findings: 4 }]);
+      const settled = await system.providerAttempts.startAttempt({ ...START, runId: ids[2]! });
+      await system.providerAttempts.finishAttempt(settled.id, DONE);
+
+      const statementsOf = async (read: () => Promise<unknown>): Promise<string[]> => {
+        counted.texts.length = 0;
+        await read();
+        return [...counted.texts];
+      };
+      // One statement reads the rows of the page and the details of its three runs. The read of one run is one statement
+      // of the same form. Each statement reads the row of the run with the details of its view, so it needs no
+      // transaction and no statement for each run.
+      const page = await statementsOf(() => service.listRuns(owner, { limit: 3 }));
+      const one = await statementsOf(() => service.getRun(owner, ids[2]!));
+      expect([page.length, one.length]).toEqual([1, 1]);
+      for (const text of [page[0]!, one[0]!]) {
+        expect(text).toMatch(/^select r\.id, r\.owner_id, r\.status, r\.topic, r\.mode/);
+        // The last phase and the last stats are at or below the watermark of the row that the statement reads.
+        expect(text.match(/seq <= r\.event_seq/g)).toHaveLength(2);
+        for (const table of ['research_run_events', 'evidence_ledgers', 'source_snapshots', 'provider_attempts', 'finding_cards']) {
+          expect(text).toContain(table);
+        }
+      }
+      expect(page[0]).toContain('order by r.created_at desc, r.id desc');
+      // The statement reads one run more than the page.
+      expect(page[0]).toContain('limit $4');
+      // The page has the details of each run, also those of the read of one run.
+      const runs = await service.listRuns(owner, { limit: 3 });
+      expect(runs.runs.map((run) => run.id)).toEqual([ids[2], ids[1], ids[0]]);
+      for (const run of runs.runs) expect(await service.getRun(owner, run.id)).toEqual({ ...run, timings: expect.any(Object) });
+      expect(runs.runs.map((run) => [run.phase, run.stats.findings, run.coverage.covered, run.usage.inputTokens, run.usage.sources, run.findings.length])).toEqual([
+        ['writing', 4, 0, 12, 0, 0],
+        [undefined, 0, 1, 0, 1, 3],
+        [undefined, 0, 0, 0, 0, 0],
+      ]);
+    } finally {
+      await counted.pool.end();
+    }
+  });
+
+  it('the run alone reads one statement; the run under the lock of its row takes the lock, then reads its view', async () => {
+    const owner = 'owner_head_statements';
+    const counted = countingPool(database.url);
+    try {
+      const store = PostgresRunStore.open(counted.pool);
+      const service = serviceOn(store);
+      const { id } = await service.createRun(owner, { ...REQUEST, idempotencyKey: 'key-head-statements' });
+      await service.advanceRun(id, { to: 'researching' });
+      await service.publishEvents(id, [PHASE, { type: 'run.stats', activeBranches: 1, sourcesExamined: 1, findings: 1 }]);
+      const statementsOf = async (read: () => Promise<unknown>): Promise<string[]> => {
+        counted.texts.length = 0;
+        await read();
+        return [...counted.texts];
+      };
+      // The run alone is one statement on the row of the run. It reads no table of the details of a view.
+      const head = await statementsOf(() => store.runs.head(id));
+      expect(head).toHaveLength(1);
+      expect(head[0]).toContain('from research_runs r where r.id = $2 and');
+      for (const table of ['research_run_events', 'evidence_ledgers', 'source_snapshots', 'provider_attempts', 'finding_cards']) {
+        expect(head[0]).not.toContain(table);
+      }
+      // The run under the lock of its row takes the lock in one statement and reads the details of its view in the next
+      // one, in the transaction of the caller. The read starts after the lock is held, so it has the changes that the
+      // holder before it committed.
+      const locked = await statementsOf(() => store.transaction((tx) => tx.runs.lock(id)));
+      expect([locked.length, locked[0], locked[3]]).toEqual([4, 'begin', 'commit']);
+      expect(locked[1]).toContain(' for no key update');
+      for (const table of ['research_run_events', 'evidence_ledgers', 'finding_cards']) expect(locked[2]).toContain(table);
+
+      // The run alone has the run of the view and the start of its synthesis, also after the run left the stage. The view
+      // has no start of the synthesis: a reader that needs it reads the head.
+      const view = (await store.runs.find(id))!;
+      expect(await store.runs.head(id)).toEqual({ run: view.run });
+      expect(Object.keys(view)).not.toContain('synthesisStartedAt');
+      await service.stopResearch(id, { reason: 'sufficient' });
+      const synthesizing = (await store.runs.find(id))!;
+      expect(synthesizing.run.status).toBe('synthesizing');
+      expect(await store.runs.head(id)).toEqual({ run: synthesizing.run, synthesisStartedAt: Date.parse(synthesizing.updatedAt) });
+      expect(Object.keys(synthesizing)).not.toContain('synthesisStartedAt');
+      expect(await store.runs.head('run_nobody_made')).toBeNull();
+      expect(await store.forOwner('owner_someone_else').runs.head(id)).toBeNull();
+    } finally {
+      await counted.pool.end();
+    }
+  });
+
+  it('the view of the lock of a run has the details that the holder of the lock committed', async () => {
+    const owner = 'owner_lock_after_wait';
+    const store = PostgresRunStore.open(pool);
+    const service = serviceOn(store);
+    const { id } = await service.createRun(owner, { ...REQUEST, idempotencyKey: 'key-lock-after-wait' });
+    await service.publishEvents(id, [PHASE]);
+    // A transaction holds the lock of the row of the run. It changes the phase, and it ends when the other read waits.
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let took = (): void => undefined;
+    const locked = new Promise<void>((resolve) => {
+      took = resolve;
+    });
+    const holding = store.transaction(async (tx) => {
+      await tx.runs.lock(id);
+      await tx.events.append(id, [{ type: 'run.phase', phase: 'checking' }], { at: AT });
+      took();
+      await gate;
+    });
+    let waiting: Promise<RunView> | undefined;
+    try {
+      // The read starts after the holder has its lock and its event. Two requests of the lock that start together reach
+      // the server in no fixed order, so the read can be the first: then nothing waits.
+      await Promise.race([locked, holding]);
+      waiting = store.transaction((tx) => tx.runs.lock(id));
+      // The read waits for the transaction of the holder: it has a lock of a transaction that it does not hold.
+      const limit = Date.now() + 10_000;
+      for (;;) {
+        const { rows: [{ waiting: count }] } = await pool.query<{ waiting: number }>(
+          "select count(*)::int as waiting from pg_locks where locktype = 'transactionid' and not granted");
+        if (count >= 1) break;
+        if (Date.now() > limit) throw new Error('The read did not wait for the lock of the row.');
+        await Bun.sleep(20);
+      }
+      open();
+      await holding;
+      const view = await waiting;
+      // The read has the phase that the holder published before it released the lock.
+      expect(view.phase).toBe('checking');
+      expect(view.eventWatermark).toBe(2);
+    } finally {
+      open();
+      await holding.catch(() => undefined);
+      await waiting?.catch(() => undefined);
+    }
+  });
+
+  it('a run in a stage without a stored start time starts that stage at its last change', async () => {
+    // The store keeps the start of each stage since the migration `0004`. A run in a stage from before has no start.
+    const service = serviceOn(PostgresRunStore.open(pool));
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-legacy-stages' });
+    await service.advanceRun(id, { to: 'researching' });
+    await pool.query("update research_runs set stage_starts = '{}' where id = $1", [id]);
+    const stored = (await fresh.runs.find(id))!;
+    expect(stored.stageStarts).toEqual({});
+    const before = Date.now();
+    const researching = await service.getRun(CLIENT, id);
+    // The stage in course starts at the last change of the run, and it follows the clock.
+    expect(researching.timings.queued).toBe(Date.parse(stored.updatedAt) - Date.parse(stored.createdAt));
+    expect(researching.timings.researching).toBeGreaterThanOrEqual(before - Date.parse(stored.updatedAt));
+    // A run in `synthesizing` without a stored start starts its synthesis at its last change. The head states that time.
+    await service.stopResearch(id, { reason: 'sufficient' });
+    await pool.query("update research_runs set stage_starts = '{}' where id = $1", [id]);
+    const synthesizing = await service.getRun(CLIENT, id);
+    expect(synthesizing.status).toBe('synthesizing');
+    expect(synthesizing.timings.synthesizing).toBeGreaterThanOrEqual(0);
+    const after = (await fresh.runs.find(id))!;
+    expect(await PostgresRunStore.open(pool).runs.head(id)).toEqual({ run: after.run, synthesisStartedAt: Date.parse(after.updatedAt) });
+    // After a terminal status, no stage is in course. The view gives the time of the stages that the store knows: a
+    // change to a terminal status keeps no start.
+    const cancelled = await service.cancelRun(CLIENT, id);
+    expect(cancelled.timings).toEqual({ queued: Date.parse(cancelled.updatedAt) - Date.parse(stored.createdAt) });
+    expect((await fresh.runs.find(id))?.stageStarts).toEqual({});
+  });
+
+  it('the head of a run in `verifying` states the time of the synthesis, and not the time of the verification', async () => {
+    const store = PostgresRunStore.open(pool);
+    const service = serviceOn(store);
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-head-verifying' });
+    await service.advanceRun(id, { to: 'researching' });
+    const synthesizing = await service.stopResearch(id, { reason: 'sufficient' });
+    expect(synthesizing.status).toBe('synthesizing');
+    const started = (await fresh.runs.find(id))!.stageStarts.synthesizing as number;
+    expect(await store.runs.head(id)).toEqual({ run: (await fresh.runs.find(id))!.run, synthesisStartedAt: started });
+    const verifying = await service.advanceRun(id, { to: 'verifying' });
+    expect(verifying.status).toBe('verifying');
+    // The store states a start of the verification that differs from the start of the synthesis: the read then does not
+    // depend on the clock.
+    await pool.query("update research_runs set stage_starts = stage_starts || jsonb_build_object('verifying', $2::bigint) where id = $1", [id, started + 7_000]);
+    const stored = (await fresh.runs.find(id))!;
+    expect([stored.stageStarts.synthesizing, stored.stageStarts.verifying]).toEqual([started, started + 7_000]);
+    // The head keeps the time of the synthesis. The worker reads it for the deadline of the verification.
+    expect(await store.runs.head(id)).toEqual({ run: stored.run, synthesisStartedAt: started });
+    expect((await service.loadRun(id)).synthesisStartedAt).toBe(started);
+  });
+
+  it('the stage in course follows the clock, and it ends at the last change of the run', async () => {
+    const service = serviceOn(PostgresRunStore.open(pool), { now: () => new Date().toISOString() });
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-stage-clock' });
+    await service.advanceRun(id, { to: 'researching' });
+    const first = await service.getRun(CLIENT, id);
+    await Bun.sleep(25);
+    const second = await service.getRun(CLIENT, id);
+    // No change was made to the run. The stage in course grows with the clock that the read of the view states.
+    expect(second.updatedAt).toBe(first.updatedAt);
+    expect(second.timings.queued).toBe(first.timings.queued);
+    expect(second.timings.researching! - first.timings.researching!).toBeGreaterThanOrEqual(20);
+    // After a terminal status, the stage ends at the last change of the run. Two reads give the same time.
+    const cancelled = await service.cancelRun(CLIENT, id);
+    await Bun.sleep(25);
+    expect(await service.getRun(CLIENT, id)).toEqual(cancelled);
+    expect(cancelled.timings).toEqual({
+      queued: first.timings.queued,
+      researching: Date.parse(cancelled.updatedAt) - Date.parse(first.createdAt) - first.timings.queued!,
+    });
+  });
+
+  it('a run created ahead of the clock of the database shows no negative time', async () => {
+    // The service and the database can read different clocks. The clock of this service is 60 seconds ahead.
+    const ahead = serviceOn(PostgresRunStore.open(pool), { now: () => new Date(Date.now() + 60_000).toISOString() });
+    const { id } = await ahead.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-clock-ahead' });
+    expect(await ahead.getRun(CLIENT, id)).toMatchObject({ status: 'queued', timings: { queued: 0 } });
+    await ahead.advanceRun(id, { to: 'researching' });
+    expect((await ahead.getRun(CLIENT, id)).timings).toEqual({ queued: 0, researching: 0 });
   });
 
   it('the status of a run and the event of the change commit in one transaction', async () => {
@@ -3836,7 +4163,9 @@ describe('the adapter of the service port', () => {
     // The committed evidence stays, and the action publishes no event.
     expect(finalized).toMatchObject({ status: 'synthesizing', stopReason: 'user_finalize', eventWatermark: 1 + committed.events.length, findings: [...committed.ledger.cards] });
     expect((await fresh.runs.find(id))?.run.finalizeRequested).toBe(true);
-    expect(await service.finalizeRun(CLIENT, id)).toEqual(finalized);
+    expect(await service.finalizeRun(CLIENT, id)).toEqual({
+      ...finalized, timings: { ...finalized.timings, synthesizing: expect.any(Number) },
+    });
     const frozen = await service.freezeDossier(id, { stopReason: 'user_finalize' });
     expect(frozen.dossier).toMatchObject({ stopReason: 'user_finalize', claims: [{ text: TOLL }, { text: REVENUE }] });
     expect((await loadedLedger(id)).dossier).toEqual(frozen.dossier);

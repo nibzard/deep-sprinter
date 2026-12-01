@@ -13,7 +13,17 @@ import {
   type SourceSnapshot,
 } from '../research/evidence/index';
 import type { ReportChunk } from '../research/reports/index';
-import { cappedPlan, dispatchablePlan, isSearchableText, planDefect, type QueryPurpose, type ResearchRun, type RunPolicy } from '../research/runs/index';
+import {
+  cappedPlan,
+  dispatchablePlan,
+  finalizationDeadlineOf,
+  isSearchableText,
+  planDefect,
+  synthesisDeadlineOf,
+  type QueryPurpose,
+  type ResearchRun,
+  type RunPolicy,
+} from '../research/runs/index';
 import {
   excerptSnapshotOf,
   normalizeQuery,
@@ -76,6 +86,8 @@ const RETRYABLE_SERVICE_CODES: ReadonlySet<string> = new Set(['unavailable', 'co
 const NO_CLAIMS: ExtractionResult = { claims: [] };
 /** The analysis of a branch that asks for no follow-up. */
 const NO_ANALYSIS = { followUpQueries: [], notes: '' };
+/** The notes of a branch task that ended with the outcome `budget`. */
+const BUDGET_NOTES = 'The budget of the run refused more research.';
 const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candidates: 0 });
 
 /**
@@ -318,20 +330,22 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   let frozen = false;
 
   /** The result of a task that ended after the research of its run stopped. It states what the task did until then. */
-  const late = (): Readonly<Record<string, unknown>> => ({
+  const unfinished = (outcome: 'late' | 'budget', notes: string): Readonly<Record<string, unknown>> => ({
     round: input.round,
     sources: uniqueSources(foundSources).length,
-    outcome: 'late',
+    outcome,
     accepted: found.reduce((counts, item) => ({ sources: counts.sources + item.recorded.accepted.sources, passages: counts.passages + item.recorded.accepted.passages, candidates: 0 }), { ...NO_COUNTS }),
     rejected: found.flatMap((item) => item.recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path: `q${item.index}.${path}`, code }))),
     followUpQueries: [],
-    notes: 'The research of the run stopped before the task ended.',
+    notes,
     skipped,
     duplicates,
     refusedByBudget,
     retrieval,
     failedQueries,
   });
+  const late = () => unfinished('late', 'The research of the run stopped before the task ended.');
+  const budget = () => unfinished('budget', BUDGET_NOTES);
 
   const search = async (planned: PlannedQuery, index: number): Promise<void> => {
     // The research of the run stopped. The queries that did not start make no call.
@@ -346,7 +360,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       failedQueries.push({ query: planned.query, error: failureRecord(error) });
       return;
     }
-    skipped += outcome.refused;
+    skipped += outcome.refused + (outcome.refusedBy === 'budget' ? 1 : 0);
     duplicates += outcome.duplicates;
     if (outcome.refusedBy === 'budget') refusedByBudget += 1;
     retrieval.push(...outcome.attempts);
@@ -392,6 +406,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   if ((await operations.loadRun(run.id)).run.status !== 'researching') return late();
 
   const firstFailure = failures.findIndex((error) => error !== undefined);
+  if (found.length === 0 && refusedByBudget > 0) return budget();
   if (found.length === 0 && firstFailure !== -1) {
     // Each query failed. The task fails with the error of the first one, and the coordinator decides on a new attempt.
     throw failures[firstFailure];
@@ -437,7 +452,11 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
             passages: extractionPassages,
           },
           call(),
-        );
+        ).catch((error: unknown) => {
+          if (isBudgetRefusal(error)) return null;
+          throw error;
+        });
+  if (extraction === null) return budget();
   const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
   const candidates: CandidateClaimInput[] = extraction.claims.map((claim, index) => ({
     key: `c${index}`,
@@ -467,19 +486,22 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const analysis =
     input.speculative === true
       ? NO_ANALYSIS
-      : await providers.research.analyze({ objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) }, call());
+      : await providers.research.analyze({ objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) }, call()).catch((error: unknown) => {
+        if (isBudgetRefusal(error)) return null;
+        throw error;
+      });
   const accepted = recorded.accepted;
   // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
   // follow-up query and such notes stay out of the result.
   return {
     round: input.round,
     sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
-    outcome: recorded.outcome,
+    outcome: analysis === null ? 'budget' : recorded.outcome,
     accepted,
     // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
-    followUpQueries: analysis.followUpQueries.filter(isSearchableText),
-    notes: hasUnstorableText(analysis.notes) ? '' : analysis.notes,
+    followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
+    notes: analysis === null ? BUDGET_NOTES : hasUnstorableText(analysis.notes) ? '' : analysis.notes,
     skipped,
     duplicates,
     refusedByBudget,
@@ -632,7 +654,8 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
 };
 
 /** The verification: the service checks the citations of the latest draft and stores the report with its event. */
-const verifyJob: Job = async ({ run, operations }) => {
+const verifyJob: Job = async ({ run, operations, call, now }) => {
+  if (now() >= call().deadlineMs) throw new ServiceError('report_refused', 'The time limit for verification passed.');
   const report = await operations.verifyReport(run.id);
   return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
 };
@@ -659,12 +682,20 @@ function outcomeOf(task: StoredTask): TaskOutcome {
   return { ok: false, error: task.error ?? { code: task.state } };
 }
 
+function isBudgetRefusal(error: unknown): boolean {
+  return error instanceof ProviderError && error.code === 'ledger_unavailable' &&
+    error.cause instanceof ProviderError && error.cause.detail === 'run_budget';
+}
+
 /**
  * The outcome of a failure. The record keeps codes and locations. It keeps no text of an answer of a provider.
  * `internal` tells that the error has no type of the application, so that the handler writes it to its log.
  */
 function failureOf(error: unknown): { outcome: TaskOutcome; internal: boolean } {
   if (error instanceof ProviderError) {
+    if (isBudgetRefusal(error)) {
+      return { outcome: { ok: false, error: { code: 'budget', retryable: false } }, internal: false };
+    }
     return {
       outcome: {
         ok: false,
@@ -765,12 +796,11 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
         await deps.operations.endTask(runId, taskKey, outcome);
         return outcome;
       }
-      const { run } = await deps.operations.loadRun(runId);
+      const { run, synthesisStartedAt } = await deps.operations.loadRun(runId);
       const controller = new AbortController();
       lease.onCancel(() => controller.abort());
-      const until = stageEndOf(taskType, run);
-      // The writer of a report gets the time that the wall clock of the run leaves. Its adapter bounds its own call
-      // (T024: 30 seconds for the adapter of Cerebras). Each other call ends at its budget or at the end of its stage.
+      const until = stageEndOf(taskType, run, synthesisStartedAt);
+      // The writer uses the time left before verification. Its adapter can set a shorter timeout.
       const budgetMs = taskType === 'research.synthesize' ? Number.POSITIVE_INFINITY : deps.settings.callBudgetMs;
       let outcome: TaskOutcome;
       try {
@@ -812,14 +842,11 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
   };
 }
 
-/**
- * The time at which the stage of the task ends, in UTC milliseconds. The research ends at the deadline of the evidence,
- * and the synthesis and the verification end at the end of the wall clock of the run.
- */
-function stageEndOf(taskType: JobTaskType, run: ResearchRun): number {
+function stageEndOf(taskType: JobTaskType, run: ResearchRun, synthesisStartedAt?: number): number {
   const created = Date.parse(run.createdAt);
-  const { researchDeadlineMs, maxWallClockMs } = run.configuration.limits;
-  return created + (taskType === 'research.plan' || taskType === 'research.branch' ? researchDeadlineMs : maxWallClockMs);
+  if (taskType === 'research.synthesize') return synthesisDeadlineOf(run, synthesisStartedAt);
+  if (taskType === 'research.verify') return finalizationDeadlineOf(run, synthesisStartedAt);
+  return created + run.configuration.limits.researchDeadlineMs;
 }
 
 function callOf(task: StoredTask, deps: JobHandlerDependencies, controller: AbortController, until: number, budgetMs: number): () => CallContext {

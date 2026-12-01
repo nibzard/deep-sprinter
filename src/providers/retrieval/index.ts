@@ -77,10 +77,16 @@ export interface RetrievalPolicyOptions {
   readonly configuration: RetrievalConfiguration;
   /**
    * The hook that pays for one call (spec.md §7.2). It gives the handle of the budget reservation of the call, and it
-   * returns `undefined` when the budget admits no call. The policy makes no reservation of its own, and each call
-   * needs its own handle, because the ledger names an attempt by its handle.
+   * returns `undefined` when the budget admits no call. A rejection ends the retrieval, but a hedge that it rejects
+   * changes nothing. The policy makes no reservation of its own, and each call needs its own handle, because the
+   * ledger names an attempt by its handle.
    */
-  readonly reserve: (call: RetrievalCall) => Id | undefined;
+  readonly reserve: (call: RetrievalCall, context: CallContext) => Id | undefined | Promise<Id | undefined>;
+  /**
+   * Ends the reservation of a call that made no attempt, because it ended before the adapter recorded the attempt.
+   * A rejection changes no result of the call.
+   */
+  readonly release?: (context: CallContext, reservationId: Id) => Promise<void>;
   /** The clock in UTC milliseconds. Without it, the policy reads the system clock. */
   readonly now?: () => number;
   /** A number from 0 (inclusive) to 1 (exclusive) for the jitter. Without it, the policy uses `Math.random`. */
@@ -229,23 +235,36 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
       );
     };
 
-    /** Starts one call when the limit of attempts and the budget admit it. */
-    const start = (provider: PolicyProvider, kind: RetrievalAttemptKind, waitedMs: number): Flight | undefined => {
+    /**
+     * Starts one call when the limit of attempts and the budget admit it. The reservation of the budget can refuse the
+     * call, or fail. The first call and a new call after a failure then end the retrieval. A hedge that did not start
+     * changes nothing: its first call stays.
+     */
+    const start = (provider: PolicyProvider, kind: RetrievalAttemptKind, waitedMs: number): Flight | undefined | Promise<Flight | undefined> => {
       if (left < 1) return undefined;
-      const reservationId = options.reserve({ provider: provider.name, kind, purpose, request: searchRequest });
-      if (reservationId === undefined) return undefined;
-      left -= 1;
-      const controller = new AbortController();
-      const flight: Flight = {
-        provider,
-        kind,
-        startedAtMs: now(),
-        waitedMs,
-        controller,
-        call: callOf(provider, reservationId, AbortSignal.any([signal, controller.signal])),
+      const launch = (reservationId: Id | undefined): Flight | undefined => {
+        if (reservationId === undefined) return undefined;
+        left -= 1;
+        const controller = new AbortController();
+        const startedAtMs = now();
+        const call = callOf(provider, reservationId, AbortSignal.any([signal, controller.signal]));
+        const release = options.release;
+        const flight: Flight = {
+          provider, kind, startedAtMs, waitedMs, controller,
+          // A call that made no attempt ends its reservation. When that end fails, the reservation stays pending in
+          // the ledger: the budget stays conservative, and the call keeps its result.
+          call: release === undefined ? call : call.then(async (settled) => {
+            if (!settled.ok && settled.error.attemptId === undefined) await release(context, reservationId).catch(() => undefined);
+            return settled;
+          }),
+        };
+        pending.add(flight);
+        return flight;
       };
-      pending.add(flight);
-      return flight;
+      const reserved = options.reserve({ provider: provider.name, kind, purpose, request: searchRequest }, context);
+      return typeof reserved === 'string' || reserved === undefined
+        ? launch(reserved)
+        : reserved.then(launch, (error: unknown) => { throw toProviderError(error, SITE); });
     };
 
     const recordOf = (flight: Flight, settled: Settled, policyCancelled: boolean): RetrievalAttempt =>
@@ -299,7 +318,8 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
 
     try {
       // The budget can refuse the first call. The retrieval then makes no call and finds nothing.
-      if (start(providerOf(purposes[purpose]), 'first', 0) === undefined) {
+      const first = start(providerOf(purposes[purpose]), 'first', 0);
+      if ((first instanceof Promise ? await first : first) === undefined) {
         return Object.freeze({
           results: Object.freeze([]),
           refused: 0,
@@ -325,8 +345,9 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
           ...(hedge === undefined ? [] : [hedge]),
         ]);
         if ('hedge' in event) {
-          // The budget can refuse the call. The first call stays.
-          start(event.hedge, 'hedge', 0);
+          // The budget can refuse the hedge, or the reservation can fail. The first call stays.
+          const hedgeCall = start(event.hedge, 'hedge', 0);
+          if (hedgeCall instanceof Promise) await hedgeCall.catch(() => undefined);
           continue;
         }
         const { flight, settled } = event;
@@ -369,7 +390,8 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
           }
         }
         // The budget can refuse the new call. The retrieval then fails with the error of its last call.
-        if (start(plan.provider, plan.kind, plan.delayMs) === undefined) {
+        const next = start(plan.provider, plan.kind, plan.delayMs);
+        if ((next instanceof Promise ? await next : next) === undefined) {
           await cancelPending();
           throw settled.error;
         }

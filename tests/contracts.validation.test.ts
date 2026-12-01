@@ -209,6 +209,8 @@ const snapshotHarness = (patch: Record<string, unknown> = {}): Record<string, un
   snapshot({ harness: { type: 'massively_parallel', ...patch } });
 const snapshotLimits = (patch: Record<string, unknown>): Record<string, unknown> =>
   snapshot({ limits: { ...runSnapshotFixture.limits, ...patch } });
+const snapshotUsage = (patch: Record<string, unknown>): Record<string, unknown> =>
+  snapshot({ usage: { ...runSnapshotFixture.usage, ...patch } });
 const stats = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
   type: 'run.stats',
   activeBranches: 6,
@@ -388,6 +390,16 @@ const REJECTIONS: Rejection[] = [
   { name: 'a non-terminal status in run.terminal', schema: RunEventPayloadSchema, input: terminal({ status: 'researching' }), path: 'status', reason: 'invalid_value' },
   { name: 'an unknown verification status', schema: ReportArtifactSchema, input: { ...clone(reportArtifactFixture), verificationStatus: 'pending' }, path: 'verificationStatus', reason: 'invalid_value' },
   { name: 'an unknown run status', schema: RunSnapshotSchema, input: { ...clone(runSnapshotFixture), status: 'running' }, path: 'status', reason: 'invalid_value' },
+  { name: 'an unknown snapshot phase', schema: RunSnapshotSchema, input: snapshot({ phase: 'planning' }), path: 'phase', reason: 'invalid_value' },
+  { name: 'a snapshot with a negative elapsed time', schema: RunSnapshotSchema, input: snapshot({ timings: { queued: -1 } }), path: 'timings.queued', reason: 'too_small' },
+  { name: 'a snapshot with a negative reported cost', schema: RunSnapshotSchema, input: snapshotUsage({ reportedCostUsd: -0.001 }), path: 'usage.reportedCostUsd', reason: 'too_small' },
+  { name: 'a snapshot with a negative estimated cost', schema: RunSnapshotSchema, input: snapshotUsage({ estimatedCostUsd: -0.000_1 }), path: 'usage.estimatedCostUsd', reason: 'too_small' },
+  { name: 'a snapshot with a negative pending reservation', schema: RunSnapshotSchema, input: snapshotUsage({ pendingReservationCostUsd: -0.002 }), path: 'usage.pendingReservationCostUsd', reason: 'too_small' },
+  { name: 'a snapshot with a negative count of the questions without an answer', schema: RunSnapshotSchema, input: snapshot({ coverage: { ...runSnapshotFixture.coverage, missing: -1 } }), path: 'coverage.missing', reason: 'too_small' },
+  { name: 'a snapshot with a count of the questions without an answer that is not an integer', schema: RunSnapshotSchema, input: snapshot({ coverage: { ...runSnapshotFixture.coverage, missing: 0.5 } }), path: 'coverage.missing', reason: 'invalid_type' },
+  { name: 'a snapshot without stats', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'stats'), path: 'stats', reason: 'invalid_type' },
+  { name: 'a snapshot without coverage', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'coverage'), path: 'coverage', reason: 'invalid_type' },
+  { name: 'a snapshot without usage', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'usage'), path: 'usage', reason: 'invalid_type' },
   { name: 'a run status with surrounding whitespace', schema: RunSnapshotSchema, input: { ...clone(runSnapshotFixture), status: 'completed ' }, path: 'status', reason: 'invalid_value' },
   { name: 'an unknown stop reason', schema: RunSnapshotSchema, input: { ...clone(runSnapshotFixture), stopReason: 'timeout' }, path: 'stopReason', reason: 'invalid_value' },
   { name: 'a null stop reason', schema: RunSnapshotSchema, input: { ...clone(runSnapshotFixture), stopReason: null }, path: 'stopReason', reason: 'invalid_value' },
@@ -431,6 +443,7 @@ const REJECTIONS: Rejection[] = [
   { name: 'capabilities without a writer mode', schema: RunCapabilitiesSchema, input: capabilities({ writerModes: [], sotaAvailable: false }), path: 'writerModes', reason: 'too_small' },
   { name: 'a run event without a creation date', schema: RunEventSchema, input: withoutKey(runEventFixtures['run.started'], 'createdAt'), path: 'createdAt', reason: 'invalid_type' },
   { name: 'a snapshot without an update date', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'updatedAt'), path: 'updatedAt', reason: 'invalid_type' },
+  { name: 'a snapshot without a deadline', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'deadlineAt'), path: 'deadlineAt', reason: 'invalid_type' },
 
   // `params` is a required member of `ResearchRun`: the four members are in each snapshot.
   { name: 'a snapshot without a topic', schema: RunSnapshotSchema, input: withoutKey(runSnapshotFixture, 'topic'), path: 'topic', reason: 'invalid_type' },
@@ -657,7 +670,8 @@ describe('public contract schemas', () => {
           if (!isObject(member)) continue;
           const error = rejectionOf(schema, withMember({ ...member, unexpected: true }));
           const issues = error.issues.map(({ path, reason }) => [path, reason]);
-          expect(issues, `key added at "${path || 'the root'}"`).toEqual([[path, 'unrecognized_keys']]);
+          const expected = path === 'usage.models' ? ['usage.models.unexpected', 'invalid_type'] : [path, 'unrecognized_keys'];
+          expect(issues, `key added at "${path || 'the root'}"`).toEqual([expected]);
         }
       });
     }
@@ -734,8 +748,9 @@ describe('public contract schemas', () => {
     });
 
     test('rejects null in every member, except in a cell of the provenance grid', () => {
-      // A `null` cell is a cell without provenance. The nullable members of a public response are `null` in their fixtures.
-      const NULL_ACCEPTED = /^visual\.cellProvenance\[\d+\]\[\d+\]$/;
+      // A `null` cell is a cell without provenance, and a run that did not start has no deadline. The other nullable
+      // members of a public response are `null` in their fixtures.
+      const NULL_ACCEPTED = /^(visual\.cellProvenance\[\d+\]\[\d+\]|deadlineAt)$/;
       let accepted = 0;
       for (const [path, schema, , withMember] of membersWhere((member) => member !== null)) {
         if (NULL_ACCEPTED.test(path)) {
