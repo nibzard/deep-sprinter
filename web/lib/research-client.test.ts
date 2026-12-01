@@ -1,9 +1,23 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { createApiHandler } from '../../src/api/index';
 import { createResearchService, InMemoryRunStore } from '../../src/service/index';
 import { generateResearchContract } from './generate-research-contract';
-import { createResearchClient, ResearchApiError, ResearchConnectionError } from './research-client';
+import { createResearchClient, newIdempotencyKey, ResearchApiError, ResearchConnectionError } from './research-client';
 import { at, origin, runId, runPath, runsPath } from './research-test-fixtures';
+
+afterEach(() => mock.restore());
+
+test('generates distinct version 4 UUIDs for idempotency', () => {
+  // A page of plain HTTP on a name that is not on the loopback interface has no `crypto.randomUUID`.
+  const uuid = spyOn(crypto, 'randomUUID').mockImplementation(() => { throw new Error('Not a secure context'); });
+  const first = newIdempotencyKey();
+  const second = newIdempotencyKey();
+  const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  expect(first).toMatch(uuidV4);
+  expect(second).toMatch(uuidV4);
+  expect(second).not.toBe(first);
+  expect(uuid).not.toHaveBeenCalled();
+});
 
 test('generates the checked-in client types from /v1/openapi.json', async () => {
   const api = createApiHandler({ apiKey: null, environment: 'test' });

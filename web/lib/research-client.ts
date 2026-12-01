@@ -42,6 +42,15 @@ function queryOf(params: Record<string, string | number | undefined>): string {
   return query.size === 0 ? '' : `?${query}`;
 }
 
+/** `crypto.randomUUID` is not on a page of plain HTTP that is not on the loopback interface, so this uses the bytes that each page has. */
+export function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function createResearchClient(config: ResearchClientConfig) {
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
   if (/[?#]/.test(baseUrl)) throw new Error('The research API base URL cannot have a query or fragment');
