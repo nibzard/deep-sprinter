@@ -8,6 +8,7 @@
     "dev:worker": "bun run src/worker/index.ts",
     "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
     "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test",
+    "modegolden": "bash eval/modegolden/check.sh",
     "verify": "bash scripts/verify.sh"
   },
   "devDependencies": {

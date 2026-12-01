@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "subset": "development",
+  "upstream_commit": "6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840",
+  "legacy_report_path": "eval/responses/{benchmark}/{task_id}.md",
+  "benchmarks": {
+    "draco": {
+      "publisher": "perplexity-ai/draco",
+      "revision": "ce076749809027649ebd331bcb70f42bf720d387",
+      "file": "test.jsonl",
+      "sha256": "e35bfe78cd827fa1d541b79fbc7bc7b91966d3227d8742c83e99d26d4ac4679a",
+      "tasks": [
+        {
+          "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+          "row": 0
+        },
+        {
+          "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+          "row": 1
+        },
+        {
+          "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+          "row": 2
+        },
+        {
+          "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+          "row": 3
+        },
+        {
+          "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+          "row": 4
+        },
+        {
+          "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+          "row": 16
+        },
+        {
+          "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+          "row": 17
+        },
+        {
+          "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+          "row": 38
+        }
+      ]
+    },
+    "researchrubrics": {
+      "publisher": "ScaleAI/researchrubrics",
+      "revision": "85de3115053d1453ed612caacf4a405edc1ad756",
+      "file": "processed_data.jsonl",
+      "sha256": "ea2023d03953b70ba4a2f7f1fe490b434f18cec26c4fdb48acc0e3edf3d8edfb",
+      "tasks": [
+        {
+          "id": "6847465956a0f6376a6054d0",
+          "row": 3
+        },
+        {
+          "id": "6847465956a0f6376a60542a",
+          "row": 4
+        },
+        {
+          "id": "6847465956a0f6376a6053bb",
+          "row": 14
+        },
+        {
+          "id": "684397d188c1deceb49af31a",
+          "row": 30
+        }
+      ]
+    }
+  }
+}

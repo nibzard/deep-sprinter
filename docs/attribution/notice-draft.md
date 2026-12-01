@@ -79,6 +79,8 @@ Known counts at that revision:
 - 211 Markdown reports and 5 usage sidecars under `eval/responses*`.
 - 4 `modegolden` tasks under `eval/data/modegolden/`.
 
+State after task T030 (2026-12-01): this repository holds none of these files. The evaluation harness in `eval/` is independent code that follows the behavior descriptions in `docs/upstream-inventory.md` section 7, so it has no adapted upstream file to list. The harness reads the stored outputs in the upstream checkout at the pinned revision. It keeps the two dataset files in a cache outside the repository, and the manifests in `eval/manifests/` state their revisions and digests. Part 4 needs an entry only when a later task copies a stored output into the repository.
+
 ## MIT license text
 
 Use this text for Part 2 and for Part 3. In Part 1, keep the upstream text separate if it differs.

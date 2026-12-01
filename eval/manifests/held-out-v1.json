@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "subset": "held-out",
+  "upstream_commit": "6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840",
+  "legacy_report_path": "eval/responses/{benchmark}/{task_id}.md",
+  "selection": {
+    "version": 1,
+    "seed": "deep-sprinter-release-v1",
+    "stratum": "domain",
+    "development_sha256": "ec7e4b17556d791f4169f67d4ca0796312cafcbcc262feeb62060e943e21b3c4"
+  },
+  "benchmarks": {
+    "draco": {
+      "publisher": "perplexity-ai/draco",
+      "revision": "ce076749809027649ebd331bcb70f42bf720d387",
+      "file": "test.jsonl",
+      "sha256": "e35bfe78cd827fa1d541b79fbc7bc7b91966d3227d8742c83e99d26d4ac4679a",
+      "tasks": [
+        {
+          "id": "6c59b2a0-c097-4c69-ad03-2c4ea2ec579b",
+          "row": 15,
+          "stratum": "Needle in a Haystack"
+        },
+        {
+          "id": "faeeb64e-e5eb-4768-a9b9-8ef19de51473",
+          "row": 14,
+          "stratum": "Shopping/Product Comparison"
+        },
+        {
+          "id": "36457179-b5e5-4daa-9956-fde342aade9b",
+          "row": 57,
+          "stratum": "UX Design"
+        },
+        {
+          "id": "45b0c59c-9d2a-4000-b26e-ee44bf1e7c81",
+          "row": 65,
+          "stratum": "Personalized Assistant"
+        },
+        {
+          "id": "9db832bc-c38d-4a0b-aebe-ea0fc96da563",
+          "row": 90,
+          "stratum": "Law"
+        },
+        {
+          "id": "7d09292c-c8b7-4ae9-9864-1676135bd041",
+          "row": 86,
+          "stratum": "General Knowledge"
+        },
+        {
+          "id": "cd19ee22-ded0-4fee-b1a0-51f074d72b8b",
+          "row": 9,
+          "stratum": "Medicine"
+        },
+        {
+          "id": "bea85f62-a722-48a9-8ece-fbfb62653997",
+          "row": 61,
+          "stratum": "Finance"
+        },
+        {
+          "id": "91408757-a874-44b5-ad5a-66a22b39141d",
+          "row": 99,
+          "stratum": "Technology"
+        },
+        {
+          "id": "e15a37b4-cd7f-4f52-ba81-9f33b24aabe9",
+          "row": 23,
+          "stratum": "Academic"
+        },
+        {
+          "id": "b3d9ac35-7d3f-4fd5-925e-bbaa40c0de51",
+          "row": 36,
+          "stratum": "Needle in a Haystack"
+        },
+        {
+          "id": "8ca825d6-174a-489d-89b9-b000649a2477",
+          "row": 70,
+          "stratum": "Shopping/Product Comparison"
+        }
+      ]
+    },
+    "researchrubrics": {
+      "publisher": "ScaleAI/researchrubrics",
+      "revision": "85de3115053d1453ed612caacf4a405edc1ad756",
+      "file": "processed_data.jsonl",
+      "sha256": "ea2023d03953b70ba4a2f7f1fe490b434f18cec26c4fdb48acc0e3edf3d8edfb",
+      "tasks": [
+        {
+          "id": "6847465956a0f6376a60543d",
+          "row": 8,
+          "stratum": "Creative Writing"
+        },
+        {
+          "id": "6847465956a0f6376a605363",
+          "row": 81,
+          "stratum": "Business Planning & Research"
+        },
+        {
+          "id": "6847465956a0f6376a605366",
+          "row": 90,
+          "stratum": "Technical Documentation"
+        },
+        {
+          "id": "6847465956a0f6376a60547c",
+          "row": 74,
+          "stratum": "Historical Analysis"
+        },
+        {
+          "id": "6847465956a0f6376a605443",
+          "row": 46,
+          "stratum": "Hypotheticals & Philosophy"
+        },
+        {
+          "id": "6847465956a0f6376a605492",
+          "row": 38,
+          "stratum": "AI & ML"
+        },
+        {
+          "id": "6847465956a0f6376a605425",
+          "row": 15,
+          "stratum": "Other"
+        },
+        {
+          "id": "6847465956a0f6376a605424",
+          "row": 10,
+          "stratum": "General Consumer Research"
+        }
+      ]
+    }
+  }
+}

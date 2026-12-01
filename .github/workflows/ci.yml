@@ -39,3 +39,12 @@ jobs:
         run: bun run typecheck
       - name: Test root package and web client
         run: bun run test
+      # The evaluation harness uses only the standard library of Python, so it needs no package install.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Test the Python evaluation harness
+        run: python3 -B -m unittest discover -s eval/tests -v
+      # The replay makes no paid call. It creates a private database on the PostgreSQL service of this job.
+      - name: Replay and score modegolden
+        run: bun run modegolden
