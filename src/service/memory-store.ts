@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { hasUnstorableText, type EvidenceLedger } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
-import type { RunEvent } from './index';
+import type { RunEvent, RunPhase, RunStats, RunTimings } from './index';
 import type {
   CreateRunOutcome,
   EventRecords,
@@ -10,14 +10,17 @@ import type {
   NewRunRecord,
   ReportRecords,
   RunCursor,
+  RunHead,
   RunRecords,
   RunStore,
+  RunUsageReader,
   RunView,
   StoreErrorCode,
   StoredTask,
   TaskRecords,
   TaskState,
 } from './ports';
+import { coverageOf, EMPTY_STATS, EMPTY_USAGE, STAMPED_STAGES, timingsOf } from './snapshot';
 import { parseContract } from './validation/errors';
 import { STORE_LIMITS } from './validation/limits';
 import { RunEventPayloadSchema } from './validation/schemas';
@@ -32,6 +35,9 @@ interface RunRecord {
   /** The last event sequence that the run allocated. */
   eventWatermark: number;
   events: readonly RunEvent[];
+  phase?: RunPhase;
+  stats: RunStats;
+  stageStarts: RunTimings;
   ledger: EvidenceLedger | null;
   /** The captured content of each source of the ledger, by source identifier. */
   captures: ReadonlyMap<Id, string>;
@@ -49,6 +55,7 @@ interface Shared {
   /** The transactions run one at a time, in the order in which they start. */
   tail: Promise<unknown>;
   now: () => ISODateTime;
+  usage?: RunUsageReader;
 }
 
 /** The error of an adapter of the port. `PersistenceError` has the same codes. */
@@ -74,16 +81,6 @@ const NOT_ENDED: readonly TaskState[] = ['intended', 'queued', 'running'];
 const UNFINISHED: readonly TaskState[] = ['queued', 'running'];
 const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 
-function viewOf(record: RunRecord): RunView {
-  return {
-    run: record.run,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    eventWatermark: record.eventWatermark,
-    cards: record.ledger?.cards ?? [],
-  };
-}
-
 function notFound(runId: Id): Refusal {
   return new Refusal('not_found', `Run "${runId}" does not exist, or it belongs to another owner than the store.`);
 }
@@ -99,11 +96,25 @@ function isBeforeCursor(record: RunRecord, cursor: RunCursor): boolean {
   return byTime < 0 || (byTime === 0 && compareText(record.run.id, cursor.id) < 0);
 }
 
+/**
+ * The run of a record and the time at which its synthesis started, without the details of a view. The store keeps the
+ * time at which a run enters each stage, so a run in `synthesizing` has that time.
+ */
+function headOf({ run, stageStarts }: RunRecord): RunHead {
+  const { synthesizing } = stageStarts;
+  return { run, ...(synthesizing === undefined ? {} : { synthesisStartedAt: synthesizing }) };
+}
+
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function createRecord(records: Map<Id, RunRecord>, input: NewRunRecord, owner: Id | null): CreateRunOutcome {
+async function createRecord(
+  records: Map<Id, RunRecord>,
+  input: NewRunRecord,
+  owner: Id | null,
+  viewOf: (record: RunRecord) => Promise<RunView>,
+): Promise<CreateRunOutcome> {
   const { run } = input;
   if (owner !== null && owner !== run.ownerId) {
     throw new Refusal('invalid', `The store of one owner does not make a run for the owner "${run.ownerId}".`);
@@ -114,7 +125,7 @@ function createRecord(records: Map<Id, RunRecord>, input: NewRunRecord, owner: I
     (record) => record.run.ownerId === run.ownerId && record.idempotencyKey === input.idempotencyKey,
   );
   if (first !== undefined) {
-    return first.requestHash === input.requestHash ? { outcome: 'existing', stored: viewOf(first) } : { outcome: 'conflict' };
+    return first.requestHash === input.requestHash ? { outcome: 'existing', stored: await viewOf(first) } : { outcome: 'conflict' };
   }
   // No run has this key. A run with this identifier has another key, so the store makes no second run with it.
   if (records.has(run.id)) throw new Refusal('conflict', `The store made no run for the idempotency key "${input.idempotencyKey}".`);
@@ -126,6 +137,8 @@ function createRecord(records: Map<Id, RunRecord>, input: NewRunRecord, owner: I
     updatedAt: run.createdAt,
     eventWatermark: 0,
     events: NO_EVENTS,
+    stats: EMPTY_STATS,
+    stageStarts: {},
     ledger: null,
     captures: NO_CAPTURES,
     reports: NO_REPORTS,
@@ -135,7 +148,7 @@ function createRecord(records: Map<Id, RunRecord>, input: NewRunRecord, owner: I
     resultSeq: 0,
   };
   records.set(run.id, record);
-  return { outcome: 'created', stored: viewOf(record) };
+  return { outcome: 'created', stored: await viewOf(record) };
 }
 
 /**
@@ -163,11 +176,33 @@ export class InMemoryRunStore implements RunStore {
     /** `true` in the store that a transaction receives. */
     private readonly open: boolean,
   ) {
+    const viewOf = async (record: RunRecord): Promise<RunView> => {
+      const { run, createdAt, updatedAt, eventWatermark, ledger, phase, stats, stageStarts } = record;
+      const now = Date.parse(this.shared.now());
+      const usage = await (this.shared.usage?.summarize(run.id) ?? EMPTY_USAGE);
+      // The store keeps the time at which a run enters each of its stages.
+      return {
+        run,
+        createdAt,
+        updatedAt,
+        eventWatermark,
+        ...(phase === undefined ? {} : { phase }),
+        stats,
+        timings: timingsOf(stageStarts, run.status, Date.parse(createdAt), Date.parse(updatedAt), now),
+        coverage: coverageOf(ledger?.coverage ?? [], ledger?.plan?.requiredQuestions.length ?? 0),
+        usage: { ...usage, sources: new Set(ledger?.sources.map(({ canonicalUrl }) => canonicalUrl)).size },
+        cards: ledger?.cards ?? [],
+      };
+    };
     this.runs = {
-      create: (input) => this.exclusive((records) => createRecord(records, input, this.owner)),
+      create: (input) => this.exclusive((records) => createRecord(records, input, this.owner, viewOf)),
       find: async (runId) => {
         const record = this.readable(runId);
         return record === null ? null : viewOf(record);
+      },
+      head: async (runId) => {
+        const record = this.readable(runId);
+        return record === null ? null : headOf(record);
       },
       list: async ({ limit, before }) => {
         const matching = [...this.rows.values()]
@@ -176,7 +211,7 @@ export class InMemoryRunStore implements RunStore {
         const page = matching.slice(0, limit);
         const last = page.at(-1);
         return {
-          runs: page.map(viewOf),
+          runs: await Promise.all(page.map(viewOf)),
           // `nextBefore` is `null` on the last page: no run follows it.
           nextBefore: matching.length > limit && last !== undefined ? { createdAt: last.createdAt, id: last.run.id } : null,
         };
@@ -184,7 +219,7 @@ export class InMemoryRunStore implements RunStore {
       // The transactions of this store run one at a time, so the lock only refuses a run that the store cannot write.
       lock: async (runId) => viewOf(this.writable(this.rows, runId)),
       update: (runId, mutate) =>
-        this.exclusive((records) => {
+        this.exclusive(async (records) => {
           const record = this.writable(records, runId);
           // The function of the domain runs on the record that this store locked, so its read loses no change.
           const next = mutate(record.run);
@@ -193,12 +228,17 @@ export class InMemoryRunStore implements RunStore {
             next.stopReason === record.run.stopReason &&
             next.finalizeRequested === record.run.finalizeRequested;
           if (unchanged) {
-            const view = viewOf(record);
+            const view = await viewOf(record);
             return { before: view, after: view };
           }
-          const changed: RunRecord = { ...record, run: next, updatedAt: this.shared.now() };
+          const updatedAt = this.shared.now();
+          // A run that enters a stage keeps the time of that change as the start of the stage.
+          const entered = next.status !== record.run.status && (STAMPED_STAGES as readonly string[]).includes(next.status);
+          const stageStarts = entered ? { ...record.stageStarts, [next.status as keyof RunTimings]: Date.parse(updatedAt) } : record.stageStarts;
+          const changed: RunRecord = { ...record, run: next, updatedAt, stageStarts };
           records.set(runId, changed);
-          return { before: viewOf(record), after: viewOf(changed) };
+          const [before, after] = await Promise.all([viewOf(record), viewOf(changed)]);
+          return { before, after };
         }),
       delete: (runId) =>
         this.exclusive((records) => {
@@ -213,7 +253,15 @@ export class InMemoryRunStore implements RunStore {
           const record = this.writable(records, runId);
           const first = record.eventWatermark + 1;
           const stored = events.map((payload, index) => ({ runId, seq: first + index, createdAt: at, ...payload }));
-          records.set(runId, { ...record, eventWatermark: first + events.length - 1, events: [...record.events, ...stored] });
+          const phase = events.findLast((event) => event.type === 'run.phase')?.phase;
+          const latest = events.findLast((event) => event.type === 'run.stats');
+          records.set(runId, {
+            ...record,
+            eventWatermark: first + events.length - 1,
+            events: [...record.events, ...stored],
+            ...(phase === undefined ? {} : { phase }),
+            ...(latest === undefined ? {} : { stats: { activeBranches: latest.activeBranches, sourcesExamined: latest.sourcesExamined, findings: latest.findings } }),
+          });
           return stored;
         }),
       listAfter: async (runId, afterSeq, limit) => {
@@ -407,8 +455,13 @@ export class InMemoryRunStore implements RunStore {
     });
   }
 
-  static open(options: { now?: () => ISODateTime } = {}): InMemoryRunStore {
-    const shared: Shared = { records: new Map(), tail: Promise.resolve(), now: options.now ?? (() => new Date().toISOString()) };
+  static open(options: { now?: () => ISODateTime; usage?: RunUsageReader } = {}): InMemoryRunStore {
+    const shared: Shared = {
+      records: new Map(),
+      tail: Promise.resolve(),
+      now: options.now ?? (() => new Date().toISOString()),
+      ...(options.usage === undefined ? {} : { usage: options.usage }),
+    };
     return new InMemoryRunStore(shared, shared.records, null, false);
   }
 

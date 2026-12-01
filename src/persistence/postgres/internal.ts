@@ -22,6 +22,10 @@ export function notFound(runId: Id): PersistenceError {
   return new PersistenceError('not_found', `Run "${runId}" does not exist, or it belongs to another owner than the store.`);
 }
 
+export async function lockRunBudget(store: PostgresStore, runId: Id): Promise<void> {
+  await store.query("select pg_advisory_xact_lock(hashtextextended('run-budget:' || $1::text, 0))", [runId]);
+}
+
 export interface Insert {
   readonly table: string;
   /** The columns after `run_id` and `owner_id`, each with the type of its column after `::`, for example `position::integer`. */

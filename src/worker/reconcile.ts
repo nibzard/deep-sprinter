@@ -92,8 +92,8 @@ export async function cancelInQueue(deps: Pick<ReconcilerDependencies, 'pools'>,
 async function decideCoordinator(deps: ReconcilerDependencies, runId: Id): Promise<CoordinatorDecision | null> {
   const { store, settings } = deps;
   return store.locked(runId, async (tx) => {
-    const view = await tx.runs.find(runId);
-    if (view === null || isTerminalStatus(view.run.status)) return { failed: false, task: null };
+    const head = await tx.runs.head(runId);
+    if (head === null || isTerminalStatus(head.run.status)) return { failed: false, task: null };
     const coordinators = (await tx.tasks.list(runId, { limit: TASK_PAGE })).filter((task) => task.taskType === COORDINATOR_QUEUE);
     // Another process admitted the coordinator task after the list of the pass, or a coordinator handed the run over.
     if (coordinators.some((task) => !ENDED.includes(task.state))) return { failed: false, task: null };
@@ -103,7 +103,7 @@ async function decideCoordinator(deps: ReconcilerDependencies, runId: Id): Promi
       // A queued run cannot fail (spec.md §4.1). Its research starts and ends in the same transaction, so the client
       // gets a run that ended with a reason, and not a run that stays in the queue.
       const operations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION });
-      if (view.run.status === 'queued') await operations.advanceRun(runId, { to: 'researching' });
+      if (head.run.status === 'queued') await operations.advanceRun(runId, { to: 'researching' });
       await operations.advanceRun(runId, { to: 'failed', reason: `The coordinator of the run ended ${stopped} times before the run ended.` });
       return { failed: true, task: null };
     }
@@ -148,8 +148,8 @@ export async function reconcile(deps: ReconcilerDependencies): Promise<Reconcili
   const endedRun = async (runId: Id): Promise<boolean> => {
     const known = statusOfRun.get(runId);
     if (known !== undefined) return known;
-    const view = await store.runs.find(runId);
-    const ended = view === null || isTerminalStatus(view.run.status);
+    const head = await store.runs.head(runId);
+    const ended = head === null || isTerminalStatus(head.run.status);
     statusOfRun.set(runId, ended);
     return ended;
   };

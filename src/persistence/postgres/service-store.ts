@@ -1,5 +1,4 @@
 import type { Pool } from 'pg';
-import type { FindingCard } from '../../research/evidence/index';
 import type { Id, ResearchRun } from '../../research/runs/index';
 import type {
   CreateRunOutcome,
@@ -8,6 +7,7 @@ import type {
   NewRunRecord,
   ReportRecords,
   RunCursor,
+  RunHead,
   RunRecords,
   RunStore,
   RunView,
@@ -16,19 +16,10 @@ import type {
   TaskRecords,
 } from '../../service/index';
 import { PersistenceError } from '../errors';
-import { OWNED } from './internal';
+import { notFound, OWNED } from './internal';
 import type { CoordinatorPatch, CoordinatorRecords, CoordinatorState, StoredRun } from './runs';
+import { findRunView, headOf, listRunViews, lockRunView, runViewsOf } from './run-views';
 import { PostgresStore } from './store';
-
-function viewOf(stored: StoredRun, cards: readonly FindingCard[]): RunView {
-  return {
-    run: stored.run,
-    createdAt: stored.createdAt,
-    updatedAt: stored.updatedAt,
-    eventWatermark: stored.eventWatermark,
-    cards,
-  };
-}
 
 /** The text of the event that wakes the coordinator of a run. The first event of a name wins, so each wake generation has its own name. */
 export function wakeEventName(runId: string, generation: number): string {
@@ -59,7 +50,11 @@ export interface PostgresRunStoreOptions {
  * The adapter of the port `RunStore` of the service on PostgreSQL (spec.md §3.2: "PostgreSQL ... implement those
  * interfaces"). The adapter has no rule of its own: it gives the use cases the records of `PostgresStore`.
  *
- * - A view reads the run row before the cards. The watermark of the view is then not above its cards (spec.md §8.2).
+ * - A view reads the run row and its details in one statement (spec.md §8.2), in one state of the database. So the
+ *   phase and the stats of the view are the last of their events at or below its watermark, and each card of the view
+ *   is at or below it. A page reads its runs and their details in one statement too.
+ * - `lock` takes the lock of the row of the run in one statement and reads the view in the next one, so the view has
+ *   the changes that the holder of the lock before it committed.
  * - `forOwner` gives the store of one owner. Each statement of that store reads and writes the runs of that owner only.
  * - `transaction` runs its work on one connection and in one transaction of `PostgresStore`.
  */
@@ -83,27 +78,24 @@ export class PostgresRunStore implements RunStore {
       create: async (input: NewRunRecord): Promise<CreateRunOutcome> => {
         const created = await this.store.runs.create(input);
         if (created.outcome === 'conflict') return { outcome: 'conflict' };
-        return { outcome: created.outcome, stored: await this.viewOf(created.stored) };
+        // Another connection can delete the run between the statement that made it and the statement of its view.
+        const stored = await findRunView(this.store, created.stored.run.id);
+        if (stored === null) throw notFound(created.stored.run.id);
+        return { outcome: created.outcome, stored };
       },
-      find: async (runId: Id): Promise<RunView | null> => {
+      find: (runId: Id): Promise<RunView | null> => findRunView(this.store, runId),
+      head: async (runId: Id): Promise<RunHead | null> => {
         const stored = await this.store.runs.find(runId);
-        return stored === null ? null : this.viewOf(stored);
+        return stored === null ? null : headOf(stored);
       },
-      list: async ({ limit, before }: { limit: number; before?: RunCursor }) => {
-        const page = await this.store.runs.list({ limit, before });
-        // One statement reads the cards of the page.
-        const cards = await this.store.evidence.cardsOf(page.runs.map((stored) => stored.run.id));
-        return {
-          runs: page.runs.map((stored) => viewOf(stored, cards.get(stored.run.id) ?? [])),
-          nextBefore: page.nextBefore,
-        };
-      },
-      lock: async (runId: Id): Promise<RunView> => this.viewOf(await this.store.runs.lock(runId)),
-      update: async (runId: Id, mutate: (run: ResearchRun) => ResearchRun) => {
-        const { before, after } = await this.store.runs.revise(runId, mutate);
-        const cards = (await this.store.evidence.cardsOf([runId])).get(runId) ?? [];
-        return { before: viewOf(before, cards), after: viewOf(after, cards) };
-      },
+      list: (options: { limit: number; before?: RunCursor }) => listRunViews(this.store, options),
+      // The caller reads the run under the lock before a write of its transaction.
+      lock: (runId: Id): Promise<RunView> => this.store.transaction((tx) => lockRunView(tx, runId)),
+      update: (runId: Id, mutate: (run: ResearchRun) => ResearchRun) => this.store.transaction(async (tx) => {
+        const { before, after } = await tx.runs.revise(runId, mutate);
+        const [beforeView, afterView] = await runViewsOf(tx, [before, after]);
+        return { before: beforeView, after: afterView };
+      }),
       delete: async (runId: Id): Promise<void> => {
         await this.store.runs.delete(runId);
       },
@@ -231,9 +223,5 @@ export class PostgresRunStore implements RunStore {
     const generation = result.rows[0]?.wake_generation;
     if (generation === undefined) return;
     await tx.query(EMIT_EVENT, [this.signalQueue, wakeEventName(runId, generation), JSON.stringify(cause)]);
-  }
-
-  private async viewOf(stored: StoredRun): Promise<RunView> {
-    return viewOf(stored, (await this.store.evidence.cardsOf([stored.run.id])).get(stored.run.id) ?? []);
   }
 }

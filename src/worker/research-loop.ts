@@ -1,4 +1,5 @@
 import { hasMeaningfulEvidence, isAssumptionCard, type EvidenceLedger } from '../research/evidence/index';
+import { finalizationDeadlineOf, synthesisDeadlineOf } from '../research/runs/presets';
 import {
   QUERY_PURPOSES,
   dispatchableFollowUps,
@@ -213,7 +214,7 @@ function searchUseOf(context: RoundContext): SearchUse {
   const use: SearchUse = { branches: new Set(), requests: 0, queries: new Set() };
   for (const task of context.tasks) {
     if (task.taskType !== 'research.branch' || task.state === 'cancelled') continue;
-    if (task.input?.speculative !== true) use.branches.add(String(task.input?.branchId));
+    use.branches.add(String(task.input?.branchId));
     const queries = stringsOf(task.input?.queries);
     use.requests += queries.length;
     for (const query of queries) use.queries.add(normalizeQuery(query));
@@ -337,7 +338,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       const retry = latest !== undefined && latest.state === 'failed' && latest.attempt < maxAttempts && latest.error?.retryable !== false;
       // The limit of branches admits the branches of the plan. A follow-up round of a branch that is in the run is no
       // new branch: the limit of the rounds of a branch bounds it.
-      if (latest === undefined && input.speculative !== true && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) {
+      if (latest === undefined && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) {
         budgetStopped = true;
         return;
       }
@@ -354,7 +355,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         use.requests += input.queries.length;
         if (latest === undefined) {
           // The queries of the new task are in the run. A later task of this round states none of them.
-          if (input.speculative !== true) use.branches.add(branchId);
+          use.branches.add(branchId);
           for (const query of input.queries) use.queries.add(normalizeQuery(query));
         }
       }
@@ -443,7 +444,9 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     // No research work is open. A limit that stopped the research keeps its reason. The other runs stop with the state
     // of the coverage: the evidence answers each required question, or no more evidence has an expected value.
     const current = (await operations.loadRun(run.id)).ledger;
-    const byBudget = budgetStopped || context.tasks.some((task) => task.taskType === 'research.branch' && Number(task.result?.refusedByBudget) > 0);
+    const byBudget = budgetStopped || context.tasks.some((task) =>
+      task.error?.code === 'budget' || (task.taskType === 'research.branch' &&
+        (task.result?.outcome === 'budget' || Number(task.result?.refusedByBudget) > 0)));
     const reason: RunStopReason = byBudget ? 'budget' : current !== null && coverageAdequate(current) ? 'sufficient' : 'low_expected_value';
     await operations.stopResearch(run.id, { reason });
     return { action: 'again' };
@@ -451,7 +454,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
 
   const synthesize = async (context: RoundContext): Promise<RoundDecision> => {
     const { run, operations, now } = context;
-    const { ledger, draft } = await operations.loadRun(run.id);
+    const { ledger, draft, synthesisStartedAt } = await operations.loadRun(run.id);
     if (ledger?.dossier == null) {
       // The research ended. No task starts after the freeze, and the dossier is the stable snapshot for the report.
       await cancelResearch(context, true);
@@ -462,12 +465,21 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6).
     if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: TERMINAL_REASONS.noEvidence };
     if (draft === null) {
-      if (now >= wallClockEndOf(run)) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
+      const deadline = synthesisDeadlineOf(run, synthesisStartedAt);
+      const tasks = tasksOfType(context, 'research.synthesize');
+      if (now >= deadline) {
+        const finalDeadline = finalizationDeadlineOf(run, synthesisStartedAt);
+        const writing = latestOf(tasks);
+        if (writing?.state === 'running' && now < finalDeadline) {
+          return { action: 'wait', deadlineAt: new Date(finalDeadline).toISOString() };
+        }
+        return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
+      }
       const writing = await stepWork(
         context,
         {
           taskType: 'research.synthesize',
-          tasks: tasksOfType(context, 'research.synthesize'),
+          tasks,
           intentOf: (attempt) => {
             const objective = { version: attempt };
             return { runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, objective, attempt), attempt, input: objective };
@@ -477,17 +489,19 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       );
       if (writing.state === 'gave_up') return { action: 'fail', reason: TERMINAL_REASONS.noReport };
       await progress(context, { phase: 'writing', activeBranches: 0, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
-      return { action: 'wait', deadlineAt: null };
+      return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
     }
     // A draft exists, also when the writer stopped before its end: the verification makes the report of the draft.
+    const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
+    if (now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
     await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
     await operations.advanceRun(run.id, { to: 'verifying' });
-    return { action: 'wait', deadlineAt: null };
+    return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
   };
 
   const verify = async (context: RoundContext): Promise<RoundDecision> => {
     const { run, operations } = context;
-    const { ledger, draft, report } = await operations.loadRun(run.id);
+    const { ledger, draft, report, synthesisStartedAt } = await operations.loadRun(run.id);
     if (draft === null || ledger === null) return { action: 'fail', reason: 'The run is in verification and has no draft of the report.' };
     if (report !== null && report.version >= draft.version) {
       // `report.completed` went out when the report was stored. The terminal event follows it, and both agree.
@@ -495,8 +509,12 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       await operations.advanceRun(run.id, terminal.reason === undefined ? { to: terminal.status } : { to: terminal.status, reason: terminal.reason });
       return { action: 'finish' };
     }
+    const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
+    if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
     const checking = await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
-    return checking.state === 'gave_up' ? { action: 'fail', reason: TERMINAL_REASONS.notVerified } : { action: 'wait', deadlineAt: null };
+    return checking.state === 'gave_up'
+      ? { action: 'fail', reason: TERMINAL_REASONS.notVerified }
+      : { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
   };
 
   return {

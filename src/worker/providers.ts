@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BudgetedProviderAttempts } from '../persistence/postgres/run-budget';
 import {
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
@@ -26,6 +27,7 @@ import {
 import type { RunPolicy } from '../research/runs/index';
 import type { WorkerProviders } from './jobs';
 import { OPERATIONS_CONFIGURATION } from './settings';
+import { searchBudgetOf } from './search-budget';
 
 /** `fixture`: the worker answers with stored test data. `live`: the worker calls the hosted providers. */
 export type ProviderMode = 'fixture' | 'live';
@@ -66,7 +68,7 @@ export interface WorkerProviderOptions {
   /** The environment of the deployment, for example `production`, `development` or `test`. The default is `NODE_ENV`. */
   readonly environment: string | undefined;
   /** The one attempt ledger of the process. Each adapter writes its attempts to it. */
-  readonly ledger: ProviderAttemptLedger;
+  readonly ledger: ProviderAttemptLedger | BudgetedProviderAttempts;
   /** The one clock of the process. Each adapter and the job adapter read it. */
   readonly now: () => number;
   /** The key of the research provider (live mode): `CEREBRAS_API_KEY`. It goes to no log and to no error. */
@@ -120,12 +122,13 @@ function retrievalOf(
   complementary: PolicyProvider | undefined,
   configuration: RetrievalConfiguration | undefined,
   now: () => number,
+  budget: ReturnType<typeof searchBudgetOf>,
 ): RetrievalPolicy {
   return createRetrievalPolicy({
     default: primary,
     ...(complementary === undefined ? {} : { complementary }),
     configuration: configuration ?? (complementary === undefined ? ONE_PROVIDER_RETRIEVAL_CONFIGURATION : DOCUMENTED_RETRIEVAL_CONFIGURATION),
-    reserve: (): string => randomUUID(),
+    ...budget,
     now,
   });
 }
@@ -155,6 +158,7 @@ function writerPolicyOf(provider: string, model: string): RunPolicy {
  */
 export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const { mode, ledger, now } = options;
+  const budget = 'reserveSearch' in ledger ? searchBudgetOf(ledger, options) : { reserve: () => randomUUID() };
   const fetch = options.fetch === undefined ? {} : { fetch: options.fetch };
   if (mode === 'fixture') {
     // The fixture mode answers with stored test data. The adapter refuses the environment `production` by itself.
@@ -171,7 +175,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     return {
       mode,
       label: fixture.label,
-      retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now),
+      retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now, budget),
       research: fixture.research,
       writers,
       writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
@@ -214,7 +218,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   return {
     mode,
     label: null,
-    retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now),
+    retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now, budget),
     research,
     writers,
     writerPolicy: policy,

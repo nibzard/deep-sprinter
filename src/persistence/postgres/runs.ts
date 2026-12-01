@@ -1,4 +1,6 @@
 import type { QueryResultRow } from 'pg';
+import type { RunCursor, RunTimings } from '../../service/index';
+import { STAMPED_STAGES } from '../../service/snapshot';
 import type {
   Id,
   OptimizeFor,
@@ -12,7 +14,7 @@ import type {
 } from '../../research/runs/index';
 import { PersistenceError } from '../errors';
 import { refuseSecrets } from '../guards';
-import { notFound, OWNED, OWNED_RUN } from './internal';
+import { lockRunBudget, notFound, OWNED, OWNED_RUN } from './internal';
 import type { PostgresStore } from './store';
 
 export interface StoredRun {
@@ -25,6 +27,7 @@ export interface StoredRun {
   readonly updatedAt: string;
   /** The last event sequence that the run allocated. A reader that has this sequence has each event of the run. */
   readonly eventWatermark: number;
+  readonly stageStarts: RunTimings;
   readonly coordinator: CoordinatorState;
 }
 
@@ -47,7 +50,12 @@ export type CreateRunResult =
 export interface RunPage {
   readonly runs: readonly StoredRun[];
   /** The position of the last run of the page, for `before` of the next page. `null` when the page is the last one. */
-  readonly nextBefore: { readonly createdAt: string; readonly id: Id } | null;
+  readonly nextBefore: RunCursor | null;
+}
+
+export interface RunPageOptions {
+  readonly limit?: number;
+  readonly before?: RunCursor;
 }
 
 /**
@@ -105,7 +113,8 @@ export interface CoordinatorRecords {
   withoutCoordinator(options?: { limit?: number }): Promise<Id[]>;
 }
 
-interface RunRow extends QueryResultRow {
+/** A row of the table `research_runs`, with each column of `RUN_COLUMNS`. */
+export interface RunRow extends QueryResultRow {
   id: Id;
   owner_id: Id;
   status: RunLifecycleStatus;
@@ -123,6 +132,7 @@ interface RunRow extends QueryResultRow {
   created_at: Date;
   updated_at: Date;
   event_seq: string;
+  stage_starts: RunTimings;
   coordinator_cursor: string;
   coordinator_wake_generation: number;
   coordinator_epoch: number;
@@ -130,9 +140,13 @@ interface RunRow extends QueryResultRow {
   coordinator_deadline_at: Date | null;
 }
 
-const COLUMNS = `id, owner_id, status, topic, mode, optimize_for, report_writer_mode, requested_limits, configuration,
-  stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at, updated_at, event_seq,
+/** Each column of a row of the table `research_runs`. */
+export const RUN_COLUMNS = `id, owner_id, status, topic, mode, optimize_for, report_writer_mode, requested_limits, configuration,
+  stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at, updated_at, event_seq, stage_starts,
   coordinator_cursor, coordinator_wake_generation, coordinator_epoch, coordinator_status, coordinator_deadline_at`;
+
+/** `RUN_COLUMNS` with the alias `r` of the table, for a statement that joins another table that has a column of the same name. */
+export const RUN_COLUMNS_OF_R = RUN_COLUMNS.split(',').map((column) => `r.${column.trim()}`).join(', ');
 
 const COORDINATOR_COLUMNS = `coordinator_cursor, coordinator_wake_generation, coordinator_epoch, coordinator_status,
   coordinator_deadline_at`;
@@ -172,7 +186,8 @@ function coordinatorOf(row: RunRow): CoordinatorState {
   };
 }
 
-function storedOf(row: RunRow): StoredRun {
+/** The run of a row that has each column of `RUN_COLUMNS`. */
+export function storedOf(row: RunRow): StoredRun {
   return {
     run: runOf(row),
     idempotencyKey: row.idempotency_key,
@@ -180,6 +195,7 @@ function storedOf(row: RunRow): StoredRun {
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     eventWatermark: Number(row.event_seq),
+    stageStarts: row.stage_starts,
     coordinator: coordinatorOf(row),
   };
 }
@@ -239,7 +255,7 @@ export class RunRepository {
       // A statement of this transaction waited for a request that was in flight, so the run of that request is
       // visible here.
       const first = await tx.query<RunRow>(
-        `select ${COLUMNS} from research_runs where owner_id = $1 and idempotency_key = $2`,
+        `select ${RUN_COLUMNS} from research_runs where owner_id = $1 and idempotency_key = $2`,
         [run.ownerId, input.idempotencyKey],
       );
       const row = first.rows[0];
@@ -252,7 +268,7 @@ export class RunRepository {
 
   async find(runId: Id): Promise<StoredRun | null> {
     const result = await this.store.query<RunRow>(
-      `select ${COLUMNS} from research_runs r where r.id = $2 and ${OWNED_RUN}`,
+      `select ${RUN_COLUMNS} from research_runs r where r.id = $2 and ${OWNED_RUN}`,
       [this.store.owner, runId],
     );
     return result.rows[0] === undefined ? null : storedOf(result.rows[0]);
@@ -265,18 +281,37 @@ export class RunRepository {
    * `nextBefore` is `null` on the last page. The statement reads one run more than the page: that run tells whether a
    * run follows the page.
    */
-  async list(options: { limit?: number; before?: { createdAt: string; id: Id } } = {}): Promise<RunPage> {
+  async list(options: RunPageOptions = {}): Promise<RunPage> {
+    const { rows, nextBefore } = await this.pageRows<RunRow>(options);
+    return { runs: rows.map(storedOf), nextBefore };
+  }
+
+  /**
+   * The statement of a page, as `list` reads it, with other columns.
+   *
+   * `columns` takes the place of the columns of a run, and `joins` follow the table of the runs. Both can use the
+   * alias `r` of the row of a run. The caller states the type `R` of the rows. `nextBefore` is as in `list`.
+   */
+  async pageRows<R extends QueryResultRow>(
+    options: RunPageOptions = {},
+    columns: string = RUN_COLUMNS,
+    joins = '',
+  ): Promise<{ rows: R[]; nextBefore: RunPage['nextBefore'] }> {
     const limit = Math.min(Math.max(1, options.limit ?? DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
-    const result = await this.store.query<RunRow>(
-      `select ${COLUMNS} from research_runs r
-       where ${OWNED_RUN} and ($2::timestamptz is null or (created_at, id) < ($2::timestamptz, $3::text))
-       order by created_at desc, id desc
+    const before = options.before;
+    const result = await this.store.query<R>(
+      `select ${columns} from research_runs r ${joins}
+       where ${OWNED_RUN} and ($2::timestamptz is null or (r.created_at, r.id) < ($2::timestamptz, $3::text))
+       order by r.created_at desc, r.id desc
        limit $4`,
-      [this.store.owner, options.before?.createdAt ?? null, options.before?.id ?? null, limit + 1],
+      [this.store.owner, before?.createdAt ?? null, before?.id ?? null, limit + 1],
     );
-    const runs = result.rows.slice(0, limit).map(storedOf);
-    const last = runs.at(-1);
-    return { runs, nextBefore: result.rows.length > limit && last !== undefined ? { createdAt: last.createdAt, id: last.run.id } : null };
+    const rows = result.rows.slice(0, limit);
+    const last = rows.at(-1) as RunRow | undefined;
+    return {
+      rows,
+      nextBefore: result.rows.length > limit && last !== undefined ? { createdAt: last.created_at.toISOString(), id: last.id } : null,
+    };
   }
 
   /**
@@ -291,6 +326,9 @@ export class RunRepository {
   /**
    * Changes a run as `update` does, and gives the run before the change and the run after the change. The function of
    * the domain runs on the row that the store locked, so a rule reads the status after each writer before it.
+   *
+   * A run that enters a stage keeps the time of that change as the start of the stage. The change of the status and
+   * the admission of a provider call of the run run one at a time, so no call of a stage starts after the run left it.
    */
   async revise(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<{ before: StoredRun; after: StoredRun }> {
     return this.store.transaction(async (tx) => {
@@ -304,12 +342,18 @@ export class RunRepository {
       if (next.status === row.status && stopReason === row.stop_reason && next.finalizeRequested === row.finalize_requested) {
         return { before: storedOf(row), after: storedOf(row) };
       }
+      if (next.status !== current.status) await lockRunBudget(tx, runId);
       const result = await tx.query<RunRow>(
-        `update research_runs r
-         set status = $3, stop_reason = $4, finalize_requested = $5, updated_at = greatest(r.created_at, clock_timestamp())
+        `with stamp as (select greatest($6::timestamptz, clock_timestamp()) as at)
+         update research_runs r
+         set status = $3::varchar, stop_reason = $4, finalize_requested = $5, updated_at = stamp.at,
+             stage_starts = case when r.status <> $3::varchar and $3::varchar = any($7::varchar[])
+               then stage_starts || jsonb_build_object($3::varchar, floor(extract(epoch from stamp.at) * 1000)::bigint)
+               else stage_starts end
+         from stamp
          where r.id = $2 and ${OWNED_RUN}
-         returning ${COLUMNS}`,
-        [tx.owner, runId, next.status, stopReason, next.finalizeRequested],
+         returning ${RUN_COLUMNS}`,
+        [tx.owner, runId, next.status, stopReason, next.finalizeRequested, row.updated_at, STAMPED_STAGES],
       );
       return { before: storedOf(row), after: storedOf(result.rows[0]) };
     });
@@ -376,7 +420,7 @@ export class RunRepository {
    */
   async listWithoutCoordinator(limit: number): Promise<StoredRun[]> {
     const result = await this.store.query<RunRow>(
-      `select ${COLUMNS} from research_runs r
+      `select ${RUN_COLUMNS} from research_runs r
        where ${OWNED_RUN} and status in ('queued', 'researching', 'synthesizing', 'verifying')
          and not exists (
            select 1 from research_run_tasks t
@@ -409,7 +453,7 @@ export class RunRepository {
 
 async function lockRow(store: PostgresStore, runId: Id): Promise<RunRow> {
   const result = await store.query<RunRow>(
-    `select ${COLUMNS} from research_runs r where r.id = $2 and ${OWNED_RUN} for no key update`,
+    `select ${RUN_COLUMNS} from research_runs r where r.id = $2 and ${OWNED_RUN} for no key update`,
     [store.owner, runId],
   );
   const row = result.rows[0];

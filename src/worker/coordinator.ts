@@ -166,7 +166,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           // coordinator cannot change the epoch after this read.
           if (current === null || current.epoch !== epoch) return { kind: 'stale' } as RoundPlan;
           if (isTerminalStatus(view.run.status)) {
-            if (current.status === 'active') await tx.coordinator.set(runId, { status: 'completed' });
+            if (current.status === 'active') await tx.coordinator.set(runId, { status: 'completed', deadlineAt: null });
             return { kind: 'terminal' } as RoundPlan;
           }
           const outcomes = await tx.tasks.listSucceededAfter(runId, current.cursor, OUTCOME_PAGE);
@@ -207,14 +207,15 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
             await roundOperations.endTask(runId, taskKey, { ok: true, result: { kind: 'finished' } });
           }
           if (decision.action === 'finish') {
-            await tx.coordinator.set(runId, { cursor, status: 'completed' });
+            await tx.coordinator.set(runId, { cursor, status: 'completed', deadlineAt: null });
             return commit({ kind: 'finished' });
           }
           if (decision.action === 'fail') {
             await roundOperations.advanceRun(runId, { to: 'failed', reason: decision.reason });
-            await tx.coordinator.set(runId, { cursor, status: 'completed' });
+            await tx.coordinator.set(runId, { cursor, status: 'completed', deadlineAt: null });
             return commit({ kind: 'finished' });
           }
+          const deadlineAt = decision.action === 'wait' && 'deadlineAt' in decision ? decision.deadlineAt : current.deadlineAt;
           const waits = current.wakeGeneration - firstGeneration;
           if (decision.action === 'wait' && waits >= settings.handoverWaits) {
             // The continuation: the next task of the coordinator and this round commit together. Each admission of a
@@ -222,10 +223,9 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
             // crash that followed that commit admits the same task again: the key gives the stored record.
             const nextSegment = attempt + 1;
             await admit(tx, { runId, taskType: COORDINATOR_QUEUE, taskKey: coordinatorTaskKey(runId, nextSegment), attempt: nextSegment, input: { generation: nextGeneration } });
-            await tx.coordinator.set(runId, { cursor, wakeGeneration: nextGeneration });
+            await tx.coordinator.set(runId, { cursor, wakeGeneration: nextGeneration, deadlineAt });
             return commit({ kind: 'handover', segment: nextSegment });
           }
-          const deadlineAt = decision.action === 'wait' && 'deadlineAt' in decision ? decision.deadlineAt : current.deadlineAt;
           await tx.coordinator.set(runId, { cursor, wakeGeneration: nextGeneration, ...(decision.action === 'wait' && 'deadlineAt' in decision ? { deadlineAt } : {}) });
           return commit(decision.action === 'wait' ? { kind: 'continue', wait: { generation: nextGeneration, deadlineAt: deadlineAt ?? null } } : { kind: 'continue', wait: null });
         });
@@ -240,8 +240,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
        * invocation with the error of the SDK: Absurd starts the handler again at the wake.
        */
       const wait = async (wake: { generation: number; deadlineAt: string | null }): Promise<boolean> => {
-        // The wait ends at the deadline of the research, also when no task ends. Without a deadline, the invocation
-        // wakes after the idle time and reads the state of the run again.
+        // The stage deadline wakes the coordinator even when no task ends.
         const remainingMs = wake.deadlineAt === null ? settings.idleWakeMs : Math.min(settings.idleWakeMs, Date.parse(wake.deadlineAt) - now());
         if (remainingMs >= 1_000) {
           try {
