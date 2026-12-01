@@ -22,6 +22,9 @@ eval/.venv/
 **/__pycache__/
 *.pyc
 
+# Output of the evaluation harness (modegolden replays, benchmark runs)
+/eval/out/
+
 # Local databases & logs
 *.sqlite
 *.db

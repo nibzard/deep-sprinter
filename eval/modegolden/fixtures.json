@@ -1,0 +1,516 @@
+{
+  "version": 1,
+  "name": "modegolden",
+  "documents": [
+    {
+      "id": "harbour-tide-table-2026",
+      "url": "https://harbour-point.example.org/tide-tables/2026-03",
+      "title": "Harbour Point tide table, March 2026",
+      "publishedAt": "2026-02-27T09:00:00.000Z",
+      "keywords": [
+        "tide",
+        "table",
+        "march",
+        "14",
+        "high",
+        "low",
+        "water",
+        "times"
+      ],
+      "snippet": "Harbour Point tide table for March 2026. 14 March 2026: high water at 11:37, low water at 17:52. Times are local time (UTC).",
+      "content": "Harbour Point tide table for March 2026. The harbour office publishes the table in the month before.\n\n14 March 2026: high water at 11:37, low water at 17:52. Times are local time (UTC).\n\n15 March 2026: high water at 12:19, low water at 18:34.\n\n16 March 2026: high water at 13:02, low water at 19:21.\n\nStrong winds can move the times by up to 20 minutes."
+    },
+    {
+      "id": "harbour-tide-table-2025",
+      "url": "https://harbour-point.example.org/tide-tables/2025-03",
+      "title": "Harbour Point tide table, March 2025",
+      "publishedAt": "2025-02-26T09:00:00.000Z",
+      "keywords": [
+        "tide",
+        "table",
+        "march",
+        "2025",
+        "high",
+        "low",
+        "water",
+        "times"
+      ],
+      "snippet": "Harbour Point tide table for March 2025. 14 March 2025: high water at 12:05, low water at 18:14. Times are local time (UTC).",
+      "content": "Harbour Point tide table for March 2025. The harbour office publishes the table in the month before.\n\n14 March 2025: high water at 12:05, low water at 18:14. Times are local time (UTC).\n\n15 March 2025: high water at 12:47, low water at 18:56.\n\nStrong winds can move the times by up to 20 minutes."
+    },
+    {
+      "id": "alder-road-bridge-register",
+      "url": "https://city-bridges.example.org/register/BR-2041",
+      "title": "Bridge register: Alder Road bridge (BR-2041)",
+      "keywords": [
+        "city",
+        "bridge",
+        "register",
+        "alder",
+        "road",
+        "record",
+        "built",
+        "weight",
+        "limit",
+        "maximum",
+        "permitted",
+        "vehicle",
+        "tonnes",
+        "lane"
+      ],
+      "snippet": "City bridge register. Alder Road bridge, record BR-2041, was built in 1968 and carries one lane of traffic. The maximum permitted vehicle weight is 18 tonnes.",
+      "content": "City bridge register. Alder Road bridge, record BR-2041, was built in 1968 and carries one lane of traffic.\n\nThe maximum permitted vehicle weight is 18 tonnes. The record has no entry for the clearance above the carriageway, because no survey has measured it.\n\nThe last structural inspection, in May 2025, found no defect."
+    },
+    {
+      "id": "alder-road-bridge-notice",
+      "url": "https://city-bridges.example.org/notices/2026-09-08-alder-road",
+      "title": "Notice of temporary closure: Alder Road bridge",
+      "publishedAt": "2026-08-20T08:00:00.000Z",
+      "keywords": [
+        "city",
+        "bridge",
+        "notice",
+        "closure",
+        "alder",
+        "road",
+        "closed",
+        "vehicles",
+        "september",
+        "inspection",
+        "footway",
+        "diversion"
+      ],
+      "snippet": "Notice of temporary closure. The Alder Road bridge is closed to vehicles on 8 September 2026 for its annual inspection. The footway stays open.",
+      "content": "Notice of temporary closure. The Alder Road bridge is closed to vehicles on 8 September 2026 for its annual inspection. The closure starts at 08:00 and ends at 18:00.\n\nThe footway stays open. A diversion for vehicles uses the Birch Lane bridge."
+    },
+    {
+      "id": "birch-lane-bridge-register",
+      "url": "https://city-bridges.example.org/register/BR-2077",
+      "title": "Bridge register: Birch Lane bridge (BR-2077)",
+      "keywords": [
+        "city",
+        "bridge",
+        "register",
+        "birch",
+        "lane",
+        "record",
+        "built",
+        "weight",
+        "limit",
+        "maximum",
+        "permitted",
+        "vehicle",
+        "tonnes",
+        "clearance",
+        "metres"
+      ],
+      "snippet": "City bridge register. Birch Lane bridge, record BR-2077, was built in 2001 and carries two lanes of traffic. The maximum permitted vehicle weight is 40 tonnes.",
+      "content": "City bridge register. Birch Lane bridge, record BR-2077, was built in 2001 and carries two lanes of traffic.\n\nThe maximum permitted vehicle weight is 40 tonnes. The clearance above the carriageway is 5.0 metres.\n\nThe last structural inspection, in June 2025, found no defect."
+    },
+    {
+      "id": "northport-ellis-ferry-fares",
+      "url": "https://northport-ferries.example.org/fares/ellis-island",
+      "title": "Fares 2026: Northport to Ellis Island",
+      "publishedAt": "2026-01-05T08:00:00.000Z",
+      "keywords": [
+        "northport",
+        "ferry",
+        "ferries",
+        "fares",
+        "car",
+        "ticket",
+        "tickets",
+        "prices",
+        "route",
+        "passenger",
+        "passengers"
+      ],
+      "snippet": "Fares of 2026 for the route from Northport to Ellis Island. A single car ticket on the Northport to Ellis Island car ferry costs 42 dollars.",
+      "content": "Northport Ferries publishes its fares each January. Fares of 2026 for the route from Northport to Ellis Island.\n\nA single car ticket on the Northport to Ellis Island car ferry costs 42 dollars. A foot passenger pays 9 dollars. A return ticket costs 76 dollars per car.\n\nVehicles longer than 6 metres pay twice the car fare. Bicycles travel free."
+    },
+    {
+      "id": "northport-cedar-ferry-fares",
+      "url": "https://northport-ferries.example.org/fares/cedar-key",
+      "title": "Fares 2026: Northport to Cedar Key",
+      "publishedAt": "2026-01-05T08:00:00.000Z",
+      "keywords": [
+        "northport",
+        "ferry",
+        "ferries",
+        "fares",
+        "car",
+        "ticket",
+        "tickets",
+        "prices",
+        "route",
+        "passenger",
+        "passengers"
+      ],
+      "snippet": "Fares of 2026 for the route from Northport to Cedar Key. A single car ticket on the Northport to Cedar Key car ferry costs 35 dollars.",
+      "content": "Northport Ferries publishes its fares each January. Fares of 2026 for the route from Northport to Cedar Key.\n\nA single car ticket on the Northport to Cedar Key car ferry costs 35 dollars. A foot passenger pays 8 dollars. A return ticket costs 64 dollars per car.\n\nVehicles longer than 6 metres pay twice the car fare. Bicycles travel free."
+    },
+    {
+      "id": "northport-ferry-history",
+      "url": "https://northport-ferries.example.org/history",
+      "title": "History of the Northport ferry company",
+      "keywords": [
+        "northport",
+        "ferry",
+        "ferries",
+        "history",
+        "company",
+        "boat",
+        "routes",
+        "vessels",
+        "cars",
+        "passengers"
+      ],
+      "snippet": "The Northport ferry company began in 1911 with one boat, the Ellinor. The company now runs two routes for cars and foot passengers.",
+      "content": "The Northport ferry company began in 1911 with one boat, the Ellinor. It carried farm goods across the bay twice a day.\n\nThe company now runs two routes for cars and foot passengers. Its oldest vessel retired in 2019 and is a museum ship.\n\nThe company has 140 employees."
+    },
+    {
+      "id": "riverside-market-visits",
+      "url": "https://riverside-market.example.org/season-reports/2026-spring/visits",
+      "title": "Season report, spring 2026: visits",
+      "publishedAt": "2026-07-01T10:00:00.000Z",
+      "keywords": [
+        "riverside",
+        "farmers",
+        "market",
+        "season",
+        "report",
+        "reports",
+        "spring"
+      ],
+      "snippet": "Season report of the Riverside farmers market, spring 2026: visits. The Riverside farmers market counted 2,100 visits in April 2026, 2,600 visits in May 2026 and 3,050 visits in June 2026.",
+      "content": "Season report of the Riverside farmers market, spring 2026: visits.\n\nThe Riverside farmers market counted 2,100 visits in April 2026, 2,600 visits in May 2026 and 3,050 visits in June 2026. The counts come from the sensors at the two gates.\n\nIn spring 2025 the market counted 1,800 visits in April and 2,200 visits in May."
+    },
+    {
+      "id": "riverside-market-sales",
+      "url": "https://riverside-market.example.org/season-reports/2026-spring/stall-sales",
+      "title": "Season report, spring 2026: stall sales",
+      "publishedAt": "2026-07-01T10:00:00.000Z",
+      "keywords": [
+        "riverside",
+        "farmers",
+        "market",
+        "season",
+        "report",
+        "reports",
+        "spring"
+      ],
+      "snippet": "Season report of the Riverside farmers market, spring 2026: stall sales. Stall sales at the Riverside farmers market were 18,400 dollars in April 2026, 22,900 dollars in May 2026 and 26,300 dollars in June 2026.",
+      "content": "Season report of the Riverside farmers market, spring 2026: stall sales.\n\nStall sales at the Riverside farmers market were 18,400 dollars in April 2026, 22,900 dollars in May 2026 and 26,300 dollars in June 2026. The figures come from the weekly returns of the traders.\n\nThe number of stalls rose from 34 in April to 41 in June."
+    },
+    {
+      "id": "riverside-market-outlook",
+      "url": "https://riverside-market.example.org/notes/2026-07-02",
+      "title": "Note of the market manager, 2 July 2026",
+      "publishedAt": "2026-07-02T10:00:00.000Z",
+      "keywords": [
+        "riverside",
+        "farmers",
+        "market",
+        "season",
+        "report",
+        "reports",
+        "spring"
+      ],
+      "snippet": "Note of the market manager, 2 July 2026, in the season report series of the Riverside farmers market. The market manager expects about 3,400 visits in July 2026.",
+      "content": "Note of the market manager, 2 July 2026, in the season report series of the Riverside farmers market.\n\nThe market manager expects about 3,400 visits in July 2026. The manager attributes the rise in visits to the new Saturday bus route and to the dry weather of June.\n\nThe note asks the council to keep the Saturday bus route until October."
+    },
+    {
+      "id": "riverside-park-events",
+      "url": "https://riverside-park.example.org/events/spring-2026",
+      "title": "Events at Riverside park, spring 2026",
+      "publishedAt": "2026-03-20T10:00:00.000Z",
+      "keywords": [
+        "riverside",
+        "park",
+        "events",
+        "cinema"
+      ],
+      "snippet": "Events at Riverside park in spring 2026. The park hosted a tree-planting day on 12 April 2026 and an open-air cinema on 30 May 2026.",
+      "content": "Events at Riverside park in spring 2026.\n\nThe park hosted a tree-planting day on 12 April 2026 and an open-air cinema on 30 May 2026. The cinema had 900 visitors.\n\nThe weekly market at the park takes place on Wednesdays."
+    }
+  ],
+  "cases": [
+    {
+      "id": "harbour-tide",
+      "kind": "insufficient_evidence",
+      "question": "What time was high tide at Harbour Point on 14 March 2026, and will the dredging works change the tide times?",
+      "plan": {
+        "question": "What time was high tide at Harbour Point on 14 March 2026, and will the dredging works change the tide times?",
+        "requiredQuestions": [
+          {
+            "id": "rq-high-water-time",
+            "text": "At what time was high water at Harbour Point on 14 March 2026?",
+            "importance": 1
+          },
+          {
+            "id": "rq-dredging-effect",
+            "text": "Do the dredging works change the tide times at Harbour Point?",
+            "importance": 1
+          }
+        ],
+        "branches": [
+          {
+            "id": "b-tide-table",
+            "objective": "Find the published tide table of Harbour Point for 14 March 2026.",
+            "requiredQuestionIds": [
+              "rq-high-water-time"
+            ],
+            "queries": [
+              "Harbour Point tide table 14 March 2026",
+              "Harbour Point high water times March 2026"
+            ]
+          },
+          {
+            "id": "b-dredging",
+            "objective": "Find a notice of the dredging works at Harbour Point and its effect on the tide.",
+            "requiredQuestionIds": [
+              "rq-dredging-effect"
+            ],
+            "queries": [
+              "dredging works schedule and disruption"
+            ]
+          }
+        ]
+      },
+      "analyses": [
+        {
+          "branchId": "b-tide-table",
+          "followUpQueries": [],
+          "notes": "The tide table of March 2026 gives the time of high water for 14 March. The table of 2025 gives the time of another year."
+        },
+        {
+          "branchId": "b-dredging",
+          "followUpQueries": [],
+          "notes": "No search found a notice of the works, so no source speaks about the tide times."
+        }
+      ],
+      "claims": [
+        {
+          "text": "High water at Harbour Point was at 11:37 on 14 March 2026.",
+          "quote": "high water at 11:37",
+          "document": "harbour-tide-table-2026"
+        }
+      ],
+      "classifications": [
+        {
+          "text": "What time was high tide at Harbour Point on 14 March 2026, and will the dredging works change the tide times?",
+          "labels": [
+            "lookup",
+            "extraction",
+            "comparison",
+            "synthesis"
+          ],
+          "decision": {
+            "label": "lookup",
+            "score": 0.92
+          }
+        }
+      ],
+      "judgments": [],
+      "scores": []
+    },
+    {
+      "id": "alder-road-bridge",
+      "kind": "answerable",
+      "question": "What is the weight limit of the Alder Road bridge?",
+      "plan": {
+        "question": "What is the weight limit of the Alder Road bridge?",
+        "requiredQuestions": [
+          {
+            "id": "rq-weight-limit",
+            "text": "What is the maximum permitted vehicle weight on the Alder Road bridge?",
+            "importance": 1
+          }
+        ],
+        "branches": [
+          {
+            "id": "b-weight-limit",
+            "objective": "Find the register record of the Alder Road bridge and read its weight limit.",
+            "requiredQuestionIds": [
+              "rq-weight-limit"
+            ],
+            "queries": [
+              "Alder Road bridge weight limit in the bridge register",
+              "Alder Road bridge maximum permitted vehicle weight"
+            ]
+          }
+        ]
+      },
+      "analyses": [
+        {
+          "branchId": "b-weight-limit",
+          "followUpQueries": [],
+          "notes": "The register states one weight limit for the bridge. The closure notice and the record of the Birch Lane bridge do not change it."
+        }
+      ],
+      "claims": [
+        {
+          "text": "The maximum permitted vehicle weight on the Alder Road bridge is 18 tonnes.",
+          "quote": "The maximum permitted vehicle weight is 18 tonnes",
+          "document": "alder-road-bridge-register"
+        }
+      ],
+      "classifications": [
+        {
+          "text": "What is the weight limit of the Alder Road bridge?",
+          "labels": [
+            "lookup",
+            "extraction",
+            "comparison",
+            "synthesis"
+          ],
+          "decision": {
+            "label": "extraction",
+            "score": 0.9
+          }
+        }
+      ],
+      "judgments": [],
+      "scores": []
+    },
+    {
+      "id": "northport-ferry-fares",
+      "kind": "ambiguous",
+      "question": "Which ferry is cheaper for a car?",
+      "plan": {
+        "question": "Which ferry is cheaper for a car?",
+        "requiredQuestions": [
+          {
+            "id": "rq-car-fares",
+            "text": "What does a single car ticket cost on each ferry route from Northport?",
+            "importance": 1
+          }
+        ],
+        "branches": [
+          {
+            "id": "b-car-fares",
+            "objective": "Find the fare that each ferry route from Northport charges for a car.",
+            "requiredQuestionIds": [
+              "rq-car-fares"
+            ],
+            "queries": [
+              "Northport ferry fares for a car",
+              "Northport ferry ticket prices"
+            ]
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "asm-two-routes",
+            "text": "The question names two ferry routes from Northport: the route to Ellis Island and the route to Cedar Key."
+          }
+        ]
+      },
+      "analyses": [
+        {
+          "branchId": "b-car-fares",
+          "followUpQueries": [],
+          "notes": "Both fare pages state the price of a single car ticket. The route to Cedar Key is the cheaper one."
+        }
+      ],
+      "claims": [
+        {
+          "text": "A single car ticket on the Northport to Ellis Island car ferry costs 42 dollars.",
+          "quote": "A single car ticket on the Northport to Ellis Island car ferry costs 42 dollars",
+          "document": "northport-ellis-ferry-fares"
+        },
+        {
+          "text": "A single car ticket on the Northport to Cedar Key car ferry costs 35 dollars.",
+          "quote": "A single car ticket on the Northport to Cedar Key car ferry costs 35 dollars",
+          "document": "northport-cedar-ferry-fares"
+        }
+      ],
+      "classifications": [
+        {
+          "text": "Which ferry is cheaper for a car?",
+          "labels": [
+            "lookup",
+            "extraction",
+            "comparison",
+            "synthesis"
+          ],
+          "decision": {
+            "label": "comparison",
+            "score": 0.85
+          }
+        }
+      ],
+      "judgments": [],
+      "scores": []
+    },
+    {
+      "id": "riverside-market",
+      "kind": "answerable",
+      "question": "How did the Riverside farmers market perform in spring 2026, and what is expected for July?",
+      "plan": {
+        "question": "How did the Riverside farmers market perform in spring 2026, and what is expected for July?",
+        "requiredQuestions": [
+          {
+            "id": "rq-season-performance",
+            "text": "How did the Riverside farmers market perform in spring 2026, and what does its manager expect for July 2026?",
+            "importance": 1
+          }
+        ],
+        "branches": [
+          {
+            "id": "b-season-reports",
+            "objective": "Find the season reports of the Riverside farmers market for spring 2026 and the note of its market manager.",
+            "requiredQuestionIds": [
+              "rq-season-performance"
+            ],
+            "queries": [
+              "Riverside farmers market season report spring 2026",
+              "Riverside farmers market season report July 2026"
+            ]
+          }
+        ]
+      },
+      "analyses": [
+        {
+          "branchId": "b-season-reports",
+          "followUpQueries": [],
+          "notes": "Visits and stall sales rose each month. The manager expects the rise to continue in July."
+        }
+      ],
+      "claims": [
+        {
+          "text": "The Riverside farmers market counted 2,100 visits in April 2026, 2,600 visits in May 2026 and 3,050 visits in June 2026.",
+          "quote": "The Riverside farmers market counted 2,100 visits in April 2026, 2,600 visits in May 2026 and 3,050 visits in June 2026.",
+          "document": "riverside-market-visits"
+        },
+        {
+          "text": "Stall sales at the Riverside farmers market were 18,400 dollars in April 2026, 22,900 dollars in May 2026 and 26,300 dollars in June 2026.",
+          "quote": "Stall sales at the Riverside farmers market were 18,400 dollars in April 2026, 22,900 dollars in May 2026 and 26,300 dollars in June 2026.",
+          "document": "riverside-market-sales"
+        },
+        {
+          "text": "The market manager expects about 3,400 visits at the Riverside farmers market in July 2026.",
+          "quote": "The market manager expects about 3,400 visits in July 2026",
+          "document": "riverside-market-outlook"
+        }
+      ],
+      "classifications": [
+        {
+          "text": "How did the Riverside farmers market perform in spring 2026, and what is expected for July?",
+          "labels": [
+            "lookup",
+            "extraction",
+            "comparison",
+            "synthesis"
+          ],
+          "decision": {
+            "label": "synthesis",
+            "score": 0.85
+          }
+        }
+      ],
+      "judgments": [],
+      "scores": []
+    }
+  ]
+}

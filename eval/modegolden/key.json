@@ -1,0 +1,32 @@
+{
+  "alder-road-bridge": {
+    "expected_answers": [
+      "18 tonnes"
+    ],
+    "expected_confidence": "high"
+  },
+  "harbour-tide": {
+    "expected_answers": [
+      "11:37",
+      "No captured evidence answers the required question \"Do the dredging works change the tide times at Harbour Point?\""
+    ],
+    "expected_confidence": "low"
+  },
+  "northport-ferry-fares": {
+    "expected_answers": [
+      "42 dollars",
+      "35 dollars"
+    ],
+    "expected_confidence": "medium"
+  },
+  "riverside-market": {
+    "expected_answers": [
+      "2,100 visits",
+      "3,050 visits",
+      "18,400 dollars",
+      "26,300 dollars",
+      "3,400 visits"
+    ],
+    "expected_confidence": "medium"
+  }
+}
