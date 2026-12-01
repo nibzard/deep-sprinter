@@ -590,7 +590,7 @@ Open questions:
 
 ### Qwen research model adapter
 
-Built on 2026-11-29 (task T018). `src/providers/generation` has the `ResearchModel` of spec.md §9 on a model of constrained JSON generation. `src/providers/cerebras` has the hosted adapter for `qwen-3.8-27b` of Cerebras (spec.md §3, §5.1). The same interface admits a self-hosted generation adapter. Such an adapter needs only a provider name and `complete(request, context)`. A fake Hypertext Transfer Protocol (HTTP) server on the loopback interface answers each test, and no test reaches a network. The live smoke of T018 made one call of each operation to the deployed model, and one more call of extraction. The [research notes on the Qwen adapter](/notes/2026-11-29-t018-qwen-research-model-adapter.md) have the sources, the commands and the open questions.
+Built on 2026-11-29 (task T018). `src/providers/generation` has the `ResearchModel` of spec.md §9 on a model of constrained JSON generation. `src/providers/cerebras` has the hosted adapter for `qwen-3.8-27b` of Cerebras (spec.md §3, §5.1). The same interface admits a self-hosted generation adapter. Such an adapter needs only a provider name and `complete(request, context)`. A fake Hypertext Transfer Protocol (HTTP) server on the loopback interface answers each test, and no test reaches a network. The live smoke of T018 made one call of each operation to the deployed model, and one more call of extraction. The [research notes on the Qwen adapter](/notes/2026-11-29-t018-qwen-research-model-adapter.md) have the sources, the commands and the open questions. A repair of 2026-12-01 added the assumptions of a plan to the answer of the model. The part "The assumptions of a plan" below has its result.
 
 Layout:
 
@@ -603,7 +603,7 @@ Layout:
 - `src/providers/cerebras/http.ts` reads an answer that is JSON and an answer that is a stream of server-sent events.
 - `src/providers/cerebras/index.ts` has `createCerebrasResearchModel(options)`. The options are `apiKey`, and the optional `configuration`, `ledger`, `now` and `fetch`.
 - `src/providers/requests.ts` accepts an optional member `passages` on `ExtractionInput`. A passage has the identifier of its source and its text.
-- `tests/fixtures/cerebras` has 9 answers: 2 that T004 recorded, 3 that are scripted and 4 that the live smoke recorded. `tests/providers.cerebras.test.ts` has 109 tests.
+- `tests/fixtures/cerebras` has 11 answers: 2 that T004 recorded, 3 that are scripted, 4 that the live smoke of 2026-11-29 recorded and 2 that the live validation of 2026-12-01 recorded. `tests/providers.cerebras.test.ts` has 115 tests.
 
 Decisions:
 
@@ -621,7 +621,7 @@ Decisions:
 - An incomplete answer gives `invalid_response` with the detail `answer.finish_reason`. Text that is not JSON gives `invalid_response` with the detail `answer.content`. Each error keeps the usage and the estimated charge of the answer, because the provider charged for its tokens.
 - The adapter makes at most one repair. The repair is a second HTTP request and a second attempt in the ledger. It has the role, the limit and the schema of the first request. It repeats the messages of the first request. It adds the JSON of the refused answer as an assistant message, and then one user message. That message states the defect and the change, and it asks for JSON only.
 - An answer that is incomplete or that is not JSON is of no use to the model, so a repair does not show it. The reasoning of the model is in no message, result, error or record of the adapter.
-- A plan needs at least one required question and at least one branch. A branch needs at least one query, and it must serve at least one required question by a number of the answer. Each query must be a valid search request by the rule of the port, so a query above 4,000 characters is a defect. The model states no identifier. The adapter gives `rq-1`, `branch-1` and so on.
+- A plan needs at least one required question and at least one branch. A branch needs at least one query, and it must serve at least one required question by a number of the answer. Each query must be a valid search request by the rule of the port, so a query above 4,000 characters is a defect. The model states no identifier of a required question or of a branch. The adapter gives `rq-1`, `branch-1` and so on. An assumption is the one item whose identifier the model states.
 - One repair states at most four defects. The error has the member of the first defect, and it states each defect and each change.
 - The prompt asks for 1 to 6 required questions, for 1 to 5 branches and for 1 to 4 queries in a branch. The schema has no bound on these counts, and the adapter does not bound them. The limit of the completion tokens bounds the answer, and the scheduler caps the plan.
 - The input of `extract` states the text of each passage. The prompt puts each passage under the number of its source, and it asks for a copy of the passage as the quote. The adapter leaves out a claim in three cases. Its text or its quote is above a bound of the evidence ledger, which is 1,000 characters. Its number names no source. Its quote does not occur in a passage of its source.
@@ -634,6 +634,31 @@ Decisions:
 - A malformed key or configuration gives `adapter_error` with the operation `configure` and `sent: false`. The key must have 1 to 4,096 visible characters of American Standard Code for Information Interchange (ASCII). The adapter sends it in the header `authorization` and states it nowhere else. A message of an error replaces the key by `[redacted]`.
 - The provider states no charge in an answer. The adapter computes an estimate from the tokens and the price list. A reservation covers the estimate of the prompt and the limit of the completion tokens.
 - The estimate of the prompt counts 128 tokens for the template of the chat and 8 for each message. It also counts the JSON of the schema and the text of each message. Three ASCII characters give one token, and a character of another script gives two tokens.
+
+The assumptions of a plan (repair of 2026-12-01, task T018). A plan states each assumption that it makes about an ambiguous question as typed data (spec.md §2.1, §4.2), and the clients get a card for each one. The seventh review block of T018 asked the hosted model for it. The [research note of the repair](/notes/2026-12-01-t018-plan-assumptions-repair.md) has the sources, the commands and the open questions.
+
+- `PlanAnswerSchema` has an optional member `assumptions`. It is a list of objects with `id` and `text`. The `id` has at most 128 code points, and the `text` has at most 4,000. These are the bounds that the evidence ledger accepts for an assumption. The strict schema of the request states the member as an array that is not in `required`, and the deployed model accepted it.
+- The prompt of `plan` asks for "assumptions" when the question has more than one common meaning, or when it leaves open a choice that changes the answer. It asks for one assumption for each assumption about what the question means, as a time, a place, a unit or a meaning. Each has an "id" and a "text" of one sentence. It says that a question with one meaning needs no "assumptions". The schema and the prompt state no bound on the count.
+- An answer with no member `assumptions`, or with an empty list, gives a plan with no member for the assumptions. So the coordinator and the clients see one form for a plan with no assumption.
+- Two assumptions with one identifier are a defect with one repair. The evidence ledger refuses the whole plan for that (`invalid_plan`), and the run then uses the deterministic plan. The adapter states the defect with the path `answer.assumptions[i].id` before the plan leaves.
+- The lane of Codex wrote a patch of reference for the same block at the same time. It was read and not applied. It keeps an empty list as the model stated it, and it adds no rule for two assumptions with one identifier. The worker kept its own forms, because the tests and the live validation support them.
+
+The live validation of 2026-12-01 made 8 calls of `plan` to the deployed model `qwen-3.8-27b`, with the `system_fingerprint` `fp_ff5ec369fa997e38c79b`, `reasoning_effort` low, `max_completion_tokens` 2,048, temperature 0.2 and a stream. Each answer had HTTP 200 and the finish reason `stop`, with one request for each call and no repair. The 8 requests cost 15,494 micro-USD in estimate, which is $0.0155. The provider states no charge.
+
+- The model stated assumptions in each of the 4 calls on an ambiguous question: 3, 3, 1 and 2. Each assumption had an identifier and one sentence.
+- The model also stated 2 assumptions in each of the 2 calls on a question with one meaning that leaves a choice open: the platform, the region, or the meaning of a term.
+- The model stated no member `assumptions` in the 2 calls on a question with one meaning and no open choice.
+- In 2 calls, one assumption stated the time as "current (2024–2025)". The prompt of `plan` states no time of reference, so the model guessed it. See the open questions.
+- The estimate of the prompt stayed above the tokens that the provider reported. It was 15 to 17 percent higher in the 8 calls.
+- Two fixtures record these answers: `live-plan-assumptions.json` has 3 assumptions, and `live-plan-single.json` has no member. The tests read them with no network.
+- `PLAN_CAPS` in `src/research/runs/queries.ts` caps no count of assumptions. In `consolidate`, each assumption takes one card from the limit of the cards of the claims, with one card at the least. T023 has the followup (`research-model-bounds-no-count`).
+
+Evidence of the repair:
+
+- `tests/providers.cerebras.test.ts` has 115 tests and 1,238 calls of `expect()`. On the base `c16de3a` without the change of the 3 source files, 9 of its tests fail.
+- A mutation check changed one rule at a time in 19 places of the 3 files that the repair changed. Each change made at least one test fail. The run took 5.6 seconds with 2 runners.
+- `bun run typecheck` passes. The other test files that load the module need no change: `tests/providers.test.ts` passes its 256 tests, `tests/providers.parallel.test.ts` its 136, `tests/providers.jev.test.ts` its 128 and `tests/writers.test.ts` its 102.
+- `bun run verify` passed on the tree of this result, which is also the tree merged with the tip `c16de3a`. It ran 2,393 tests in 173 seconds with Docker Compose.
 
 The live smoke of 2026-11-29, from 02:31 to 02:32 Coordinated Universal Time (UTC). The worker sent the requests of this adapter to the deployed model `qwen-3.8-27b`, with the `system_fingerprint` `fp_ff5ec369fa997e38c79b`. Each request had temperature 0.2 and a stream. Each answer had HTTP 200 and the finish reason `stop`, and no call needed a repair. The four requests cost 5,561 micro-USD in estimate, which is $0.0056. The passage is public documentation text that the workloads of T004 use (`eval/spikes/lib/workloads.ts`). The question, the objective and the context are about that passage.
 
@@ -677,12 +702,12 @@ Parts that remain unverified. Each item needs more calls to the live application
 
 Evidence:
 
-- `tests/providers.cerebras.test.ts` has 109 tests and 1,115 calls of `expect()`. A fake HTTP server on the loopback interface answers each request. In a test, the client of the runtime accepts only a call to the loopback interface. A check after each test proves that no test tried another host.
+- At the result of 2026-11-29, `tests/providers.cerebras.test.ts` had 109 tests and 1,115 calls of `expect()`. The repair of 2026-12-01 states the counts of today above. A fake HTTP server on the loopback interface answers each request. In a test, the client of the runtime accepts only a call to the loopback interface. A check after each test proves that no test tried another host.
 - Acceptance item 1: each request has `response_format` with `strict: true`. A truncated answer gets one repair. A second truncated answer ends the call, with no third request. Text that is not JSON gets one repair without an assistant message. An answer of another form gets one repair that shows the model its JSON.
 - Acceptance item 2: one test reads the table of limits of the adapter and compares it with spec.md §5.1, role by role.
 - Acceptance item 3: a request states `reasoning_effort` and none of the fields that T004 refused. One test gives a stream that carries reasoning to the adapter, and it proves that the reasoning is in no result, error, message or record.
 - Acceptance item 4: the fake server answers a success, a truncated answer, a 429, a 400 and a 5xx. A raw TCP server cuts the body of one answer.
-- `tests/providers.test.ts` needs no change and passes its 256 tests. `tests/providers.parallel.test.ts` needs no change and passes its 108 tests. The three files pass 473 tests together.
+- At the result of 2026-11-29, `tests/providers.test.ts` needed no change and passed its 256 tests. `tests/providers.parallel.test.ts` needed no change and passed its 108 tests. The three files passed 473 tests together.
 - A mutation check changed one rule at a time in 358 places of 10 files of `src/providers`. It changed 18 values of 9 files under `tests/fixtures/cerebras`. 372 of the 376 changes made at least one test fail. Two changes removed an export of the barrel, so the test file did not load. Two changes made no test fail, and each has a reason from the inputs of its value:
   - `h19`: two lines of data of one event of a stream are joined without the newline between them. The data is JSON, and a newline between two lines of data is whitespace for the parser of JSON.
   - `i48`: the condition of the repair checks that the error is a `ProviderError`. The member `refused` is set on the line before the only `throw` of that block, and that `throw` makes a `ProviderError`.
