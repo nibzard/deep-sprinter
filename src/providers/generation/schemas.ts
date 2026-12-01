@@ -13,11 +13,16 @@ import { text } from '../../service/validation/primitives';
 const MOST_REQUIRED_QUESTIONS = 64;
 
 /**
- * The form of the answer of `plan`. The model states no identifier: the adapter gives each required question and each
- * branch its identifier, and the model names a required question by its number. The bounds are those of a plan that
- * the evidence ledger accepts.
+ * The form of the answer of `plan`. The model states no identifier of a required question or of a branch: the adapter
+ * gives each one its identifier, and the model names a required question by its number. An assumption is the one item
+ * whose identifier the model states (spec.md §4.2). The bounds are those of a plan that the evidence ledger accepts.
  */
 export const PlanAnswerSchema = z.object({
+  /**
+   * Each assumption that the plan makes about an ambiguous question. The member is optional: a question with one
+   * meaning needs no assumption. The text has the bound of the hypothesis of a branch.
+   */
+  assumptions: z.array(z.object({ id: text(CONTRACT_LIMITS.idChars), text: text(CONTRACT_LIMITS.topicChars) })).optional(),
   requiredQuestions: z.array(
     z.object({ text: text(CONTRACT_LIMITS.topicChars), importance: z.number().min(0).max(1) }),
   ),

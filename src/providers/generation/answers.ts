@@ -65,6 +65,8 @@ function queryDefect(member: string, branch: number | undefined, problem: string
 function planOf(question: string, answer: PlanAnswer): ResearchPlan {
   return {
     question,
+    // A question that needs no assumptions has no member, also when the model stated an empty list.
+    ...(answer.assumptions === undefined || answer.assumptions.length === 0 ? {} : { assumptions: answer.assumptions }),
     requiredQuestions: answer.requiredQuestions.map((item, index) => ({
       id: `rq-${index + 1}`,
       text: item.text,
@@ -83,16 +85,31 @@ function planOf(question: string, answer: PlanAnswer): ResearchPlan {
 
 /**
  * Checks the answer of `plan` and gives the plan. A query must be a valid search request. A branch must serve at
- * least one required question, by a number that the answer has. The adapter gives the identifiers, and not the model.
+ * least one required question, by a number that the answer has. Two assumptions must not have one identifier: the
+ * evidence ledger refuses the whole plan for that. The adapter gives the identifiers of the required questions and of
+ * the branches, and not the model.
  */
 export function acceptPlan(answer: unknown, question: string, site: ProviderCallSite): Accepted<ResearchPlan> {
   const parsed = safeParseContract(PlanAnswerSchema, answer);
   if (!parsed.success) return { ok: false, defect: formDefect(parsed.error) };
-  const { requiredQuestions, branches } = parsed.data;
+  const { assumptions, requiredQuestions, branches } = parsed.data;
   const defects: AnswerDefect[] = [];
   const fail = (defect: AnswerDefect): void => {
     if (defects.length < MOST_STATED) defects.push(defect);
   };
+  const statedIds = new Set<string>();
+  for (const [index, { id }] of (assumptions ?? []).entries()) {
+    if (statedIds.has(id)) {
+      fail(
+        defectOf(
+          `answer.assumptions[${index}].id`,
+          `"assumptions[${index}].id" has the identifier of another assumption.`,
+          'Give each assumption in "assumptions" its own "id".',
+        ),
+      );
+    }
+    statedIds.add(id);
+  }
   if (requiredQuestions.length === 0) {
     fail(
       defectOf(
