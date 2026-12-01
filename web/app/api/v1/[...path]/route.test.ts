@@ -1,0 +1,296 @@
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { DELETE, GET, OPTIONS, PATCH, POST, PUT } from './route';
+
+const site = 'http://127.0.0.1:3000';
+const originalUrl = process.env.DEEP_SPRINTER_API_URL;
+const originalKey = process.env.DEEP_SPRINTER_API_KEY;
+const originalHosts = process.env.DEEP_SPRINTER_WEB_HOSTS;
+
+afterEach(() => {
+  mock.restore();
+  if (originalUrl === undefined) delete process.env.DEEP_SPRINTER_API_URL;
+  else process.env.DEEP_SPRINTER_API_URL = originalUrl;
+  if (originalKey === undefined) delete process.env.DEEP_SPRINTER_API_KEY;
+  else process.env.DEEP_SPRINTER_API_KEY = originalKey;
+  if (originalHosts === undefined) delete process.env.DEEP_SPRINTER_WEB_HOSTS;
+  else process.env.DEEP_SPRINTER_WEB_HOSTS = originalHosts;
+});
+
+function serverRequest(path: string, init?: RequestInit, host: string | null = '127.0.0.1:3000'): Request {
+  const { headers, ...options } = init ?? {};
+  const request = new Request(`http://localhost:3000${path}`, options);
+  // Happy DOM strips headers such as Host during Request construction.
+  new Headers(headers).forEach((value, name) => request.headers.set(name, value));
+  if (host !== null) request.headers.set('Host', host);
+  return request;
+}
+
+function context(...path: string[]): { params: Promise<{ path: string[] }> } {
+  return { params: Promise.resolve({ path }) };
+}
+
+function spyOnFetch() {
+  return spyOn(globalThis as Pick<Window, 'fetch'>, 'fetch');
+}
+
+test('proxies run creation with the server key and preserves the idempotency header', async () => {
+  const key = crypto.randomUUID();
+  process.env.DEEP_SPRINTER_API_URL = 'https://api.example.test';
+  process.env.DEEP_SPRINTER_API_KEY = key;
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({ id: 'run_001' }, { status: 202 }));
+  const body = JSON.stringify({ topic: 'Bridge toll', harness: { type: 'massively_parallel' } });
+  const incoming = serverRequest('/api/v1/research-runs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer browser', 'Content-Type': 'application/json', 'Idempotency-Key': 'same-run-001' },
+    body,
+  });
+  incoming.headers.set('Origin', site);
+  incoming.headers.set('Cookie', 'browser=1');
+  const response = await POST(incoming, context('research-runs'));
+
+  expect(response.status).toBe(202);
+  const [target, request] = fetch.mock.calls[0];
+  const headers = new Headers(request?.headers);
+  expect(String(target)).toBe('https://api.example.test/v1/research-runs');
+  expect(headers.get('Authorization') === `Bearer ${key}`).toBe(true);
+  expect(headers.get('Idempotency-Key')).toBe('same-run-001');
+  expect(headers.has('Cookie')).toBe(false);
+  expect(request?.body).toBe(body);
+  expect(request?.redirect).toBe('error');
+  expect(response.headers.has('Authorization')).toBe(false);
+});
+
+test('forwards both event cursors and streams the upstream body without waiting for it to close', async () => {
+  delete process.env.DEEP_SPRINTER_API_URL;
+  delete process.env.DEEP_SPRINTER_API_KEY;
+  let upstream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const stream = new ReadableStream<Uint8Array>({ start: (controller) => { upstream = controller; } });
+  const fetch = spyOnFetch().mockImplementation(async () => new Response(stream, {
+    headers: { 'Content-Type': 'text/event-stream', 'Set-Cookie': 'server=1' },
+  }));
+  const request = serverRequest('/api/v1/research-runs/run_001/stream?after=&other=1', { headers: { 'Last-Event-ID': '12' } });
+  const response = await GET(request, context('research-runs', 'run_001', 'stream'));
+  const [target, init] = fetch.mock.calls[0];
+
+  expect(String(target)).toBe('http://127.0.0.1:3001/v1/research-runs/run_001/stream?after=');
+  expect(new Headers(init?.headers).get('Last-Event-ID')).toBe('12');
+  expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+  expect(init?.signal).toBe(request.signal);
+  expect(response.headers.get('X-Accel-Buffering')).toBe('no');
+  expect(response.headers.has('Set-Cookie')).toBe(false);
+  const reader = response.body!.getReader();
+  upstream!.enqueue(new TextEncoder().encode(': heartbeat\n\n'));
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe(': heartbeat\n\n');
+  upstream!.close();
+});
+
+test('restricts proxied routes and cross-origin submissions and refuses upstream HTML', async () => {
+  const fetch = spyOnFetch().mockImplementation(async () => new Response('<script>ignored</script>', {
+    headers: { 'Content-Type': 'text/html' },
+  }));
+  expect((await GET(serverRequest('/api/v1/healthz'), context('healthz'))).status).toBe(404);
+  expect((await GET(serverRequest('/api/v1/research-runs'), context('research-runs'))).status).toBe(404);
+  const incoming = serverRequest('/api/v1/research-runs', { method: 'POST', headers: { Origin: 'http://evil.example:3000' } });
+  expect((await POST(incoming, context('research-runs'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+  const response = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(response.status).toBe(502);
+  expect(response.headers.get('Content-Type')).toBe('application/problem+json');
+});
+
+test.each(['localhost:3000', '127.42.255.8:3000', '[::1]:3000'])('proxies a same-origin POST from %s', async (host: string) => {
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}, { status: 202 }));
+  const request = serverRequest('/api/v1/research-runs', { method: 'POST', headers: { Origin: `http://${host}` } }, host);
+
+  expect((await POST(request, context('research-runs'))).status).toBe(202);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test('proxies an HTTPS POST only when the exact host is configured', async () => {
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}, { status: 202 }));
+  const request = (scheme: string = 'https'): Request => serverRequest('/api/v1/research-runs', {
+    method: 'POST',
+    headers: { Origin: 'https://research.example.org', 'X-Forwarded-Proto': scheme },
+  }, 'research.example.org');
+
+  delete process.env.DEEP_SPRINTER_WEB_HOSTS;
+  const response = await POST(request(), context('research-runs'));
+  expect(response.status).toBe(403);
+  expect((await response.json()).detail).toContain('DEEP_SPRINTER_WEB_HOSTS');
+  process.env.DEEP_SPRINTER_WEB_HOSTS = '*.example.org, other.research.example.org';
+  expect((await POST(request(), context('research-runs'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'extra.example.org, RESEARCH.example.org ';
+  expect((await POST(request(), context('research-runs'))).status).toBe(202);
+  expect((await POST(request('https, http'), context('research-runs'))).status).toBe(202);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test('refuses GET from an unlisted host even when the forwarded host is allowed', async () => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = '';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+  const request = serverRequest('/api/v1/capabilities', { headers: { 'X-Forwarded-Host': 'localhost:3000' } }, 'evil.example:3000');
+
+  const response = await GET(request, context('capabilities'));
+  expect(response.status).toBe(403);
+  expect((await response.json()).detail).toContain('DEEP_SPRINTER_WEB_HOSTS');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each(['http, https', 'ftp', ''])('refuses a POST with forwarded scheme "%s" and an HTTPS origin', async (scheme: string) => {
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+  const request = serverRequest('/api/v1/research-runs', {
+    method: 'POST',
+    headers: { Origin: 'https://127.0.0.1:3000', 'X-Forwarded-Proto': scheme },
+  });
+
+  expect((await POST(request, context('research-runs'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('proxies a POST without Origin from an allowed host', async () => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = '';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}, { status: 202 }));
+  const request = serverRequest('/api/v1/research-runs', { method: 'POST' }, 'localhost');
+
+  expect((await POST(request, context('research-runs'))).status).toBe(202);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test.each([null, '', ':3000', 'bad_host', '[localhost]', 'localhost:abc', 'localhost:65536'])('refuses an invalid Host of "%s"', async (host: string | null) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'bad_host, [localhost]';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  const response = await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'));
+  expect(response.status).toBe(403);
+  expect((await response.json()).detail).toContain('DEEP_SPRINTER_WEB_HOSTS');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['OPTIONS', OPTIONS, 204],
+  ['PUT', PUT, 405],
+  ['DELETE', DELETE, 405],
+  ['PATCH', PATCH, 405],
+] as const)('checks Host for %s and preserves the allowed-host response', async (method, handler, status) => {
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+  const response = handler(serverRequest('/api/v1/capabilities', { method }));
+  expect(response.status).toBe(status);
+  if (method === 'OPTIONS') expect(response.headers.get('Allow')).toBe('GET, HEAD, OPTIONS, POST');
+
+  const denied = handler(serverRequest('/api/v1/capabilities', { method }, 'evil.example:3000'));
+  expect(denied.status).toBe(403);
+  expect((await denied.json()).detail).toContain('DEEP_SPRINTER_WEB_HOSTS');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('proxies the report of a run and refuses a path that is not a route of the API', async () => {
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+  const report = await GET(serverRequest('/api/v1/research-runs/run_001/report'), context('research-runs', 'run_001', 'report'));
+  expect(report.status).toBe(200);
+  expect(String(fetch.mock.calls[0][0])).toBe('http://127.0.0.1:3001/v1/research-runs/run_001/report');
+
+  for (const path of [
+    ['research-runs', 'run_001', 'tokens'],
+    ['research-runs', 'run_001', 'stream', 'after'],
+    ['research-runs', '', 'stream'],
+    ['research-runs', '.', 'stream'],
+    ['research-runs', '..', 'stream'],
+    ['research-runs', '../capabilities'],
+    ['research-runs', 'run\\001'],
+    ['research-runs', 'run/001'],
+  ]) {
+    const response = await GET(serverRequest('/api/v1/research-runs/run_001/report'), context(...path));
+    expect(response.status).toBe(404);
+  }
+  for (const [path, segments] of [
+    ['/api/v1/capabilities', ['capabilities']],
+    ['/api/v1/research-runs/run_001', ['research-runs', 'run_001']],
+    ['/api/v1/research-runs/run_001/stream', ['research-runs', 'run_001', 'stream']],
+  ] as const) {
+    expect((await POST(serverRequest(path, { method: 'POST' }), context(...segments))).status).toBe(404);
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test.each(['a..b:3000', '-start.example', 'end-.example', '[abcd]'])('refuses the Host %s that is configured but not valid', async (host: string) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'a..b, -start.example, end-.example, [abcd]';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each(['127.0.0.1.evil.example:3000', '127.abc', '192.168.1.5:3000', '1270.0.0.1'])('refuses the Host %s that is not the loopback interface', async (host: string) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = '';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each(['localhost:65535', '127.0.0.1', '[::1]', 'research.example.org:443'])('accepts the valid Host %s', async (host: string) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'research.example.org';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test('accepts a configured name of 253 characters, the longest name of DNS, and refuses a longer one', async () => {
+  const labels = Array<string>(62).fill('aaa');
+  const longest = [...labels, 'aaaaa'].join('.');
+  const longer = [...labels, 'aaaaaa'].join('.');
+  expect(longest).toHaveLength(253);
+  expect(longer).toHaveLength(254);
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  process.env.DEEP_SPRINTER_WEB_HOSTS = longest;
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, longest), context('capabilities'))).status).toBe(200);
+  process.env.DEEP_SPRINTER_WEB_HOSTS = longer;
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, longer), context('capabilities'))).status).toBe(403);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  'ftp://api.example.test',
+  'https://user:word@api.example.test',
+  'https://:word@api.example.test',
+  'https://api.example.test/v1?limit=1',
+  'https://api.example.test/#top',
+])('answers 502 and calls no upstream for the research API address %s', async (address: string) => {
+  process.env.DEEP_SPRINTER_API_URL = address;
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  const response = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(response.status).toBe(502);
+  expect((await response.json()).detail).toBe('The research API address is invalid.');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('answers 502 when the connection to the research API fails', async () => {
+  spyOnFetch().mockImplementation(async () => { throw new TypeError('fetch failed'); });
+
+  const response = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(response.status).toBe(502);
+  expect((await response.json()).detail).toBe('The connection to the research API failed.');
+});
+
+test('sets the header that disables buffering on a successful stream only', async () => {
+  let refused = false;
+  spyOnFetch().mockImplementation(async () => refused
+    ? new Response(JSON.stringify({ title: 'Gone', status: 410, detail: 'This run has ended.' }), {
+      status: 410, headers: { 'Content-Type': 'application/problem+json' },
+    })
+    : Response.json({}));
+
+  const json = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(json.status).toBe(200);
+  expect(json.headers.has('X-Accel-Buffering')).toBe(false);
+  refused = true;
+  const problem = await GET(serverRequest('/api/v1/research-runs/run_001/stream'), context('research-runs', 'run_001', 'stream'));
+  expect(problem.status).toBe(410);
+  expect(problem.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(problem.headers.has('X-Accel-Buffering')).toBe(false);
+});
