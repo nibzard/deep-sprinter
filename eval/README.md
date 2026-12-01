@@ -115,7 +115,9 @@ between that value and 1 when all answers match. It is the square of that value 
 answer does not match.
 
 Run the tests of the Python harness with
-`python3 -B -m unittest discover -s eval/tests -v`. CI runs the same command.
+`python3 -B -m unittest discover -s eval/tests -v`. CI runs the same command. One test of
+the benchmark runner starts `bench/service.ts`. That test needs Bun and a PostgreSQL server,
+as the replay does, and it does not run without them.
 
 ## Dataset manifests
 
@@ -204,6 +206,188 @@ for 100 DRACO tasks under Claude Haiku, 0.4714 and 0.5023 for 10 DRACO tasks und
 3.1, 0.6069 and 0.5510 for 30 ResearchRubrics tasks under Gemini 2.5 Pro, and 0.4275 and
 0.3954 for 68 ResearchRubrics tasks under GLM 5.1.
 
+## The HTTP benchmark runner
+
+`harness/runner.py` runs the tasks of a manifest through `POST /v1/research-runs`. It
+follows spec.md §13.2 and §13.3. `modegolden` proves the behavior of the product. The runner
+measures a candidate build on the tasks of the two benchmarks. The runs that it makes are
+paid calls on the deployment that it names.
+
+```sh
+python3 -B -m eval.harness bench --api http://127.0.0.1:3001 \
+  --retrieval "Parallel search, Exa as the complementary retrieval" \
+  --condition search=parallel,exa
+```
+
+1. Run `fetch-datasets` before the batch. The batch reads the pinned dataset files from the
+   cache (`--cache`), and it checks the digest of each file.
+1. `--manifest` selects the tasks. The default is `manifests/development-v1.json`, with its
+   12 tasks. `--limit` keeps only the first tasks of the manifest.
+1. `--api` is the origin of the API. `--api-key-env` names the environment variable that
+   holds the key of the API. The default is `DEEP_SPRINTER_API_KEY`. An empty variable gives
+   an open API.
+1. `--retrieval` states the retrieval conditions of the deployment. The batch records the
+   text. `--condition NAME=VALUE` records one more condition of the batch. Repeat the option
+   for each condition.
+1. `--build` is the commit of the build under test, when the system runs from another tree
+   than this harness. Without it, the record states the commit of `HEAD` and a digest of the
+   changes that are not committed.
+1. `--output` is a new directory for the batch. Without it, the batch gets a new directory
+   under `eval/out/bench/`. The name of that directory is the identifier of the batch.
+
+The exit status is 0 when each task is complete, and 1 when work is unfinished.
+
+### The research stage
+
+The runner makes one run for each task. The body of the create request holds the prompt of
+the task, and no other member of the dataset. Each task of a batch sends the same settings:
+
+- `depth` is `quick` for the Fast research mode, and `deep` for the Deep mode (`--depth`).
+- `optimizeFor` is `balanced`, `latency` or `quality` (`--optimize-for`). The default is
+  `balanced`.
+- `harness.type` is `massively_parallel`. `reportWriterMode` is `default` or `sota`
+  (`--writer-mode`). The batch ends before its first run when the deployment has no SOTA
+  writer.
+- `maxCostUsd` and `maxWallClockMs` are the ceilings of the preset, or a lower value from
+  `--max-cost-usd` and `--max-wall-clock-ms`. A higher value does not raise the ceiling. The
+  service enforces these limits on each run.
+
+The header `Idempotency-Key` of each create request is `bench-BATCH_ID-NN`. `NN` is the
+position of the task in the manifest. The key changes with the batch, so a new batch never
+gets the run of an earlier batch.
+
+The runner reads the run and its events until the run ends (`--poll-interval-s` is the time
+between two observations). Then it reads the persisted report with
+`GET /v1/research-runs/ID/report` and stores the report. A task is `completed` only when its
+report is not empty. The other statuses of a task are `partial`, `failed`, `cancelled`,
+`timed_out` and `not_admitted`. Each one has a reason.
+
+When the API states that it has no such run (`404 not_found`), the task is `cancelled` with
+the reason `deleted`. The runner asks for no report then, and the reservation of the run
+stays charged as not known.
+
+`--concurrency` is the number of tasks that run at one time. The default is 4 for `bench`, and 6 for `bench-legacy`.
+
+### Time limit and interrupt
+
+`--timeout-s` is the time limit of the runner for one task. The default is the wall-clock
+limit of the run plus 60 seconds, so that the service ends the run at its deadline.
+
+The upstream runner leaves a child running after a timeout (section 7.7 of the inventory).
+This runner does not copy that defect. At the time limit, the runner cancels the run with
+`POST /v1/research-runs/ID/actions/cancel`. It waits until the API states a terminal status.
+Then it reads the charge of the run, and then it writes the result. A timed-out task cannot
+continue to spend after its result exists. When the API does not confirm the terminal status,
+the task is `failed` with the reason `unreachable`. The limits of the run then end it.
+
+Each request to the API has a limit of 15 seconds. The runner makes a request that fails at
+most three times. When three observations of a run in a row get no answer, the runner stops
+the run in the same way as on a time limit. The task is `failed` with the reason
+`unreachable`, and the batch admits no new task, because each task would get the same
+problem. The runner makes at most three cancel requests for one run, with two seconds
+between two attempts.
+
+An interrupt (Ctrl-C) stops each run in flight in the same way. The tasks that did not start
+are `not_admitted`, and the grading stage does not run. An interrupt in the grading stage
+ends that stage in the same way. The calls of the judge in flight end and keep their
+verdicts. Each criterion without a verdict makes its task `incomplete` with the reason
+`interrupted`. In the two cases, `summary.json` states the spend and the unfinished work.
+`SIGTERM` and `kill -9` give the
+runner no time to stop the runs. Each run then ends at the limits that the service enforces.
+`tasks.json` and `budget.json` state the work that ended before that.
+
+### Budget of a batch
+
+The research stage and the grading stage share one budget. `--budget-usd` is its limit. The
+default is 6.00 USD, the starting budget of a routine candidate run in spec.md §13.3.
+
+- Before a task starts, the batch reserves `maxCostUsd` of its run. Each Fast run reserves up
+  to 0.35 USD, and each Deep run reserves up to 1.50 USD.
+- Before a call of the judge starts, the batch reserves the estimate of the judge for that
+  call.
+- A task waits while other work in flight holds a reservation, because that work can free
+  budget. The batch admits no new task and no new grading call when no reservation is in
+  flight and the available budget cannot cover the estimate. A task that is not admitted has
+  the status `not_admitted` and the reason `budget`.
+- When the run ends, its reservation becomes the charge that the `usage` of the run states.
+  A charge that the API does not state stays charged at the value of its reservation. The
+  summary reports that charge as "not known". The available budget never states more than
+  what is left.
+
+The API of the build of 2026-12-01 states no `usage` in its answers (T096 adds it). Until
+then, each run charges its whole reservation as a charge that is not known. A batch of 12
+Fast runs then reports 4.20 USD not known, which is not the actual spend. T032 and T033 need
+the actual spend.
+
+### The grading stage
+
+The grading stage is apart from the research stage. It reads the stored reports, and it makes
+no request to the API. `harness/grading.py` holds the stage and the port `Judge`. T043 adds
+the adapters of the judges. Without an adapter, `bench` ends after the research stage and
+stores the reports. The stage makes at most four calls of the judge at one time. A call that
+fails, or a verdict record that the stage cannot store, ends the grading of that task with
+the reason `error`. The charge of the call stays in the result.
+
+A verdict record is good for the content of the report that it graded and for the judge that
+gave it. A later grading grades only the criteria that have no verdict for that content and
+that judge. A task without a report is `not_graded`. A task with a criterion that has no
+verdict is `incomplete`, with the reason `budget` or `error`. A verdict that does not parse
+is an error. It is never a verdict `met=false`. `score-verdicts` scores the directory
+`verdicts/BENCHMARK` of a batch.
+
+### Output of a batch
+
+Each batch has one output directory, and no two batches share it. `.gitignore` keeps
+`eval/out/` out of the repository. The command prints the path of that directory when the
+batch creates it. A batch that ends before that prints no path.
+
+- `run.json` states the conditions of the batch: the build, the research mode, the depth, the
+  writer mode, the limits, the retrieval conditions, the other conditions, the origin of the
+  API with a digest of its OpenAPI document, the manifest with its digest, the tasks and the
+  budget. `legacy_baseline` names the legacy baseline that pairs with the batch.
+- `reports/BENCHMARK/TASK.md` is the report of a task. `TASK.usage.json` is its sidecar. It
+  holds the identifier of the run, the idempotency key, the request, the status, the limits,
+  the timings, the coverage, the `usage`, the stop and the latency. `TASK.progress.jsonl`
+  holds each observation and each event of the run with its time.
+- `tasks.json` holds the result of each task that ended. The runner writes the file after
+  each task.
+- `budget.json` holds the budget after each task that ended.
+- `summary.json` holds the counts, the spend, the latency and the unfinished work. The
+  command prints the same summary. `unfinished` has one entry for each task that is not
+  complete, with its stage and its reason. A task that failed and a task whose grading is
+  incomplete are two entries.
+- `verdicts/BENCHMARK/TASK.jsonl` holds one verdict record for each criterion that the judge
+  graded.
+
+The latency of a task is the time from its create request to the end of its run. The wait for
+the budget of the batch is not a part of it. `summary.json` states the median and the 90th
+percentile of the tasks that ended, and the time to the first finding. A task that timed out
+is in neither: the time that it states is the limit of the runner. The time to the first
+finding of a task ends at the observation at which the runner read its first event
+`finding.upserted`. `TASK.usage.json` states that time, and the time from the creation of the
+run to that event in the times of the API.
+
+The HTTP batch has no `--resume`. An interrupted batch keeps its files, and its summary
+states the work that is unfinished. A new batch in a new directory makes new runs.
+
+### A local check without a paid call
+
+`bench/service.ts` starts the `/v1` API and one worker in the fixture mode of `modegolden`,
+on a private database and a free port of the loopback interface. The fixture providers make
+no paid call. A prompt that is one of the questions of `modegolden/fixtures.json` gives a run
+with a report. Each other prompt gives a run that ends without a report.
+
+```sh
+bun --no-env-file run eval/bench/service.ts --ready /tmp/bench-service.json
+```
+
+The service writes `{"origin", "pid"}` to the file of `--ready`. It stops at the end of its
+standard input, when the file of `--stop FILE` comes into being, and at `SIGINT` or
+`SIGTERM`. On each path it closes the worker and removes its database. `--owner PREFIX` is
+the prefix of the resources of Looper. `--port N` is the port of the API. The service needs
+Bun and a PostgreSQL server, as the replay does. `tests/test_bench_service.py` runs a batch
+against this service.
+
 ## The legacy baseline
 
 The legacy baseline is the upstream harness in its own checkout at the pinned revision.
@@ -230,22 +414,68 @@ inventory):
 `tests/legacy_stub.py` is a stand-in for the legacy harness. The tests of the adapter use
 it, so they make no paid call.
 
+### The batch of the legacy baseline
+
+`bench-legacy` runs the tasks of a manifest through `run_legacy`. It has the output, the
+budget and the grading stage of `bench`.
+
+```sh
+python3 -B -m eval.harness bench-legacy --checkout /path/to/upstream-checkout \
+  --task-reserve-usd 0.35 \
+  --retrieval "Parallel search, Exa as the complementary retrieval"
+```
+
+- `--checkout` is the upstream checkout at the pinned revision. The child runs in the root
+  of that checkout. `--command` replaces the bridge of the checkout with a stand-in process,
+  as a JSON list. Give one of the two options.
+- The legacy harness states no cost. `--task-reserve-usd` is the amount that the batch
+  reserves for one task. That amount stays charged as a charge that is not known.
+- `--timeout-s` is the time limit of one task. The default is 900 seconds. The adapter stops
+  a timed-out child before the batch writes its summary, its spend and its unfinished work.
+  An interrupt (Ctrl-C) stops each child in flight in the same way. The adapter looks at the
+  stop of the batch after each half second.
+- The key of the browse cache is `PREFIX:BENCHMARK:TASK_ID`. `PREFIX` is the identifier of
+  the batch, or `--cache-prefix`. Upstream used `BENCHMARK:TASK_ID`, so its cache stayed
+  warm across runs. `--cache-condition` states the cache condition of the batch for its
+  record. The default is `cold`. Each result states that condition too.
+- `--resume` continues a batch in its output directory. A task is skipped only when its
+  earlier result is complete, its report is not empty and its usage sidecar exists. That is
+  the resume rule of the upstream runner. The second part keeps the cache key prefix of the
+  first part. A reservation that was in flight when the earlier part ended is a charge that
+  is not known.
+- `--depth` and `--max-sources` go to each child as the arguments of the bridge. `--max-sources`
+  is 10 by default. The other options are those that the two commands share: the manifest, the
+  cache, `--limit`, `--output`, `--budget-usd`, `--concurrency`, `--retrieval`, `--condition`
+  and `--build`.
+
+`run.json` states the baseline of the batch: its name, its harness, its entry `src/bench.ts`
+and the commit of the manifest. Upstream measures the single agent loop, without `/v1`. The
+record also states the checkout, the commit of its `HEAD` and whether that commit is the
+commit of the manifest. A `bench` batch names the same baseline in `legacy_baseline`.
+
+The tests of the batch use `tests/legacy_stub.py`. They prove the legacy path without the
+upstream checkout and without a paid call.
+
 ## Commands
 
 | Command | Stage | Purpose |
 |---|---|---|
 | `bun run modegolden` | Generation and grading | Replay the four cases two times and compare the replays and the scores |
 | `bun --no-env-file run eval/modegolden/generate.ts OUTPUT_DIR [--now EPOCH_MS]` | Generation | Replay the four cases one time |
+| `bun --no-env-file run eval/bench/service.ts [--ready FILE]` | Setup | Start a local service in the fixture mode for a check of the runner |
 | `python3 -B -m eval.harness score-modegolden --reports DIR --output FILE` | Grading | Grade the saved reports of a replay with the answer key |
 | `python3 -B -m eval.harness fetch-datasets [--cache DIR]` | Setup | Download the two pinned dataset files, or confirm the cache |
 | `python3 -B -m eval.harness select-heldout --draco FILE --researchrubrics FILE --output FILE` | Setup | Write the held-out manifest from two pinned dataset files |
 | `python3 -B -m eval.harness score-verdicts --benchmark B --dataset FILE --verdicts DIR --output FILE` | Grading | Score stored verdict files |
+| `python3 -B -m eval.harness bench --api ORIGIN --retrieval TEXT [options]` | Generation | Run the tasks of a manifest through `POST /v1/research-runs` and store their reports |
+| `python3 -B -m eval.harness bench-legacy --task-reserve-usd USD --retrieval TEXT [options]` | Generation | Run the tasks of a manifest in the legacy harness of a checkout, or in a stand-in process |
 
 ## Later tasks
 
-- T031 adds the HTTP benchmark runner through `POST /v1/research-runs`. The runner selects
-  the tasks of a manifest by identifier. It adds the batch, the budget and the resume rule
-  of the legacy baseline on `harness/legacy.py`. Its proof of the legacy path uses a
+- T031 added the HTTP benchmark runner (`harness/runner.py`) and the batch of the legacy
+  baseline. The tests of both paths make no paid call: they use a stand-in of the API and a
   stand-in process.
+- T032 and T033 run the first baselines with `bench`. They need the actual spend of a run,
+  which the `usage` member of `/v1` states (T096).
 - T043 adds the judge adapters, the cache of verdicts, and the `judge`, `score` and
   `report` commands for the benchmark results.
