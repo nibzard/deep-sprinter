@@ -118,9 +118,15 @@ export function buildFallbackDraft(dossier: ResearchDossier, version: number): R
   }
   summary.push('A fallback built this report from the claims one by one. It does not synthesize them.');
   const lines = [`# ${escapeInline(dossier.question)}`, '', '## Executive summary', '', summary.join(' '), ''];
-  // The summary names the first claim of each group. Without required questions, it names the first three claims.
+  // The summary names the first claim of each group. A claim can answer two questions, so its line appears at the first
+  // group only. Without required questions, the summary names the first three claims.
   const leading = known.length > 0 ? filled.map((group) => group.claims[0]) : sourced.slice(0, 3);
-  lines.push(...leading.map(claimLine));
+  const seenClaimIds = new Set<Id>();
+  for (const entry of leading) {
+    if (seenClaimIds.has(entry.claim.id)) continue;
+    seenClaimIds.add(entry.claim.id);
+    lines.push(claimLine(entry));
+  }
 
   lines.push('', '## Direct answer', '', 'Each statement below cites the sources that support it.');
   for (const group of filled) {

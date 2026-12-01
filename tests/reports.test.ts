@@ -837,6 +837,93 @@ describe('fallback reports: acceptance 4', () => {
     expect(result.value.text).not.toContain('### Which region is cheapest?');
   });
 
+  test('a shared first claim appears once in the fallback summary and under both questions', () => {
+    const base = dossier();
+    const claims = base.claims.map((claim) =>
+      claim.id === 'c_a' ? { ...claim, requiredQuestionIds: ['q_price', 'q_limits'] } : claim,
+    );
+    const built = buildFallbackReport({
+      ...base,
+      plan: { ...base.plan, requiredQuestions: base.plan.requiredQuestions.slice(0, 2) },
+      claims,
+      coverage: base.coverage.slice(0, 2),
+    }, 1, IDENTITY);
+    if (!built.success) throw new Error(built.error.message);
+
+    const summary = sectionsOf(built.value.markdown)[REPORT_HEADINGS.executiveSummary];
+    expect(summary).toBe([
+      'The captured evidence supports 3 claims from 2 sources. It has evidence for 2 of 2 required questions. A fallback built this report from the claims one by one. It does not synthesize them.',
+      '',
+      A_LINE,
+      FOUNDED_LINE,
+    ].join('\n'));
+    const answers = sectionsOf(built.value.markdown, 3);
+    expect(answers[PRICE_HEADING.slice(4)]).toBe(`${A_LINE}\n${B_LINE}`);
+    expect(answers[LIMITS]).toBe(`${A_LINE}\n${B_LINE}`);
+  });
+
+  test('the line of a claim that two questions share stays at the first question, also when a question comes between', () => {
+    const base = dossier();
+    const claims = base.claims.map((claim) =>
+      claim.id === 'c_a' ? { ...claim, requiredQuestionIds: ['q_price', 'q_region'] } : claim,
+    );
+    const built = buildFallbackReport({
+      ...base,
+      claims,
+      coverage: [base.coverage[0], base.coverage[1], { requiredQuestionId: 'q_region', state: 'covered' }],
+    }, 1, IDENTITY);
+    if (!built.success) throw new Error(built.error.message);
+
+    // The questions on price and on region have the same first claim. The question on rate limits comes between them.
+    const summary = sectionsOf(built.value.markdown)[REPORT_HEADINGS.executiveSummary];
+    expect(summary).toBe([
+      'The captured evidence supports 3 claims from 2 sources. It has evidence for 3 of 3 required questions. A fallback built this report from the claims one by one. It does not synthesize them.',
+      '',
+      A_LINE,
+      B_LINE,
+      FOUNDED_LINE,
+    ].join('\n'));
+    // The direct answer keeps the claim under each question that it answers.
+    const answers = sectionsOf(built.value.markdown, 3);
+    expect(answers[PRICE_HEADING.slice(4)]).toBe(`${A_LINE}\n${B_LINE}`);
+    expect(answers[LIMITS]).toBe(B_LINE);
+    expect(answers[REGION]).toBe(A_LINE);
+  });
+
+  // A summary with one line keeps its citation in the two shapes that give one line. The first shape is that of the
+  // record of the ninth review: one claim answers two questions.
+  for (const [shape, questionIds, coverage] of [
+    ['two questions', ['q_price', 'q_limits'], 'It has evidence for 2 of 2 required questions.'],
+    ['one question', ['q_price'], 'It has evidence for 1 of 1 required question.'],
+  ] as const) {
+    test(`a report with one claim that answers ${shape} has one line in its summary, and the line under each question`, () => {
+      const base = dossier();
+      const line = '- Provider A costs $0.10 per 1M tokens. [S2]';
+      const built = buildFallbackReport(
+        dossier({
+          plan: { question: FALLBACK_QUESTION, requiredQuestions: base.plan.requiredQuestions.slice(0, questionIds.length), branches: [] },
+          claims: [researchClaim('c_only', 'Provider A costs $0.10 per 1M tokens.', 'supported', questionIds)],
+          links: [{ claimId: 'c_only', passageId: 'p_a', relation: 'supports' }],
+          coverage: questionIds.map((requiredQuestionId) => ({ requiredQuestionId, state: 'covered' as const })),
+        }),
+        1,
+        IDENTITY,
+      );
+      if (!built.success) throw new Error(built.error.message);
+
+      const sections = sectionsOf(built.value.markdown);
+      expect(sections[REPORT_HEADINGS.executiveSummary]).toBe(
+        [`The captured evidence supports 1 claim from 1 source. ${coverage} A fallback built this report from the claims one by one. It does not synthesize them.`, '', line].join('\n'),
+      );
+      // The direct answer has the claim under each question that it answers.
+      const answers = sectionsOf(built.value.markdown, 3);
+      expect(answers[PRICE_HEADING.slice(4)]).toBe(line);
+      if (questionIds.length === 2) expect(answers[LIMITS]).toBe(line);
+      else expect(Object.keys(answers)).toEqual([PRICE_HEADING.slice(4)]);
+      expect(built.value.verificationStatus).toBe('verified');
+    });
+  }
+
   test('a fallback draft that has no supported claim with a captured source is an error, not an unsourced report', () => {
     expect(buildFallbackDraft(dossier({ claims: [] }), 1)).toEqual({
       success: false,
