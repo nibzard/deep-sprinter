@@ -47,7 +47,16 @@ import {
   runPolicyOf,
   type DeploymentConfiguration,
 } from './configuration';
-import { RUN_RULE_OUTCOMES, ServiceError, admissionRefusal, evidenceRefusal, runNotFound, serviceErrorOf } from './errors';
+import {
+  LATE_DELIVERY,
+  RUN_RULE_OUTCOMES,
+  SUPERSEDED_DRAFT,
+  ServiceError,
+  admissionRefusal,
+  evidenceRefusal,
+  runNotFound,
+  serviceErrorOf,
+} from './errors';
 import type {
   AdvanceRunInput,
   ConsolidationResult,
@@ -60,6 +69,7 @@ import type {
   PlanUpdate,
   RecordEvidenceInput,
   RecordedEvidence,
+  ReportDraftInput,
   ReportVersionInput,
   ResearchOperations,
   ResearchService,
@@ -113,6 +123,7 @@ const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject
 const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
 const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
 const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
+const ReportDraftInputSchema: z.ZodType<ReportDraftInput> = z.strictObject({ version: z.int().min(1), taskKey: TaskKeySchema });
 const TaskDispatchSchema = z.strictObject({ queueName: z.string().min(1), absurdTaskId: z.string().min(1) });
 
 const systemIdentity: RunIdentity = {
@@ -482,6 +493,16 @@ class DefaultResearchService {
         if (isTerminalStatus(run.status)) {
           throw new ServiceError('run_terminal', `Run "${run.id}" has the terminal status "${run.status}". A late event is refused.`);
         }
+        // The run is read under its lock, so the latest version of the draft is the one that the next event follows.
+        const versions = events.flatMap((event) => (event.type === 'report.delta' ? [event.version] : []));
+        if (versions.length > 0) {
+          const started = await tx.events.latest(runId, ['report.started']);
+          if (started?.type === 'report.started' && versions.some((version) => version < started.version)) {
+            throw new ServiceError('conflict', `A later version of the draft of run "${runId}" started. A chunk of a delivery of an earlier version is not published.`, {
+              path: SUPERSEDED_DRAFT,
+            });
+          }
+        }
         return parseContract(z.array(RunEventSchema), await tx.events.append(run.id, events, { at: this.identity.now() }));
       }),
     );
@@ -540,20 +561,51 @@ class DefaultResearchService {
     );
   }
 
+  startReportDraft(runId: Id, input: ReportDraftInput): Promise<number> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        const { version: minimum, taskKey } = this.parse(ReportDraftInputSchema, input);
+        const { run } = await tx.runs.lock(runId);
+        this.refuseTerminal(run);
+        const task = await tx.tasks.get(runId, taskKey);
+        if (task === null) throw runNotFound(runId);
+        const stored = await tx.reports.findLatestDraft(runId);
+        // Two deliveries of one record can run at the same time. The record ended, or a draft of the report is stored
+        // at or above the minimum of the record: this delivery comes late and starts no new version. That draft came
+        // from another delivery of the record or from a later attempt: each of them starts a version at or above it.
+        if (task.completedAt !== null || (stored !== null && stored.version >= minimum)) {
+          throw new ServiceError('conflict', `The task "${taskKey}" of run "${runId}" ended, or another delivery stored a draft of the report. This delivery starts no new draft.`, {
+            path: LATE_DELIVERY,
+          });
+        }
+        const version = await this.nextReportVersion(tx, runId, minimum);
+        await tx.events.append(runId, [{ type: 'report.started', version }], { at: this.identity.now() });
+        return version;
+      }),
+    );
+  }
+
   writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
-        const { version } = this.parse(ReportVersionInputSchema, input);
+        const { version: minimum } = this.parse(ReportVersionInputSchema, input);
         const { run, ledger } = await this.ledgerOf(tx, runId);
         this.refuseTerminal(run);
         if (ledger.dossier === undefined) {
           throw new ServiceError('conflict', `Run "${runId}" has no frozen dossier. The report needs the dossier of a stopped research.`);
         }
+        const version = await this.nextReportVersion(tx, runId, minimum);
         const built = buildFallbackDraft(ledger.dossier, version);
         if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
         return tx.reports.saveReportDraft(built.value);
       }),
     );
+  }
+
+  private async nextReportVersion(tx: RunStore, runId: Id, minimum: number): Promise<number> {
+    const started = await tx.events.latest(runId, ['report.started']);
+    const draft = await tx.reports.findLatestDraft(runId);
+    return Math.max(minimum, (started?.type === 'report.started' ? started.version : 0) + 1, (draft?.version ?? 0) + 1);
   }
 
   verifyReport(runId: Id): Promise<ReportArtifact> {
@@ -593,6 +645,14 @@ class DefaultResearchService {
         // The report of the version exists: a second delivery gives it and publishes no event again.
         const previous = await tx.reports.findLatestReport(runId);
         if (previous !== null && previous.version === artifact.version) return previous;
+        // A newer delivery of the record started the next version of the draft. Its chunks go out under that version, so
+        // this delivery stores nothing: one text for each version of a draft (spec.md §8.2).
+        const started = await tx.events.latest(runId, ['report.started']);
+        if (started?.type === 'report.started' && started.version > artifact.version) {
+          throw new ServiceError('conflict', `A later version of the draft of run "${runId}" started. The delivery of version ${artifact.version} stores nothing.`, {
+            path: SUPERSEDED_DRAFT,
+          });
+        }
         if (draft.runId !== runId || artifact.runId !== runId || draft.version !== artifact.version) {
           throw new ServiceError('invalid_request', 'The draft and the artifact must belong to this run and have the same version.');
         }

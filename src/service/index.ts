@@ -209,9 +209,15 @@ export interface TaskDispatch {
   absurdTaskId: string;
 }
 
-/** The number of the draft of the report. The first draft has the number 1. */
+/** The minimum version of a new report draft. The first draft has version 1. */
 export interface ReportVersionInput {
   version: number;
+}
+
+/** What the delivery of a task of the synthesis sends when it starts a draft. */
+export interface ReportDraftInput extends ReportVersionInput {
+  /** The record of the task of the delivery. */
+  taskKey: string;
 }
 
 /** The draft and the artifact that a report writer wrote for one version of the report. */
@@ -250,6 +256,8 @@ export interface ResearchOperations {
   /**
    * Publishes events that no other operation publishes, for example `run.phase`, `run.stats` and the events of a report.
    * The run must be active: a late event cannot overwrite a terminal state, so no event follows `run.terminal`.
+   * It refuses a chunk of a version of the draft that a later `report.started` superseded (`conflict`, `path` is
+   * `SUPERSEDED_DRAFT`): after the start of a version, the stream has no chunk of a version before it.
    */
   publishEvents(runId: Id, payloads: readonly RunEventPayload[]): Promise<readonly RunEvent[]>;
   /**
@@ -273,7 +281,16 @@ export interface ResearchOperations {
    */
   endTask(runId: Id, taskKey: string, outcome: TaskOutcome): Promise<StoredTask>;
   /**
-   * Builds one version of the draft without a report writer, from the frozen dossier (spec.md §7.3), and stores it.
+   * Gives a new draft its version, above each version that the run committed, and publishes `report.started`.
+   * It refuses with `not_found` when the record of `taskKey` does not exist, as `startTask` does. It refuses with
+   * `conflict` (`path` is `LATE_DELIVERY`) when that record ended, or when a draft of the report is stored with a
+   * version at or above `version`: another delivery of the record stored that draft, or a later attempt stored it.
+   * The delivery that comes late starts no new version.
+   */
+  startReportDraft(runId: Id, input: ReportDraftInput): Promise<number>;
+  /**
+   * Builds and stores a new version of the draft from the frozen dossier without a report writer (spec.md §7.3).
+   * The version follows the rule of `startReportDraft`: it is `version` or above.
    * It refuses with `conflict` when the dossier is not frozen, and with `report_refused` when the dossier has no
    * supported claim with a captured source (`path` is then `no_evidence`).
    */
@@ -282,6 +299,8 @@ export interface ResearchOperations {
    * Stores the draft and the artifact that a report writer wrote (spec.md §5.3) with its event `report.completed`,
    * in one transaction. The writer ran the citation checks of the artifact. A second delivery changes nothing: when
    * the report of the version exists, the operation gives it and publishes no event again.
+   * It refuses with `conflict` (`path` is `SUPERSEDED_DRAFT`) when a later version of the draft started: a delivery
+   * that a newer delivery superseded stores nothing.
    */
   storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact>;
   /**
@@ -295,8 +314,10 @@ export interface ResearchOperations {
 export {
   ADMISSION_ERRORS,
   EVIDENCE_ERRORS,
+  LATE_DELIVERY,
   RUN_RULE_OUTCOMES,
   STORE_ERRORS,
+  SUPERSEDED_DRAFT,
   ServiceError,
   type RunRuleOutcome,
   type ServiceErrorCode,
