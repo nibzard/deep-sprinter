@@ -60,8 +60,11 @@ export function planDefect(plan: ResearchPlan): string | null {
  * What the prompt of the plan asks for (T018). The research model bounds no count, and the answer can state more, so
  * the coordinator caps the plan at these counts before the ledger keeps it. The limits of the run (spec.md §4.6) cut
  * the plan again at its dispatch.
+ *
+ * The prompt names no count for the assumptions. Each assumption takes the place of one card of the claims, so the
+ * coordinator bounds it: three is the most that the hosted model stated in the 8 live calls of T018.
  */
-export const PLAN_CAPS = Object.freeze({ requiredQuestions: 6, branches: 5, queriesPerBranch: 4, followUpQueries: 5 });
+export const PLAN_CAPS = Object.freeze({ requiredQuestions: 6, branches: 5, queriesPerBranch: 4, followUpQueries: 5, assumptions: 3 });
 
 // The character that no store of JSON keeps, and that a search request refuses.
 const NUL = String.fromCharCode(0);
@@ -72,13 +75,16 @@ export function isSearchableText(query: string): boolean {
 }
 
 /**
- * The plan with at most the counts that the prompt asks for. The branches and the questions keep their order, so the
- * first angles of the model stay.
+ * The plan with at most the counts of `PLAN_CAPS`. The branches, the questions and the assumptions keep their order,
+ * so the first angles of the model stay. An assumption whose identifier or text cannot go to the store stays out
+ * before the count is cut.
  */
 export function cappedPlan(plan: ResearchPlan): ResearchPlan {
   return {
     ...plan,
-    ...(plan.assumptions === undefined ? {} : { assumptions: plan.assumptions.filter((assumption) => isSearchableText(assumption.id) && isSearchableText(assumption.text)) }),
+    ...(plan.assumptions === undefined
+      ? {}
+      : { assumptions: plan.assumptions.filter((assumption) => isSearchableText(assumption.id) && isSearchableText(assumption.text)).slice(0, PLAN_CAPS.assumptions) }),
     requiredQuestions: plan.requiredQuestions.slice(0, PLAN_CAPS.requiredQuestions),
     branches: plan.branches.slice(0, PLAN_CAPS.branches).map((branch) => ({ ...branch, queries: branch.queries.slice(0, PLAN_CAPS.queriesPerBranch) })),
   };

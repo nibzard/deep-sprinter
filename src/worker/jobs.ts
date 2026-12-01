@@ -31,7 +31,9 @@ import {
   type RetrievalPurpose,
 } from '../providers/index';
 import {
+  LATE_DELIVERY,
   ServiceError,
+  SUPERSEDED_DRAFT,
   type ResearchOperations,
   type RunEventPayload,
   type StoredTask,
@@ -560,15 +562,30 @@ function storableWriter(writer: ReportWriter): ReportWriter {
   };
 }
 
+/** `true` when the service refused the start of a draft because the delivery of the task comes late. */
+const isLateDelivery = (error: unknown): boolean => error instanceof ServiceError && error.path === LATE_DELIVERY;
+
+/**
+ * `true` when the service refused a chunk or the report of a draft because a newer delivery of the task started the
+ * next version.
+ */
+const isSuperseded = (error: unknown): boolean => error instanceof ServiceError && error.path === SUPERSEDED_DRAFT;
+
 /**
  * One version of the report. In the fixture mode the job writes the fallback report: the service builds it from the
  * frozen dossier and stores it. In the live mode the job writes the report with the writer that the configuration of
  * the run selected (spec.md §5.3), and the service stores its draft and its artifact with `report.completed`.
+ *
+ * Two deliveries of one record can run at the same time, with no knowledge of each other. Each delivery names the
+ * version of its draft before its first chunk. The delivery that a newer delivery superseded stores nothing, and the
+ * service refuses its chunks that come after the start of the newer version (the job adapter ends the delivery as one
+ * that lost its claim). The delivery that comes late starts no draft: it gives the result of the report that another
+ * delivery stored.
  */
 const synthesizeJob: Job = async ({ run, task, operations, providers, call, now }) => {
-  const version = versionOf(task);
+  const minimumVersion = versionOf(task);
   if (providers.writers === null) {
-    const draft = await operations.writeFallbackReport(run.id, { version });
+    const draft = await operations.writeFallbackReport(run.id, { version: minimumVersion });
     return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length };
   }
   // The selection names the mode, the provider, the model and the version. After a restart, the process reads the
@@ -580,8 +597,16 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
     throw new ServiceError('conflict', `Run "${run.id}" has no frozen dossier. The report writer needs the dossier of a stopped research.`);
   }
   const context = call();
-  // The event of the start comes before the first chunk of the draft.
-  await operations.publishEvents(run.id, [{ type: 'report.started', version }]);
+  let version: number;
+  try {
+    version = await operations.startReportDraft(run.id, { version: minimumVersion, taskKey: task.taskKey });
+  } catch (error) {
+    if (!isLateDelivery(error)) throw error;
+    const { draft: stored, report } = await operations.loadRun(run.id);
+    // The record ended with no report, for example when its delivery failed. The refusal is then the outcome.
+    if (stored === null || report === null) throw error;
+    return { version: report.version, origin: stored.origin, completion: stored.completion, verificationStatus: report.verificationStatus, chars: [...stored.text].length };
+  }
   const deltas = new ReportDeltas((events) => operations.publishEvents(run.id, events), REPORT_DELTA_BATCH_MS, REPORT_DELTA_BATCH_CHARS);
   const result = await writeReport({
     writer: storableWriter(writer),
@@ -700,6 +725,8 @@ function storableOutcome(outcome: TaskOutcome): TaskOutcome {
  * - The run ended: the handler closes the task with `run_terminal`. It does no work, and nothing is retried.
  * - The handler lost its claim during its work: it gives the error of Absurd to Absurd and writes no outcome. The
  *   attempt that has the claim now, or the reconciler, ends the record.
+ * - A delivery of the synthesis that a newer delivery superseded ends the same way: it publishes no chunk after the
+ *   start of the newer version, it stores no report, and it writes no outcome.
  * - Every other failure is the outcome of the task. Absurd completes the task with it.
  */
 export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependencies) {
@@ -755,6 +782,9 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
         // A lost claim is not a failure of the task. The error of Absurd ends the handler, and nothing is written:
         // the attempt that has the claim now does the work.
         lease.assertAlive();
+        // A newer delivery of the record started the next draft. The claim of this delivery ended, also when its
+        // lease does not know it yet: the error of Absurd ends the handler, and the newer delivery ends the record.
+        if (isSuperseded(error)) throw new FailedTask();
         const failure = failureOf(error);
         if (failure.internal) deps.log.error('A job ended with an error that has no type of the application.', { runId, taskKey, error: describeError(error) });
         outcome = failure.outcome;
