@@ -1,0 +1,6 @@
+# Context
+
+## Background
+The one line that the worker of T095 corrected in an earlier attempt.
+That worktree had an older base, so the line was applied by exact
+match on the work log of 2026-12-02. T095 is still open.
