@@ -1,0 +1,13 @@
+# Context
+
+## Background
+Second push of 2026-12-02, at the word of the user ("yes commit all
+and push"): the content that stayed outside the first push. to-do.json
+is the snapshot of the stopped run of Looper.
+
+## Gotchas
+- The next merge of the line takes the tree of the tip (pushline.py).
+  So these files leave the tree of main again, unless the line has them
+  too. The commit stays in the history.
+- to-do.json has names of findings that have the shape of a key of
+  Parallel (`looper:finding:parallel-...`). They are names, not keys.
