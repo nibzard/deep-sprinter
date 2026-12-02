@@ -901,7 +901,7 @@ describe('configuration', () => {
     expect(Object.keys(provider).sort()).toEqual(
       [
         'ask', 'calibration', 'checkCitation', 'checkCitations', 'classify', 'classifyIntent', 'judge', 'judgeClaim', 'judgeClaims', 'judgeDuplicate',
-        'judgeSource', 'judgeSources', 'ledger', 'model', 'provider', 'score', 'scoreGap', 'screenAnswer',
+        'judgeSource', 'judgeSources', 'ledger', 'model', 'provider', 'score', 'scoreGap', 'scoreGaps', 'screenAnswer',
       ].sort(),
     );
   });

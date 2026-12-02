@@ -1,3 +1,5 @@
+import type { RunIntake } from './intake';
+
 export type Id = string;
 export type ISODateTime = string;
 
@@ -23,7 +25,8 @@ export function isTerminalStatus(status: RunLifecycleStatus): boolean {
 /**
  * Why the research of a run stopped (spec.md §4.6, §8.3):
  * `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer.
- * `deadline`: the time limit for evidence collection ended. `budget`: the spend limit ended.
+ * `deadline`: the time limit for evidence collection ended. `budget`: the research reached a limit on work or on
+ * spend (spec.md §4.6): its spend limit, or a cap on its follow-ups, its tasks, its attempts or the depth of a branch.
  * `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result.
  */
 export const RUN_STOP_REASONS = [
@@ -154,6 +157,7 @@ export interface RunConfiguration {
   readonly writer: WriterSelection;
   readonly limits: EffectiveLimits;
   readonly calibration: CalibrationSettings;
+  readonly intake?: RunIntake;
 }
 
 /** A request of a run after admission applied its defaults. */

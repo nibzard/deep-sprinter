@@ -918,7 +918,7 @@
       "StopReason": {
         "type": "string",
         "enum": ["sufficient", "low_expected_value", "deadline", "budget", "user_finalize", "degraded"],
-        "description": "Why the research stopped. `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer. `deadline`: the time limit ended. `budget`: the spend limit ended. `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result."
+        "description": "Why the research stopped. `sufficient`: the coverage is adequate. `low_expected_value`: more evidence is unlikely to change the answer. `deadline`: the time limit ended. `budget`: the research reached a limit on work or on spend. `user_finalize`: a client sent the finalize action. `degraded`: a fallback produced the result."
       },
       "RunLimits": {
         "type": "object",

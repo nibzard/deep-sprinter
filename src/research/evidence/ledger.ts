@@ -681,7 +681,7 @@ export function appendBatch(ledger: EvidenceLedger, batch: EvidenceBatch): Appen
     ledger: Object.freeze({
       ...ledger,
       batchIds: [...ledger.batchIds, batch.id],
-      pending: true,
+      pending: ledger.pending || newCandidates.length > 0,
       sources: appended(ledger.sources, newSources),
       passages: appended(ledger.passages, newPassages),
       candidates: appended(ledger.candidates, newCandidates),

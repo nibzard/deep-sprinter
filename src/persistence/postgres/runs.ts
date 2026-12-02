@@ -9,6 +9,7 @@ import type {
   ResearchMode,
   ResearchRun,
   RunConfiguration,
+  RunIntake,
   RunLifecycleStatus,
   RunStopReason,
 } from '../../research/runs/index';
@@ -317,7 +318,7 @@ export class RunRepository {
   /**
    * Changes a run with the function of the run domain. The function receives the run as the store has it and returns
    * the run after the change. The store writes the status, the stop reason and the flag of a requested finalization.
-   * The request, the configuration, the owner and the time of creation do not change after admission.
+   * This operation preserves the request, configuration, owner and time of creation.
    */
   async update(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<StoredRun> {
     return (await this.revise(runId, mutate)).after;
@@ -357,6 +358,21 @@ export class RunRepository {
       );
       return { before: storedOf(row), after: storedOf(result.rows[0]) };
     });
+  }
+
+  /**
+   * Adds the intake of the run to its configuration. The intake is sealed once, and only while the run is in research.
+   * A run that has an intake, or that left the status `researching`, does not change.
+   */
+  async sealIntake(runId: Id, intake: RunIntake): Promise<void> {
+    refuseSecrets(intake, 'run.configuration.intake');
+    const result = await this.store.query(
+      `update research_runs r
+       set configuration = configuration || jsonb_build_object('intake', $3::jsonb)
+       where r.id = $2 and ${OWNED_RUN} and status = 'researching' and not (configuration ? 'intake')`,
+      [this.store.owner, runId, JSON.stringify(intake)],
+    );
+    if (result.rowCount === 0 && await this.find(runId) === null) throw notFound(runId);
   }
 
   /** Deletes the run with each record that belongs to it. */

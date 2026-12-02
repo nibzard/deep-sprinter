@@ -23,9 +23,13 @@ import {
 import {
   admitRun,
   cancelRun,
+  COMPLEXITIES,
   failByLimit,
+  intakeOf,
+  INTENTS,
   isTerminalStatus,
   requestFinalize,
+  RETRIEVAL_ROUTES,
   stopResearch,
   transition,
   type DossierStopReason,
@@ -115,7 +119,15 @@ const AdvanceRunInputSchema = z.strictObject({
   reason: text(CONTRACT_LIMITS.terminalReasonChars).optional(),
   stopReason: z.string().optional(),
 });
-const SetPlanInputSchema: z.ZodType<SetPlanInput> = z.strictObject({ plan: z.custom<ResearchPlan>() });
+const SetPlanInputSchema: z.ZodType<SetPlanInput> = z.strictObject({
+  plan: z.custom<ResearchPlan>(),
+  classification: z.strictObject({
+    source: z.enum(['decision_provider', 'deterministic_filter', 'research_model', 'skipped']),
+    intent: z.enum(INTENTS),
+    complexity: z.enum(COMPLEXITIES),
+    route: z.enum(RETRIEVAL_ROUTES),
+  }).optional(),
+});
 const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject({
   taskKey: z.string(),
   part: z.string().regex(/^[a-z][a-z0-9]{0,15}$/).optional(),
@@ -444,6 +456,7 @@ class DefaultResearchService {
         }
         await this.commit(tx, run, result.ledger, []);
         await tx.evidence.saveCaptures(runId, acceptedCaptures(result.ledger, storable.sources));
+        if (run.status === 'researching' && result.ledger.candidates !== ledger.candidates) await tx.tasks.wake(runId);
         // Each rejection names the location of its value in the batch that the caller delivered.
         return {
           outcome: result.outcome,
@@ -457,10 +470,13 @@ class DefaultResearchService {
   setPlan(runId: Id, input: SetPlanInput): Promise<PlanUpdate> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
-        const { plan } = this.parse(SetPlanInputSchema, input);
+        const { plan, classification } = this.parse(SetPlanInputSchema, input);
         const { run, ledger } = await this.ledgerOf(tx, runId);
         const result = setPlan(ledger, plan);
         if (!result.success) throw evidenceRefusal(result.error);
+        if (classification !== undefined && ledger.plan === undefined && run.status === 'researching') {
+          await tx.runs.sealIntake(runId, intakeOf(run, classification));
+        }
         // A plan that changes nothing writes nothing.
         if (result.changed) await this.commit(tx, run, result.ledger, []);
         return { changed: result.changed };
@@ -473,9 +489,9 @@ class DefaultResearchService {
       this.store.transaction(async (tx) => {
         const { run, ledger } = await this.ledgerOf(tx, runId);
         const result = consolidate(ledger);
-        // `changed` decides the write of the ledger, and `events` decides the events. The two can differ: a link or a
-        // rank value can change when no card moves. A write that needs an event would lose that change.
-        if (result.changed) await this.commit(tx, run, result.ledger, result.events);
+        // The consolidation changes the ledger only while evidence is pending. The write stores the end of that state,
+        // also when no card moved: else each later call would read the same pending evidence.
+        if (ledger.pending) await this.commit(tx, run, result.ledger, result.events);
         return result;
       }),
     );

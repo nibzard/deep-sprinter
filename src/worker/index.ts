@@ -6,6 +6,7 @@ import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
 import { createJobHandler, type WorkerProviders } from './jobs';
 import { createResearchLoop } from './research-loop';
+import { searchProvidersOf } from './research-admission';
 import { WorkerPools, type TaskHandlerOf } from './pools';
 import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
 import { cancelInQueue, firstCoordinatorTaskOf, reconcile, spawnTask, type Reconciliation } from './reconcile';
@@ -166,6 +167,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(given.fetch === undefined ? {} : { fetch: given.fetch }),
       ...(given.writerPolicy === undefined ? {} : { writerPolicy: given.writerPolicy }),
       ...(given.textModels === undefined ? {} : { textModels: given.textModels }),
+      ...(given.decisions === undefined ? {} : { decisions: given.decisions }),
     });
   } catch (error) {
     await pool.end().catch(() => undefined);
@@ -196,7 +198,13 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   };
   const coordinator: CoordinatorDependencies = {
     store,
-    loop: options.loop ?? createResearchLoop(),
+    // The loop of the process: its decisions rate a gap when the providers of the process can, it admits as many
+    // branch tasks at one time as the pool of the worker runs, and it estimates a search with the adapter of its purpose.
+    loop: options.loop ?? createResearchLoop({
+      scoreGaps: providers.decisions?.scoreGap !== undefined || providers.decisions?.scoreGaps !== undefined,
+      branchConcurrency: settings.concurrency['research.branch'],
+      searchProviders: searchProvidersOf(providers, options.providers?.retrievalConfiguration),
+    }),
     settings,
     log,
     now,

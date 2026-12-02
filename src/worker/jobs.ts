@@ -14,9 +14,11 @@ import {
 } from '../research/evidence/index';
 import type { ReportChunk } from '../research/reports/index';
 import {
+  PLAN_CAPS,
   cappedPlan,
   dispatchablePlan,
   finalizationDeadlineOf,
+  intakeOf,
   isSearchableText,
   planDefect,
   synthesisDeadlineOf,
@@ -51,6 +53,7 @@ import {
   type TaskState,
 } from '../service/index';
 import type { JobTaskType } from './keys';
+import { classifyIntake, rateGapBatch, type WorkerDecisions } from './decisions';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
@@ -67,6 +70,7 @@ export interface WorkerProviders {
    */
   readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
+  readonly decisions?: WorkerDecisions;
   /**
    * The report writers of the process (spec.md §5.3), or `null` when the process has no text model: the fixture mode
    * without `textModels`. The job then writes the fallback report of the report domain.
@@ -95,7 +99,7 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
  * durable task for cheap calls"). The prompt of the plan asks for at most 4 queries in a branch, so the queries of a
  * branch start together. The pool of the process bounds the branch tasks that run at the same time.
  */
-const BRANCH_SEARCH_CONCURRENCY = 4;
+export const BRANCH_SEARCH_CONCURRENCY = 4;
 /** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
 const EXTRACTION_SOURCES = 50;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
@@ -138,6 +142,7 @@ export interface BranchInput {
   queryPurposes?: readonly QueryPurpose[];
   /** The required questions of the plan that the branch serves. Each candidate claim of the branch states them. */
   requiredQuestionIds?: readonly string[];
+  gap?: string;
   /**
    * `true` when the branch covers a material part of the question: the retrieval policy then hedges a search that
    * stays without an answer (spec.md §4.4: "selectively hedge tail latency and critical gaps").
@@ -185,6 +190,7 @@ function branchInputOf(task: StoredTask): BranchInput {
     // A purpose that is not one of the four purposes is no purpose: the query is `broad`.
     queryPurposes: (queries as string[]).map((_, index) => (isPurpose(stated[index]) ? stated[index] : 'broad')),
     ...(Array.isArray(questions) ? { requiredQuestionIds: questions.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(typeof input?.gap === 'string' && isSearchableText(input.gap) ? { gap: input.gap } : {}),
     ...(input?.critical === true ? { critical: true } : {}),
     round: typeof input?.round === 'number' ? input.round : 1,
     ...(input?.speculative === true ? { speculative: true } : {}),
@@ -234,17 +240,22 @@ function versionOf(task: StoredTask): number {
  * request and has its purpose. The result has the identifiers of the branches, so that a reader of the task sees what
  * it did.
  */
-const planJob: Job = async ({ run, operations, providers, call }) => {
-  const stated = await providers.research.plan(run.request.topic, call());
-  // The research model bounds no count. The coordinator caps the plan at the counts that the prompt asks for, and it
-  // states each query in the form of a search request. The limits of the run cut the plan at its dispatch.
-  const plan = dispatchablePlan(cappedPlan(stated));
+const planJob: Job = async (work) => {
+  const { run, task, operations, providers, call } = work;
+  if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
+  const [stated, classification] = await Promise.all([
+    providers.research.plan(run.request.topic, call()),
+    classifyIntake(run.request.topic, providers.decisions, call()),
+  ]);
+  const intake = run.configuration.intake ?? intakeOf(run, classification);
+  const plan = dispatchablePlan(cappedPlan(stated, Math.max(PLAN_CAPS.branches, intake.initialBranches)));
   // The research model bounds no count. A plan with no required question, no branch or a branch without a query
   // cannot guide the research, and a new attempt gives another plan only by chance: it stays out of the ledger, and
-  // the coordinator makes the deterministic plan.
+  // the coordinator makes the deterministic plan. The class of the question sets the number of branches that the plan
+  // keeps: a question of a high complexity keeps more branches (spec.md §2.4, §4.2).
   const defect = planDefect(plan);
   if (defect !== null) throw new ServiceError('invalid_plan', `The plan cannot guide the research. The defect is at "${defect}".`, { path: defect });
-  const { changed } = await operations.setPlan(run.id, { plan });
+  const { changed } = await operations.setPlan(run.id, { plan, classification });
   return {
     branchIds: plan.branches.map((branch) => branch.id),
     requiredQuestions: plan.requiredQuestions.length,
@@ -299,7 +310,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const queries = plannedQueries(input, input.queryPurposes ?? []);
   // A delivery that comes after a crash reads the mark of the first delivery before it makes a call.
   const { ledger } = await operations.loadRun(run.id);
-  if (ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
+  if (run.status !== 'researching' || ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
   if (ledger?.batchIds.includes(task.taskKey)) {
     return {
       round: input.round,
@@ -352,9 +363,14 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     if (frozen) return;
     let outcome: RetrievalOutcome;
     try {
-      // The purpose of the query selects the search provider. A `broad` query goes to the default provider only. A
-      // critical branch hedges a search that stays without an answer.
-      outcome = await providers.retrieval.retrieve({ query: planned.query, purpose: planned.purpose, ...(input.critical === true ? { critical: true } : {}) }, call());
+      // The purpose of the query selects the search provider. A `broad` query goes to the default provider only. A task
+      // that states the gap of a material question searches in the mode `deep` with that gap (spec.md §4.4); a task
+      // without a gap searches in the mode `fast`. A critical branch hedges a search that stays without an answer.
+      outcome = await providers.retrieval.retrieve({
+        query: planned.query, purpose: planned.purpose,
+        ...(input.gap === undefined ? {} : { mode: 'deep', gap: input.gap }),
+        ...(input.critical === true ? { critical: true } : {}),
+      }, call());
     } catch (error) {
       failures[index] = error;
       failedQueries.push({ query: planned.query, error: failureRecord(error) });
@@ -388,9 +404,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     }
   };
 
-  // spec.md §4.4: normalized queries are deduplicated before dispatch, and the fast modes serve most calls. The task
-  // input states no material gap, so each search is in the mode `fast`. The pool starts the next query when one ends.
   let next = 0;
+  // Up to four queries of a branch start together. A worker of the task starts the next query when one ends.
   const worker = async (): Promise<void> => {
     while (next < queries.length) {
       const index = next;
@@ -447,7 +462,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       : await providers.research.extract(
           {
             question: run.request.topic,
-            objective: input.objective,
+            objective: input.gap ?? input.objective,
             sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
             passages: extractionPassages,
           },
@@ -707,6 +722,7 @@ function failureOf(error: unknown): { outcome: TaskOutcome; internal: boolean } 
           sent: error.sent,
           retryable: error.retryable,
           ...(error.attemptId === undefined ? {} : { attemptId: error.attemptId }),
+          ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
           ...(error.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: error.estimatedCostMicroUsd }),
         },
       },
@@ -799,7 +815,11 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       const { run, synthesisStartedAt } = await deps.operations.loadRun(runId);
       const controller = new AbortController();
       lease.onCancel(() => controller.abort());
-      const until = stageEndOf(taskType, run, synthesisStartedAt);
+      const stageEnd = stageEndOf(taskType, run, synthesisStartedAt);
+      // A rating task ends by the time that its input states: its call gets that deadline, so the coordinator gets its
+      // ratings in time for the follow-up, or it ranks the gaps with the rule.
+      const until = taskType === 'research.plan' && Array.isArray(task.input?.gapBatch) && typeof task.input?.untilMs === 'number'
+        ? Math.min(stageEnd, task.input.untilMs) : stageEnd;
       // The writer uses the time left before verification. Its adapter can set a shorter timeout.
       const budgetMs = taskType === 'research.synthesize' ? Number.POSITIVE_INFINITY : deps.settings.callBudgetMs;
       let outcome: TaskOutcome;
