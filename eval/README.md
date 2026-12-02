@@ -313,10 +313,18 @@ default is 6.00 USD, the starting budget of a routine candidate run in spec.md Â
   summary reports that charge as "not known". The available budget never states more than
   what is left.
 
-The API of the build of 2026-12-01 states no `usage` in its answers (T096 adds it). Until
-then, each run charges its whole reservation as a charge that is not known. A batch of 12
-Fast runs then reports 4.20 USD not known, which is not the actual spend. T032 and T033 need
-the actual spend.
+Each answer of a run states `usage` since T096. The runner reads `usage.estimatedCostUsd`
+as the known charge. It reads `usage.pendingReservationCostUsd` and `usage.uncertainCostUsd`
+as the part that is not known: the reservations of the calls in flight, and the reservations
+of the calls that reached a provider and stated no charge. A build before T096 states no
+`usage`. Each run then charges its whole reservation as a charge that is not known, so a
+batch of 12 Fast runs reports 4.20 USD not known.
+
+In the fixture mode, each call states its charge. A batch of the first two questions of
+`modegolden` and one unknown question reports 0.009711 USD known and 0 USD not known:
+0.004336, 0.003237 and 0.002138 USD for its three runs. `tests/test_bench_service.py` states
+these charges. `TASK.usage.json` states `timings`, `coverage` and `usage` of the run at its
+end.
 
 ### The grading stage
 
@@ -474,7 +482,7 @@ upstream checkout and without a paid call.
 - T031 added the HTTP benchmark runner (`harness/runner.py`) and the batch of the legacy
   baseline. The tests of both paths make no paid call: they use a stand-in of the API and a
   stand-in process.
-- T032 and T033 run the first baselines with `bench`. They need the actual spend of a run,
-  which the `usage` member of `/v1` states (T096).
+- T032 and T033 run the first baselines with `bench`. The `usage` member of each run of
+  `/v1` states its actual spend since T096.
 - T043 adds the judge adapters, the cache of verdicts, and the `judge`, `score` and
   `report` commands for the benchmark results.

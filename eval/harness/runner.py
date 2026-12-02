@@ -180,15 +180,20 @@ def _micro(value) -> int | None:
 
 def charge_of(run) -> tuple[float | None, float]:
     """
-    The charge of a run that its `usage` states: the known charge, and the cost of the reservations that are in
-    flight. The known charge is `None` when the API states no `usage`, or no total.
+    The charge of a run that its `usage` states: the known charge, and the part that is not known. That part is the
+    cost of the reservations that are in flight, and of the calls that reached their provider and stated no charge
+    (`uncertainCostUsd`, since T096). The known charge is `None` when the API states no `usage`, or no total.
     """
     usage = run.get("usage") if isinstance(run, dict) else None
     if not isinstance(usage, dict):
         return None, 0.0
     known = _micro(usage.get("estimatedCostUsd"))
     pending = _micro(usage.get("pendingReservationCostUsd")) if known is not None else None
-    return (None, 0.0) if pending is None else (known / MICRO_USD, pending / MICRO_USD)
+    if pending is None:
+        return None, 0.0
+    # A build before T096 states no `uncertainCostUsd`. Its calls that stated no charge stay in no sum that the runner reads.
+    uncertain = _micro(usage.get("uncertainCostUsd")) or 0
+    return known / MICRO_USD, (pending + uncertain) / MICRO_USD
 
 
 def _ended(run) -> bool:

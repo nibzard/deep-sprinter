@@ -62,6 +62,8 @@ class HelperTests(unittest.TestCase):
     def test_the_charge_of_a_run_is_known_only_when_its_usage_states_a_total_and_its_reservations_in_flight(self):
         self.assertEqual(runner.charge_of({}), (None, 0.0))
         self.assertEqual(runner.charge_of({"usage": {"estimatedCostUsd": 0.2, "pendingReservationCostUsd": 0.01}}), (0.2, 0.01))
+        # A call that reached its provider and stated no charge has an uncertain charge. The runner counts it as a part that is not known.
+        self.assertEqual(runner.charge_of({"usage": {"estimatedCostUsd": 0.2, "pendingReservationCostUsd": 0.01, "uncertainCostUsd": 0.005}}), (0.2, 0.015))
         # A usage without both amounts is not of the contract. Its charge is then not known. A boolean is not an amount.
         for usage in ({"estimatedCostUsd": 0.2}, {"pendingReservationCostUsd": 0.01}, {"estimatedCostUsd": "0.2"}, {"estimatedCostUsd": -1}, {"estimatedCostUsd": True, "pendingReservationCostUsd": False}):
             self.assertEqual(runner.charge_of({"usage": usage}), (None, 0.0), usage)

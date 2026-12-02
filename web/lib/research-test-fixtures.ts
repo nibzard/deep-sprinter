@@ -24,10 +24,19 @@ export function snapshot(overrides: Partial<ResearchRun> = {}): ResearchRun {
     params: { topic: 'How much does the bridge toll cost?', depth: 'quick', optimizeFor: 'balanced', harness: { type: 'massively_parallel' } },
     createdAt: at,
     updatedAt: at,
+    // A Quick run ends 60 seconds after its creation.
+    deadlineAt: '2026-11-29T09:01:00.000Z',
     stopReason: null,
     eventWatermark: 0,
     findings: [],
     stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+    limits: { maxBranches: 16, maxSearchRequests: 24, researchDeadlineMs: 8_000, maxCostUsd: 0.35, maxWallClockMs: 60_000 },
+    timings: { queued: 500, researching: 2_000 },
+    coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
+    usage: {
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      estimatedCostUsd: 0, reportedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+    },
     links,
     ...overrides,
   };

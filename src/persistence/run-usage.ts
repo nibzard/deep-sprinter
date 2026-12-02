@@ -19,6 +19,7 @@ export function runUsageOf(summary: UsageSummary): Omit<RunUsage, 'sources'> {
     cacheReadTokens,
     reportedCostUsd: microUsdToUsd(summary.reportedCostMicroUsd),
     estimatedCostUsd: microUsdToUsd(summary.reportedCostMicroUsd + summary.estimatedCostMicroUsd),
+    uncertainCostUsd: microUsdToUsd(summary.uncertainCostMicroUsd),
     pendingReservationCostUsd: microUsdToUsd(summary.pendingReservationMicroUsd),
     models: Object.fromEntries(models),
   };

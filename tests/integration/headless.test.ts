@@ -215,8 +215,12 @@ describe('the headless workflow: the API, one worker and no web client', () => {
     const created = await client.create(requestOf('deep'), { idempotencyKey: newIdempotencyKey() });
     expect(created.status).toBe(202);
     expect(created.body.limits).toMatchObject({ maxCostUsd: 1.5, maxWallClockMs: 120_000, researchDeadlineMs: 20_000 });
-    expect(created.body.deadlineAt).not.toBe(null);
-  }, 30_000);
+    // The document states `deadlineAt` as `null` before the run starts. The run starts after the answer of its
+    // creation, and the end of its time limit is then its date of creation plus the wall clock of the preset.
+    expect([created.body.status, created.body.deadlineAt]).toEqual(['queued', null]);
+    const finished = await client.awaitStatus(created.body.id, TERMINAL, RUN_MS);
+    expect(finished.deadlineAt).toBe(new Date(Date.parse(finished.createdAt) + 120_000).toISOString());
+  }, 60_000);
 
   test('creates a run with a key of idempotency: once for each key, and not without the key', async () => {
     const key = newIdempotencyKey();

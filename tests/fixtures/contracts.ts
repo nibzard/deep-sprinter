@@ -11,6 +11,7 @@ import type { FindingCard, SourceSnapshot, Visual } from '../../src/research/evi
 import type { ReportArtifact } from '../../src/research/reports/index';
 import type { RunCapabilities } from '../../src/research/runs/index';
 import type { CreateRunInput, RunEvent, RunEventPayload, RunSnapshot } from '../../src/service/index';
+import { EMPTY_USAGE } from '../../src/service/snapshot';
 
 export const RUN_ID = 'run_0b7f3c2a-5d21-4e8f-9a47-1c6d2e9f0b35';
 export const TIMESTAMP = '2026-11-27T12:37:00.123Z';
@@ -139,7 +140,8 @@ export const runSnapshotFixture: RunSnapshot = {
   coverage: { requiredQuestions: 3, covered: 1, partial: 1, missing: 1 },
   usage: {
     inputTokens: 500, outputTokens: 100, cacheReadTokens: 20,
-    reportedCostUsd: 0.001, estimatedCostUsd: 0.0014, pendingReservationCostUsd: 0.002, sources: 3,
+    // One call reached its provider and stated no charge. Its reservation is the charge that is not known.
+    reportedCostUsd: 0.001, estimatedCostUsd: 0.0014, uncertainCostUsd: 0.0005, pendingReservationCostUsd: 0.002, sources: 3,
     models: { 'qwen-3.8-27b': { inputTokens: 500, outputTokens: 100, cacheReadTokens: 20 } },
   },
   topic: 'How do fast inference providers change the economics of deep research?',
@@ -235,7 +237,8 @@ const RUN_LINKS = {
 
 /**
  * `ResearchRun` in the published document: a run that waits for its research. It has no event, so it has no phase.
- * Each nullable member is `null`, so that the sweep of the tests can replace each other member with `null`.
+ * It has no plan, no provider call and no stage after `queued`. Each nullable member is `null`, so that the sweep of
+ * the tests can replace each other member with `null`.
  */
 export const apiRunFixture: ApiResearchRun = {
   id: RUN_ID,
@@ -251,23 +254,31 @@ export const apiRunFixture: ApiResearchRun = {
   },
   createdAt: TIMESTAMP,
   updatedAt: TIMESTAMP,
+  deadlineAt: null,
   stopReason: null,
   eventWatermark: 0,
   findings: [],
   stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
   limits: runSnapshotFixture.limits,
+  timings: { queued: 0 },
+  coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
+  usage: { ...EMPTY_USAGE, sources: 0 },
   links: RUN_LINKS,
 };
 
-/** The same run while it researches: it has a phase, stats and cards at its event watermark. */
+/** The same run while it researches: it has a deadline, a phase, stats and cards at its event watermark. */
 export const apiRunningRunFixture: ApiResearchRun = {
   ...apiRunFixture,
   status: 'running',
   phase: 'investigating',
   updatedAt: '2026-11-27T12:37:08.500Z',
+  deadlineAt: runSnapshotFixture.deadlineAt,
   eventWatermark: runSnapshotFixture.eventWatermark,
   findings: runSnapshotFixture.findings,
   stats: { activeBranches: 6, sourcesExamined: 14, findings: 3 },
+  timings: runSnapshotFixture.timings,
+  coverage: runSnapshotFixture.coverage,
+  usage: runSnapshotFixture.usage,
 };
 
 /** `ResearchRunList` in the published document: the last page has no cursor for a next page. */
