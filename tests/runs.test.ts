@@ -20,6 +20,7 @@ import {
   admitRun,
   cancelRun,
   canTransition,
+  failByLimit,
   finalizationDeadlineOf,
   finalizationReserveOf,
   isRunStopReason,
@@ -353,6 +354,50 @@ describe('lifecycle: acceptance 1', () => {
     expect(advance(runIn('synthesizing'), 'partial').status).toBe('partial');
     expect(advance(runIn('verifying'), 'partial').status).toBe('partial');
     expect(advance(runIn('researching'), 'failed').status).toBe('failed');
+  });
+
+  test('a limit that fails the report of a run becomes its stop reason, and each other run fails as before', () => {
+    for (const from of ['synthesizing', 'verifying'] as const) {
+      for (const limit of ['budget', 'deadline'] as const) {
+        const run = runIn(from);
+        // The research of the run stopped with `sufficient`. The limit takes its place: it is the cause of the failure.
+        expect(run.stopReason).toBe('sufficient');
+        const result = failByLimit(run, 'failed', limit);
+        expect(result, `${from} by ${limit}`).toEqual({ success: true, run: { ...run, status: 'failed', stopReason: limit } });
+        if (result.success) expect(Object.isFrozen(result.run), `${from} by ${limit}`).toBe(true);
+        // The run that the function got did not change.
+        expect(run, `${from} by ${limit}`).toMatchObject({ status: from, stopReason: 'sufficient' });
+      }
+    }
+    // A run in research has no stop reason from its research. It fails as `transition` decides, with no stop reason.
+    const researching = runIn('researching');
+    expect(researching.stopReason).toBeUndefined();
+    expect(failByLimit(researching, 'failed', 'budget')).toEqual({ success: true, run: { ...researching, status: 'failed' } });
+    expect(failByLimit(researching, 'failed', 'deadline')).toEqual({ success: true, run: { ...researching, status: 'failed' } });
+    const refusal = failByLimit(runIn('queued'), 'failed', 'budget');
+    expect(refusal).toMatchObject({ success: false, error: { code: 'illegal_transition' } });
+    // A run that ended does not change, also when a limit arrives after its end. A run that failed stays as it is.
+    for (const status of ['completed', 'partial', 'cancelled'] as const) {
+      const ended = runIn(status);
+      expect(failByLimit(ended, 'failed', 'deadline'), status).toMatchObject({ success: false, error: { code: 'terminal_immutable' } });
+    }
+    const failed = runIn('failed');
+    expect(failByLimit(failed, 'failed', 'deadline')).toEqual({ success: true, run: failed });
+  });
+
+  test('a limit fails the run: each other status and each value that is not a limit is a refusal of a rule', () => {
+    const synthesizing = runIn('synthesizing');
+    for (const to of ['researching', 'verifying', 'completed', 'partial', 'cancelled'] as const) {
+      const refusal = failByLimit(synthesizing, to, 'budget');
+      expect(refusal, to).toMatchObject({ success: false, error: { code: 'illegal_transition' } });
+      if (!refusal.success) expect(refusal.error.message, to).toContain(to);
+    }
+    for (const limit of ['sufficient', 'low_expected_value', 'user_finalize', 'degraded', 'because', 7, undefined] as const) {
+      const refusal = failByLimit(synthesizing, 'failed', limit as never);
+      expect(refusal, String(limit)).toMatchObject({ success: false, error: { code: 'invalid_stop_reason' } });
+      if (!refusal.success) expect(refusal.error.message, String(limit)).toContain(String(limit));
+    }
+    expect(synthesizing).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
   });
 
   test('the statuses of the domain are the statuses that the contract publishes', () => {

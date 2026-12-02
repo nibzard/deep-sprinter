@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import * as nodeTimers from 'node:timers/promises';
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutError, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
 import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
@@ -1466,7 +1467,7 @@ describe('the kernel of the coordinator', () => {
     const noQueue = async (): Promise<never> => {
       throw new Error('The pass of the reconciler used a queue for a record of this test.');
     };
-    return reconcile({ store, operations: service, pools: { spawn: noQueue, state: noQueue, cancel: noQueue }, settings: WORKER_SETTINGS, log: captureLog().log });
+    return reconcile({ store, operations: service, pools: { spawn: noQueue, state: noQueue, cancel: noQueue }, settings: WORKER_SETTINGS, log: captureLog().log, now: Date.now });
   };
 
   // Each way that a round ends the run: by the loop, or by the kernel when the loop asks for a failure.
@@ -1792,6 +1793,67 @@ describe('the kernel of the coordinator', () => {
     expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 0, status: 'active' });
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
+
+  test('a round that finds the run row in the hands of another writer tries again until the row is free, and a pass that ends with the limit of its wait changes nothing', async () => {
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    const params = await paramsOf(run);
+    const decisions: RoundDecision[] = [{ action: 'wait' }, { action: 'finish' }];
+    let held: HeldRow | undefined;
+    // A writer of the run takes the row while the coordinator waits for the wake. It keeps the row for longer than the
+    // wait of the store.
+    const fake = fakeContext({
+      awaitEvent: async () => {
+        held = await holdRunRow(run.id);
+      },
+    });
+    const passes = spyOn(signalStore, 'locked');
+    try {
+      const invocation = kernelResult(kernel({ round: async () => decisions.shift() ?? { action: 'finish' } }).handler(params, fake.ctx));
+      // Each pass of the second round waits for the row until the limit of its wait. The pass changes nothing.
+      await until(() => (passes.mock.calls.length >= 3 ? true : undefined), 10_000, 'three passes of the second round');
+      expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 1, wakeGeneration: 1, cursor: 0, status: 'active' });
+      expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'running', result: null });
+      await held?.release();
+      expect(await invocation).toEqual({ kind: 'finished' });
+    } finally {
+      await held?.release();
+      passes.mockRestore();
+    }
+    // The pass that got the row made the decision of the second round: it ended the run.
+    expect(await store.coordinator.get(run.id)).toMatchObject({ epoch: 1, wakeGeneration: 1, cursor: 0, status: 'completed' });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
+  }, DATABASE);
+
+  for (const [step, state, doubleOf] of [
+    ['the epoch', { epoch: 0, wakeGeneration: 0, status: 'active' }, (passes: () => void) => ({ coordinator: { ...signalStore.coordinator, take: async (): Promise<null> => (passes(), null) } })],
+    ['a round', { epoch: 1, wakeGeneration: 0, status: 'active' }, (passes: () => void) => ({ locked: async (): Promise<null> => (passes(), null) })],
+  ] as const) {
+    test(`the passes of the kernel for the lock of the run row have a limit: an invocation that does not get the lock for ${step} gives its error to Absurd, and the loop gets no round`, async () => {
+      const run = await newRun();
+      await service.advanceRun(run.id, { to: 'researching' });
+      const params = await paramsOf(run);
+      let rounds = 0;
+      let passes = 0;
+      // The store gets the lock never: the wait of each pass ends with the limit.
+      const never = Object.assign(Object.create(signalStore), doubleOf(() => (passes += 1))) as unknown as typeof signalStore;
+      // The kernel pauses 100 milliseconds between two passes. The test removes the pause, so the 400 passes take no time.
+      const timers = spyOn(nodeTimers, 'setTimeout').mockImplementation((() => Promise.resolve(undefined)) as never);
+      let refusal: Error;
+      try {
+        refusal = await errorOf(async () => kernel({ round: async () => (rounds += 1) as unknown as RoundDecision }, { store: never }).handler(params, fakeContext().ctx));
+      } finally {
+        timers.mockRestore();
+      }
+      expect(refusal.message).toBe(`The coordinator of run "${run.id}" did not get the lock of the run row${step === 'a round' ? ' for a round' : ''}.`);
+      expect(passes).toBe(400);
+      expect(rounds).toBe(0);
+      expect(await store.coordinator.get(run.id)).toMatchObject(state);
+      // The record of the task stays open: Absurd starts the handler again, and it takes the lock from the start.
+      expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'running', result: null });
+      await service.cancelRun(OWNER, run.id);
+    }, DATABASE);
+  }
 
   test('a run that ended gives the outcome `terminal` to the record of the task, and the invocation does no round', async () => {
     const run = await newRun();
@@ -3624,7 +3686,7 @@ describe('the reconciler', () => {
       coordinator: { ...worker.store.coordinator, withoutCoordinator: async () => [run.id] },
     }) as typeof worker.store;
     const log = captureLog();
-    const result = await reconcile({ store: late, operations: worker.operations, pools: worker.pools, settings: worker.settings, log: log.log });
+    const result = await reconcile({ store: late, operations: worker.operations, pools: worker.pools, settings: worker.settings, log: log.log, now: Date.now });
     expect(result).toEqual({ dispatched: 0, failed: 0, cancelled: 0, coordinators: 0, failedRuns: 0 });
     expect(await store.tasks.list(run.id)).toEqual([]);
     expect(log.text()).not.toContain('"level":"warn"');
@@ -3660,7 +3722,7 @@ describe('the reconciler', () => {
       cancel: async () => undefined,
     } as unknown as Pick<WorkerPools, 'spawn' | 'state' | 'cancel'>;
     const log = captureLog();
-    const result = await reconcile({ store: worker.store, operations: worker.operations, pools, settings: worker.settings, log: log.log });
+    const result = await reconcile({ store: worker.store, operations: worker.operations, pools, settings: worker.settings, log: log.log, now: Date.now });
     // No queue has a task with that identifier. A question about it would end the record with `queue_task_missing`. The process
     // does not ask, because it serves no queue for the type of the record.
     expect(asked.filter(([taskType]) => taskType === null)).toEqual([]);
@@ -3734,7 +3796,7 @@ describe('the reconciler', () => {
       }) as WorkerPools;
       const log = captureLog();
 
-      const result = await reconcile({ store: worker.store, operations: worker.operations, pools, settings: worker.settings, log: log.log });
+      const result = await reconcile({ store: worker.store, operations: worker.operations, pools, settings: worker.settings, log: log.log, now: Date.now });
 
       // The work is not lost: the record ends with an error that gets a new attempt, and the pass counts it.
       expect(result.failed).toBeGreaterThanOrEqual(1);
@@ -3806,7 +3868,7 @@ describe('the reconciler', () => {
         };
       },
     });
-    const first = reconcile({ store: pausedStore, operations: worker.operations, pools: worker.pools, settings: worker.settings, log: captureLog().log });
+    const first = reconcile({ store: pausedStore, operations: worker.operations, pools: worker.pools, settings: worker.settings, log: captureLog().log, now: Date.now });
     await paused;
 
     // The second process runs its pass to its end while the first pass has its list of before the coordinator existed.
@@ -3974,11 +4036,26 @@ describe('the shared pools of the worker', () => {
     try {
       const worker = await startInProcess({ queues: ['research.plan', 'research.verify'], workerName: 'bad-stop' });
       await expect(worker.close()).rejects.toThrow('The worker did not stop.');
-      // The pool of the process ended, so no connection stays open after the error.
+      // The pool of the process and the pool of the coordinator ended, so no connection stays open after the error.
       await expect(worker.pools.pool.query('select 1')).rejects.toThrow('Cannot use a pool after calling end on the pool');
+      await expect(worker.pools.poolOf(COORDINATOR_QUEUE).query('select 1')).rejects.toThrow('Cannot use a pool after calling end on the pool');
     } finally {
       starts.mockRestore();
     }
+  }, DATABASE);
+
+  test('the client of the queue of the coordinator has connections of its own, and the other clients share the pool of the worker', async () => {
+    const worker = await startInProcess({ workerName: 'own-pool' });
+    const own = worker.pools.poolOf(COORDINATOR_QUEUE);
+    expect(own).not.toBe(worker.pools.pool);
+    // A round of the coordinator needs two at one time: its transaction holds the row of its run, and its heartbeat needs a second.
+    expect(own.options.max).toBe(4);
+    expect(worker.pools.pool.options.max).toBe(worker.settings.poolSize);
+    for (const taskType of WORKER_TASK_TYPES) {
+      if (taskType !== COORDINATOR_QUEUE) expect(worker.pools.poolOf(taskType)).toBe(worker.pools.pool);
+    }
+    await worker.close();
+    for (const pool of [worker.pools.pool, own]) await expect(pool.query('select 1')).rejects.toThrow('Cannot use a pool after calling end on the pool');
   }, DATABASE);
 
   test('two processes serve the same five queues and take three runs from the plan to a verified report', async () => {

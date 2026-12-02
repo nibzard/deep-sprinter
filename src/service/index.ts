@@ -19,6 +19,7 @@ import type {
   MassivelyParallelHarness,
   OptimizeFor,
   ResearchPlan,
+  ReportLimit,
   ResearchRun,
   RunCapabilities,
   RunLifecycleStatus,
@@ -182,6 +183,11 @@ export interface AdvanceRunInput {
   to: Exclude<RunLifecycleStatus, 'synthesizing'>;
   /** The reason in `run.terminal` when the status is terminal, for example the reason of a failure. */
   reason?: string;
+  /**
+   * The limit that stopped the report of the run. It goes only with `to: 'failed'`. It becomes the stop reason of a
+   * run in synthesis or in verification, so the snapshot of the run states the cause of its failure.
+   */
+  stopReason?: ReportLimit;
 }
 
 export interface StopResearchInput {
@@ -282,6 +288,7 @@ export interface ResearchOperations {
    * The start of the research (`to: 'researching'`) gives a run that kept a request to finalize the status
    * `synthesizing` with the stop reason `user_finalize`. That run admits no research work.
    * A status that the rules refuse gives a typed error, or the run when the change has no effect (a terminal run).
+   * A limit that failed the run (`stopReason` with `to: 'failed'`) becomes the stop reason of the run.
    */
   advanceRun(runId: Id, input: AdvanceRunInput): Promise<ResearchRun>;
   /** Stops the research of the run with a stop reason and starts synthesis. This is the only way to `synthesizing`. */

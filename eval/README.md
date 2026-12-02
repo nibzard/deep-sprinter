@@ -80,21 +80,20 @@ of the product. `bun run test` runs them.
 
 ### Clock
 
-The coordinator and each adapter read one clock of the replay. The clock stays at
-`FIXTURE_TIME_MS` (2026-11-27T12:00:00.000Z) by default. The option `--now EPOCH_MS` gives
-another clock:
+The coordinator, the adapters and the services of the worker read one clock: the clock of
+the replay. The replay gives that clock to the worker (`now` in `startWorker`). The worker
+gives it to its coordinator, and the coordinator gives it to the services that write for a
+run. The clock stays at `FIXTURE_TIME_MS` (2026-11-27T12:00:00.000Z) by default. The
+option `--now EPOCH_MS` gives another clock:
 
 ```sh
 bun --no-env-file run eval/modegolden/generate.ts eval/out/modegolden/replay --now 1795824000000
 ```
 
-Two services of the coordinator read the system clock: the two calls of
-`createResearchService` in `src/worker/coordinator.ts` receive no `identity`. The time of
-the freeze of a dossier and the last line of each report come from there. The replay
-corrects this with a proxy of `Date`: `new Date()` without an argument gives the time of
-the clock of the replay. `Date.now()` does not change. Without the proxy, only that time
-differs between two replays. When the coordinator gives its clock to its two services, the
-proxy has no effect, and it can go.
+Each time in the files of a replay comes from that clock: the start and the end of each
+call, the time of the freeze of the dossier, and the last line of each report. The replay
+does not change `Date` or read the system clock for them. Two replays with one clock write
+the same files.
 
 ### Output and scoring
 
