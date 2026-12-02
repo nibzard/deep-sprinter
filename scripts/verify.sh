@@ -22,6 +22,8 @@ unset "${UNSET[@]}"
 
 SERVER='' URL='' PGPORT='' PG_DIR='' PG_PID='' COMPOSE_UP=false PGBIN=''
 COMPOSE=() STEP_PID='' STEP=0 LOG=''
+# The variables that a step needs above the environment that `step` makes.
+STEP_ENV=()
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-verify.XXXXXXXX")"
 WORK="$(cd -- "$WORK" && pwd -P)"
 COPY="$WORK/clean"
@@ -206,15 +208,53 @@ report() {
 }
 
 # Runs one command of the quickstart in the copy. The copy has its own `.env` and its own temporary directory.
+# A step gets the variables of `STEP_ENV` after the variables that the script removes.
 step() {
   local limit="$1" status=0
   shift
   STEP=$((STEP + 1)); LOG="$WORK/step-$STEP.log"
   echo "copy, limit of $limit seconds: $*"
-  limited "$limit" "$LOG" env "${UNSET_ARGS[@]}" NO_COLOR=1 TMPDIR="$WORK/tmp" sh -c 'cd "$1" && shift && exec "$@"' sh "$COPY" "$@" || status=$?
+  limited "$limit" "$LOG" env "${UNSET_ARGS[@]}" NO_COLOR=1 TMPDIR="$WORK/tmp" ${STEP_ENV[@]+"${STEP_ENV[@]}"} sh -c 'cd "$1" && shift && exec "$@"' sh "$COPY" "$@" || status=$?
   if [ "$status" -ne 0 ]; then
     report "$LOG"
     fail "$* ended with status $status in the copy. 124 is the end of the time limit."
+  fi
+}
+
+# Keeps the log of the database of Compose when the run fails. The cleanup removes the container, and the container
+# holds that log. So the log goes to its own directory, and that directory stays after the run. A failed run needs the
+# directory once, so its name has the number of the process.
+# A run of Looper has a directory of artifacts. The log goes there, because the cleanup of Looper removes the
+# temporary resources after the operation, and the log must be there for the review of a failed check. Without that
+# directory, the log is next to the directory of work, and the block in the cleanup of Looper removes it after the
+# operation.
+keep_compose_log() {
+  local artifacts="${LOOPER_ARTIFACT_DIR:-}" parent dir
+  [ "$COMPOSE_UP" = true ] || return 0
+  if [ -n "$artifacts" ] && [ -d "$artifacts" ] && [ -w "$artifacts" ]; then
+    parent="$artifacts"
+  else
+    parent="${TMPDIR:-/tmp}"
+    add_cleanup <<CLEANUP_BLOCK
+# BEGIN ds-verify-postgres-log
+# The directory of the log of the Compose database of this operation. It belongs to the operation when its marker has the prefix.
+if [ -f $(quote "$parent/ds-verify-postgres-log.$$/looper-resource-prefix") ] && [ "\$(cat $(quote "$parent/ds-verify-postgres-log.$$/looper-resource-prefix") 2>/dev/null)" = $(quote "$PREFIX") ]; then
+  rm -rf -- $(quote "$parent/ds-verify-postgres-log.$$")
+fi
+# END ds-verify-postgres-log
+
+CLEANUP_BLOCK
+  fi
+  dir="$parent/ds-verify-postgres-log.$$"
+  if ! mkdir -- "$dir"; then
+    echo "FAIL: the run failed, and the script cannot make the directory $dir for the log of the PostgreSQL container." >&2
+    return 0
+  fi
+  [ "$parent" = "$artifacts" ] || echo "$PREFIX" > "$dir/looper-resource-prefix"
+  if timeout 60 "${COMPOSE[@]}" logs --no-color postgres > "$dir/postgres.log" 2>&1 && [ -s "$dir/postgres.log" ]; then
+    echo "FAIL: the run failed. The log of the PostgreSQL container of Compose is in $dir/postgres.log" >&2
+  else
+    echo "FAIL: the run failed, and docker compose logs gave no log of the PostgreSQL container: $(tail -n 3 "$dir/postgres.log" 2>/dev/null | tr '\n' ' ')" >&2
   fi
 }
 
@@ -222,6 +262,7 @@ cleanup() {
   local status="$1" p n
   trap '' INT TERM HUP
   set +e
+  [ "$status" -eq 0 ] || keep_compose_log
   if [ -n "$STEP_PID" ]; then
     kill -TERM -- "-$STEP_PID" 2>/dev/null
     n=0
@@ -398,11 +439,23 @@ step 600 bun install --frozen-lockfile
 step 600 bun install --frozen-lockfile --cwd web
 step 900 bun run typecheck
 step 2400 bun run test
-
-ran="$(grep -c -E '^Ran [0-9]+ tests? across [0-9]+ files?' "$LOG" || true)"
-passes="$(grep -E '^[[:space:]]+[0-9]+ pass$' "$LOG" | awk '{ t += $1 } END { print t + 0 }' || true)"
-fails="$(grep -E '^[[:space:]]+[0-9]+ fail$' "$LOG" | awk '{ t += $1 } END { print t + 0 }' || true)"
-[ "${ran:-0}" -ge 1 ] || { tail_log "$LOG"; fail 'bun run test printed no summary line.'; }
+# Each step replaces `LOG`. The summary of the tests reads the log of that step, so it keeps its own name.
+TEST_LOG="$LOG"
+ran="$(grep -c -E '^Ran [0-9]+ tests? across [0-9]+ files?' "$TEST_LOG" || true)"
+passes="$(grep -E '^[[:space:]]+[0-9]+ pass$' "$TEST_LOG" | awk '{ t += $1 } END { print t + 0 }' || true)"
+fails="$(grep -E '^[[:space:]]+[0-9]+ fail$' "$TEST_LOG" | awk '{ t += $1 } END { print t + 0 }' || true)"
+[ "${ran:-0}" -ge 1 ] || { tail_log "$TEST_LOG"; fail 'bun run test printed no summary line.'; }
 echo "bun run test: $passes pass, $fails fail, in $ran summary lines."
-[ "$fails" = 0 ] || { report "$LOG"; fail "bun run test reported $fails failed test(s)."; }
+[ "$fails" = 0 ] || { report "$TEST_LOG"; fail "bun run test reported $fails failed test(s)."; }
+
+# The two checks of the evaluation (eval/README.md). They need the server of the tests: the replay makes a private
+# database on it and removes it at its end, and the tests of the service of the benchmark do the same. The script
+# starts one server for the run. `step` removes TEST_DATABASE_URL from the environment of the caller, so each step
+# here gets the URL of the server of this run. CI gives the same server to the same two commands.
+STEP_ENV=(TEST_DATABASE_URL="$URL")
+# The tests of Python need Bun. A test of the service of the benchmark ends with the removal of its database, and
+# that removal makes the server write its data to the disk. That write can stall under load, so the limit has one
+# long stall for each of the tests of the service, above the time of a run without a stall.
+step 900 python3 -B -m unittest discover -s eval/tests
+step 900 bun run modegolden
 echo "verify passed in $(( $(date +%s) - START )) seconds."

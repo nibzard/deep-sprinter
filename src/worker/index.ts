@@ -2,13 +2,13 @@ import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { PostgresRunStore, PostgresStore } from '../persistence/index';
 import { createResearchService, identityOf, type ResearchOperations, type ResearchService, type RunLoop, type StoredTask } from '../service/index';
-import { WORKER_TASK_TYPES, coordinatorTaskKey, type WorkerTaskType } from './keys';
+import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
 import { createJobHandler, type WorkerProviders } from './jobs';
 import { createResearchLoop } from './research-loop';
 import { WorkerPools, type TaskHandlerOf } from './pools';
 import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
-import { cancelInQueue, reconcile, spawnTask, type Reconciliation } from './reconcile';
+import { cancelInQueue, firstCoordinatorTaskOf, reconcile, spawnTask, type Reconciliation } from './reconcile';
 import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleLog, type WorkerLog, type WorkerSettings } from './settings';
 
 export { WORKER_TASK_TYPES, coordinatorTaskKey, jobTaskKey, type WorkerTaskType } from './keys';
@@ -16,8 +16,8 @@ export { createResearchLoop, type ResearchLoopOptions } from './research-loop';
 export { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies, type CoordinatorResult, type StaleInvocation } from './coordinator';
 export { createJobHandler, type WorkerProviders } from './jobs';
 export { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
-export { reconcile, type Reconciliation } from './reconcile';
-export { WorkerPools, type TaskHandlerOf, type TaskParameters } from './pools';
+export { firstCoordinatorTaskOf, reconcile, type Reconciliation } from './reconcile';
+export { TaskQueue, WorkerPools, type TaskHandlerOf, type TaskParameters, type TaskSpawner } from './pools';
 export { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, type WorkerLog, type WorkerSettings } from './settings';
 
 /** The worker cannot start: a deployment setting is missing or wrong. The message names the setting. */
@@ -183,10 +183,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     // The use case that makes a run admits the first task of the coordinator in the transaction of the run (spec.md
     // §4.1). The first round starts when the run commits, and it needs no pass of the reconciler. The service has no
     // dependency on a queue: this composition connects the scheduling to the queues of the process.
-    scheduling: {
-      firstTask: (run) => ({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: coordinatorTaskKey(run.id, 1), attempt: 1, input: { generation: 0 } }),
-      dispatch: (task) => dispatch(task),
-    },
+    scheduling: { firstTask: firstCoordinatorTaskOf, dispatch: (task) => dispatch(task) },
   });
   const dispatch = async (task: StoredTask): Promise<void> => {
     const spawned = await spawnTask({ pools, settings }, task);
@@ -227,13 +224,6 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     throw error;
   }
 
-  // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
-  const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
-  log.info(
-    providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
-    { mode, queues, worker: workerName, concurrency: settings.concurrency },
-  );
-
   // One pass runs at a time. The passes of the interval and the calls of the handle share it.
   let pass: Promise<Reconciliation> | null = null;
   const reconcileOnce = (): Promise<Reconciliation> => {
@@ -251,6 +241,16 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     await endPools();
     throw error;
   }
+
+  // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
+  // The line comes after the first pass of the reconciler: the entry of the process registers its handlers of the
+  // signals when this function returns, and nothing waits between that line and their registration. A signal that
+  // comes after the line thus stops the worker through `close`, and not with the default action of the signal.
+  const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
+  log.info(
+    providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
+    { mode, queues, worker: workerName, concurrency: settings.concurrency },
+  );
   const timer = setInterval(() => {
     reconcileOnce().catch((error) => log.error('A pass of the reconciler did not end.', { error: error instanceof Error ? error.message : String(error) }));
   }, settings.reconcileIntervalMs);
