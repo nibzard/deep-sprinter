@@ -78,6 +78,11 @@ type _DossierStopReason = ExpectTrue<SameType<ResearchDossier['stopReason'], Dos
 type _FreezeInputStopReason = ExpectTrue<SameType<FreezeInput['stopReason'], DossierStopReason>>;
 // A dossier publishes each stop reason of a run except `low_expected_value` (spec.md §6).
 type _DossierStopReasons = ExpectTrue<SameType<DossierStopReason, Exclude<StopReason, 'low_expected_value'>>>;
+// The contradiction groups of a claim, and the groups and the citation index of a dossier are required (spec.md §6).
+type IsRequired<Members> = {} extends Members ? false : true;
+type _ClaimGroupsRequired = ExpectTrue<IsRequired<Pick<ResearchClaim, 'contradictionGroupIds'>>>;
+type _DossierGroupsRequired = ExpectTrue<IsRequired<Pick<ResearchDossier, 'contradictionGroups'>>>;
+type _DossierCitationsRequired = ExpectTrue<IsRequired<Pick<ResearchDossier, 'citations'>>>;
 
 const RUN = 'run_bridge_toll';
 const QUESTION = 'What does it cost to cross the Golden Gate Bridge?';
@@ -3080,7 +3085,7 @@ describe('freeze: acceptance 8', () => {
     expect(ledger.links[0]).toMatchObject({ candidateIds: ['candidate-1'] });
     const result = freezeDossier(ledger, FREEZE);
     if (!result.success) throw new Error(result.error.message);
-    // The types permit an absent member. A dossier that the freeze makes has each member.
+    expect(result.dossier.claims[0]).toMatchObject({ contradictionGroupIds: [] });
     expect(result.dossier.contradictionGroups).toEqual([]);
     expect(result.dossier.citations).toEqual([{ citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL }]);
   });
@@ -3092,7 +3097,7 @@ describe('citations: acceptance 9', () => {
   const citationsOf = (ledger: EvidenceLedger) => {
     const result = freezeDossier(ledger, { frozenAt: FROZEN_AT, stopReason: 'sufficient' });
     if (!result.success) throw new Error(result.error.message);
-    return result.dossier.citations ?? [];
+    return result.dossier.citations;
   };
 
   test('the citation index numbers the sources from 1 in their order, and no code can change the result', () => {

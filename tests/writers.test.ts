@@ -3,15 +3,16 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pg, { type Pool } from 'pg';
 import { z } from 'zod';
-import type {
-  ClaimEvidenceLink,
-  DerivedCalculation,
-  EvidencePassage,
-  ResearchClaim,
-  ResearchDossier,
-  SourceSnapshot,
-  StructuredTable,
-  UnresolvedItem,
+import {
+  citationIndexFor,
+  type ClaimEvidenceLink,
+  type DerivedCalculation,
+  type EvidencePassage,
+  type ResearchClaim,
+  type ResearchDossier,
+  type SourceSnapshot,
+  type StructuredTable,
+  type UnresolvedItem,
 } from '../src/research/evidence/index';
 import {
   draftFromChunks,
@@ -263,6 +264,7 @@ const claimOf = (
   requiredQuestionIds: [...requiredQuestionIds],
   branchIds: [],
   evidenceIds: [],
+  contradictionGroupIds: [],
   ...patch,
 });
 const passageOf = (id: string, sourceId: string, text: string): EvidencePassage => ({ id, sourceId, text });
@@ -273,6 +275,12 @@ const linkOf = (claimId: string, passageId: string, relation: ClaimEvidenceLink[
 });
 
 function dossierOf(patch: Partial<ResearchDossier> = {}): ResearchDossier {
+  const sources = patch.sources ?? [
+    snapshot('src_b', 'District toll page', 'https://goldengate.org/toll'),
+    snapshot('src_a', 'Bay News: the toll in 2026', 'https://www.baynews.com/toll-2026'),
+    snapshot('src_c', 'FasTrak account types', 'https://www.bayareafastrak.org/en/account/types.dor'),
+    snapshot('src_d', 'A blog on the toll in 2019', 'https://blog.example.org/toll-2019'),
+  ];
   return {
     runId: RUN,
     version: 1,
@@ -311,18 +319,15 @@ function dossierOf(patch: Partial<ResearchDossier> = {}): ResearchDossier {
       linkOf('c_history', 'p_blog'),
       linkOf('c_history', 'p_district', 'contradicts'),
     ],
-    sources: [
-      snapshot('src_b', 'District toll page', 'https://goldengate.org/toll'),
-      snapshot('src_a', 'Bay News: the toll in 2026', 'https://www.baynews.com/toll-2026'),
-      snapshot('src_c', 'FasTrak account types', 'https://www.bayareafastrak.org/en/account/types.dor'),
-      snapshot('src_d', 'A blog on the toll in 2019', 'https://blog.example.org/toll-2019'),
-    ],
+    sources,
+    contradictionGroups: [],
     unresolved: [{ description: 'The toll for carpools in 2026 is not public.', importance: 1 }],
     coverage: [
       { requiredQuestionId: 'q_toll', state: 'covered' },
       { requiredQuestionId: 'q_revenue', state: 'partial' },
       { requiredQuestionId: 'q_history', state: 'missing' },
     ],
+    citations: citationIndexFor(sources),
     stopReason: 'sufficient',
     ...patch,
   };
