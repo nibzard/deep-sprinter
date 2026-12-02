@@ -3,6 +3,17 @@ import type pg from 'pg';
 import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { absurdLog, type WorkerLog, type WorkerSettings } from './settings';
 
+/** The options of one spawn: the key makes the spawn idempotent, and `maxAttempts` bounds the attempts of the task. */
+export interface SpawnOptions {
+  idempotencyKey: string;
+  maxAttempts: number;
+}
+
+/** A process that puts a task in the queue of its type: `WorkerPools`, or `TaskQueue` for the one queue that it has. */
+export interface TaskSpawner {
+  spawn(taskType: WorkerTaskType, params: TaskParameters, options: SpawnOptions): Promise<SpawnResult>;
+}
+
 /** The parameters of each Absurd task. Version 0.5.1 has no public run identifier or wake reason on `TaskContext`. */
 export interface TaskParameters {
   runId: string;
@@ -67,7 +78,7 @@ export class WorkerPools {
       for (const taskType of WORKER_TASK_TYPES) {
         clients.set(taskType, new Absurd({ db: ownPools.get(taskType) ?? pool, queueName: taskType, defaultMaxAttempts: settings.jobMaxAttempts, log: absurdLog(log) }));
       }
-      await WorkerPools.makeQueues(pool, clients);
+      await makeQueues(pool, clients);
       for (const [taskType, client] of clients) {
         if (!queues.includes(taskType)) continue;
         // Each client has its own task registry, so the client of a queue registers only the task of that queue.
@@ -95,43 +106,9 @@ export class WorkerPools {
     return this.ownPools.get(taskType) ?? this.pool;
   }
 
-  /**
-   * Makes each queue that the database does not have. The processes that start together take one advisory lock, so
-   * one process makes a queue and each other process sees that queue.
-   *
-   * A process makes no queue that exists. The creation of a queue that exists takes a shared lock on each table of
-   * the queue until its transaction ends. A transaction of a worker that the creation waits for can wait for one of
-   * those locks in its turn: the database then reports a deadlock. A test run of the worker met that deadlock when
-   * a process started while another process delivered the completion signal of a task.
-   *
-   * The lock holds one connection of the pool, and the creation takes a second connection.
-   */
-  private static async makeQueues(pool: pg.Pool, clients: ReadonlyMap<WorkerTaskType, Absurd>): Promise<void> {
-    const connection = await pool.connect();
-    try {
-      await connection.query('select pg_advisory_lock($1::bigint)', [QUEUE_LOCK]);
-      try {
-        const existing = new Set((await connection.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name));
-        for (const [taskType, client] of clients) {
-          if (!existing.has(taskType)) await client.createQueue(taskType);
-        }
-      } finally {
-        await connection.query('select pg_advisory_unlock($1::bigint)', [QUEUE_LOCK]);
-      }
-    } finally {
-      connection.release();
-    }
-  }
-
   /** Puts the task in the queue of its type. The key makes the spawn idempotent: a second spawn gives the first task. */
-  spawn(taskType: WorkerTaskType, params: TaskParameters, options: { idempotencyKey: string; maxAttempts: number }): Promise<SpawnResult> {
-    // The queue is named also for a client that serves the queue, because a process that does not serve it has the
-    // name of the task in no registry.
-    return this.client(taskType).spawn(taskType, params, {
-      queue: taskType,
-      idempotencyKey: options.idempotencyKey,
-      maxAttempts: options.maxAttempts,
-    });
+  spawn(taskType: WorkerTaskType, params: TaskParameters, options: SpawnOptions): Promise<SpawnResult> {
+    return spawnIn(this.client(taskType), taskType, params, options);
   }
 
   /** The state of the Absurd task, or `null` when the queue has no task with that identifier. */
@@ -161,4 +138,79 @@ export class WorkerPools {
     const failure = stopped.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
   }
+}
+
+/**
+ * The client of one queue for a process that puts tasks in that queue and serves no worker. The API has one for the
+ * queue of the coordinator: the use case that makes a run puts the first task of its coordinator there (spec.md §4.1).
+ *
+ * The start makes the queue when the database has no queue with that name. It takes the lock of `makeQueues`, so a
+ * worker that starts at the same time sees the queue, and the process never creates a queue that exists.
+ */
+export class TaskQueue implements TaskSpawner {
+  private constructor(
+    readonly taskType: WorkerTaskType,
+    private readonly client: Absurd,
+  ) {}
+
+  static async open(options: { pool: pg.Pool; taskType: WorkerTaskType; settings: WorkerSettings; log: WorkerLog }): Promise<TaskQueue> {
+    const { pool, taskType } = options;
+    const client = new Absurd({ db: pool, queueName: taskType, defaultMaxAttempts: options.settings.jobMaxAttempts, log: absurdLog(options.log) });
+    try {
+      await makeQueues(pool, new Map([[taskType, client]]));
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw error;
+    }
+    return new TaskQueue(taskType, client);
+  }
+
+  /** Puts the task in the queue of this client. A task of another type has no queue here. */
+  spawn(taskType: WorkerTaskType, params: TaskParameters, options: SpawnOptions): Promise<SpawnResult> {
+    if (taskType !== this.taskType) throw new Error(`This process has the queue "${this.taskType}" only, and the task asks for "${taskType}".`);
+    return spawnIn(this.client, taskType, params, options);
+  }
+
+  /** Closes the client. The caller ends the pool. */
+  close(): Promise<void> {
+    return this.client.close();
+  }
+}
+
+/**
+ * Makes each queue that the database does not have. The processes that start together take one advisory lock, so
+ * one process makes a queue and each other process sees that queue.
+ *
+ * A process makes no queue that exists. The creation of a queue that exists takes a shared lock on each table of
+ * the queue until its transaction ends. A transaction of a worker that the creation waits for can wait for one of
+ * those locks in its turn: the database then reports a deadlock. A test run of the worker met that deadlock when
+ * a process started while another process delivered the completion signal of a task.
+ *
+ * The lock holds one connection of the pool, and the creation takes a second connection.
+ */
+async function makeQueues(pool: pg.Pool, clients: ReadonlyMap<WorkerTaskType, Absurd>): Promise<void> {
+  const connection = await pool.connect();
+  try {
+    await connection.query('select pg_advisory_lock($1::bigint)', [QUEUE_LOCK]);
+    try {
+      const existing = new Set((await connection.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name));
+      for (const [taskType, client] of clients) {
+        if (!existing.has(taskType)) await client.createQueue(taskType);
+      }
+    } finally {
+      await connection.query('select pg_advisory_unlock($1::bigint)', [QUEUE_LOCK]);
+    }
+  } finally {
+    connection.release();
+  }
+}
+
+function spawnIn(client: Absurd, taskType: WorkerTaskType, params: TaskParameters, options: SpawnOptions): Promise<SpawnResult> {
+  // The queue is named also for a client that serves the queue, because a process that does not serve it has the
+  // name of the task in no registry.
+  return client.spawn(taskType, params, {
+    queue: taskType,
+    idempotencyKey: options.idempotencyKey,
+    maxAttempts: options.maxAttempts,
+  });
 }

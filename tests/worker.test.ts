@@ -1267,6 +1267,17 @@ describe('the composition root of the worker process', () => {
     const line = child.output().split('\n').find((text) => text.includes('The worker started in the fixture mode.')) as string;
     expect(line).toContain(FIXTURE_MODE_LABEL);
     expect(JSON.parse(line)).toMatchObject({ level: 'info', mode: 'fixture', concurrency: { 'research.branch': 3, 'research.plan': 2 } });
+    // A stop that comes at once after that line ends the worker through its handler: the status is 0, and the signal
+    // did not end the process with its default action. The signal comes before the read of the queues, so that no
+    // wait comes between the line and the signal.
+    child.proc.kill('SIGTERM');
+    const status = await Promise.race([child.proc.exited, sleep(30_000).then(() => 'timeout' as const)]);
+    if (status === 'timeout') {
+      child.proc.kill(9);
+      throw new Error('The entry of the worker did not end in 30 seconds after SIGTERM.');
+    }
+    expect(status).toBe(0);
+    // The queues stay in the database after the worker ends.
     expect((await admin.query<{ queue_name: string }>('select queue_name from absurd.list_queues()')).rows.map((row) => row.queue_name).sort()).toEqual([...WORKER_TASK_TYPES].sort());
   }, SLOW);
 

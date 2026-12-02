@@ -35,6 +35,15 @@ const MAX_TEST_BYTES = 1600;
 const MAX_SECTION_LINES = 300;
 const SUMMARY = /^Ran \d+ tests? across \d+ files?/;
 const LAST_LINE = 'FAIL: bun run test ended with status 1 in the copy. 124 is the end of the time limit.';
+/** The time limit of the two steps of the evaluation in the script. */
+const EVALUATION_LIMIT = 900;
+const PYTHON_STEP = 'copy, limit of 900 seconds: python3 -B -m unittest discover -s eval/tests';
+const MODEGOLDEN_STEP = 'copy, limit of 900 seconds: bun run modegolden';
+const PYTHON_FAIL = 'FAIL: python3 -B -m unittest discover -s eval/tests ended with status 1 in the copy. 124 is the end of the time limit.';
+const MODEGOLDEN_FAIL = 'FAIL: bun run modegolden ended with status 1 in the copy. 124 is the end of the time limit.';
+/** A run with a server of Compose pulls no image here, starts the database, installs the dependencies and ends. */
+const COMPOSE_LIMIT = 300_000;
+const GIVEN_SERVER = '127.0.0.1:1/deep_sprinter';
 
 const ONE_FAILED_ASSERTION = `import { describe, expect, test } from 'bun:test';
 
@@ -273,6 +282,58 @@ describe('the suite with a hook that reached its time limit', () => {
 });
 `;
 
+// The two steps of the evaluation read these files in the copy of the tree. Each one needs no database, and each one
+// ends with the status 1 when the step names no server of the tests. The script gives the server of its run to the step.
+const PYTHON_TEST_PASSES = `import os
+import unittest
+from urllib.parse import urlparse
+
+
+class Planted(unittest.TestCase):
+    def test_the_planted_test_passes(self):
+        server = urlparse(os.environ["TEST_DATABASE_URL"])
+        self.assertEqual((server.hostname, server.port), ("127.0.0.1", 1))
+`;
+
+const PYTHON_TEST_FAILS = `import unittest
+
+
+class Planted(unittest.TestCase):
+    def test_the_planted_test_fails(self):
+        self.assertEqual(1, 2)
+`;
+
+const REPLAY_WITHOUT_DATABASE = `#!/usr/bin/env bash
+set -euo pipefail
+server="\${TEST_DATABASE_URL#*@}"
+if [ "$server" != "${GIVEN_SERVER}" ]; then
+  echo "modegolden: TEST_DATABASE_URL names '$server'." >&2
+  exit 1
+fi
+`;
+
+const REPLAY_FAILS = `#!/usr/bin/env bash
+echo 'modegolden: the two replays differ.' >&2
+exit 1
+`;
+
+/** A test that runs in the copy and stops the container of the database of Compose of the run. */
+const stopsTheDatabase = (project: string): string => `import { describe, expect, test } from 'bun:test';
+
+describe('the planted suite', () => {
+  test('the planted test stops the container of the database and fails', () => {
+    const listed = Bun.spawnSync(['docker', 'ps', '-q', '--filter', 'label=com.docker.compose.project=${project}']);
+    const id = listed.stdout.toString().trim();
+    const stopped = Bun.spawnSync(['docker', 'stop', '--time', '5', id]);
+    console.log('planted: the container ' + id + ' of the project ${project} stopped with the status ' + stopped.exitCode);
+    expect(listed.exitCode).toBe(0);
+    expect(id).not.toBe('');
+    expect(stopped.exitCode).toBe(0);
+    expect(1).toBe(2);
+  });
+});
+`;
+
 interface Run {
   status: number;
   /** The standard output and the error output of the script, in their order. */
@@ -307,21 +368,22 @@ function fail(message: string): never {
 
 /**
  * Makes a small tree for one run of the script. The tree has the manifests and the lockfiles of the repository, the
- * script, and the given test files. The type check of the tree does nothing, because the tree has no source.
- * `scripts` replaces commands of the manifest of the root.
+ * script, the two files of the evaluation that its steps read, and the given test files. The type check of the tree
+ * does nothing, because the tree has no source. `scripts` replaces commands of the manifest of the root, and `files`
+ * copies more files of the repository into the tree.
  */
-function makeTree(tests: Record<string, string>, scripts: Record<string, string> = {}): string {
+function makeTree(tests: Record<string, string>, options: { scripts?: Record<string, string>; files?: string[] } = {}): string {
   const tree = mkdtempSync(join(tmpdir(), 'verify-script-tree-'));
   created.push(tree);
-  for (const name of ['package.json', 'bun.lock', 'web/package.json', 'web/bun.lock', SCRIPT]) {
+  for (const name of ['package.json', 'bun.lock', 'web/package.json', 'web/bun.lock', SCRIPT, ...(options.files ?? [])]) {
     mkdirSync(dirname(join(tree, name)), { recursive: true });
     copyFileSync(resolve(ROOT, name), join(tree, name));
   }
   const manifest = JSON.parse(readFileSync(join(tree, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   manifest.scripts.typecheck = 'echo typecheck';
-  Object.assign(manifest.scripts, scripts);
+  Object.assign(manifest.scripts, options.scripts);
   writeFileSync(join(tree, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  for (const [name, content] of Object.entries(tests)) {
+  for (const [name, content] of Object.entries({ 'eval/tests/test_planted.py': PYTHON_TEST_PASSES, 'eval/modegolden/check.sh': REPLAY_WITHOUT_DATABASE, ...tests })) {
     mkdirSync(dirname(join(tree, name)), { recursive: true });
     writeFileSync(join(tree, name), content);
   }
@@ -358,9 +420,9 @@ async function runVerify(tree: string, variables: Record<string, string>): Promi
 /** Makes the tree, runs the script on it, and records the files of the tree before the run and after it. */
 async function exercise(
   tests: Record<string, string>,
-  options: { variables?: Record<string, string>; scripts?: Record<string, string> } = {},
+  options: { variables?: Record<string, string>; scripts?: Record<string, string>; files?: string[] } = {},
 ): Promise<Outcome> {
-  const tree = makeTree(tests, options.scripts);
+  const tree = makeTree(tests, { scripts: options.scripts, files: options.files });
   const before = snapshot(tree);
   const run = await runVerify(tree, options.variables ?? {});
   return { run, tree, before, after: snapshot(tree) };
@@ -911,6 +973,10 @@ describe('the message of a failed test in the output of the verify command', () 
         'copy, limit of 900 seconds: bun run typecheck',
         'copy, limit of 2400 seconds: bun run test',
         'bun run test: 2 pass, 0 fail, in 2 summary lines.',
+        // The two steps of the evaluation come after the tests. Each one names the server of the run: the planted
+        // test of Python and the planted replay end with the status 1 when the step names no server.
+        PYTHON_STEP,
+        MODEGOLDEN_STEP,
         expect.stringMatching(/^verify passed in \d+ seconds\.$/),
       ]);
     });
@@ -919,5 +985,157 @@ describe('the message of a failed test in the output of the verify command', () 
     test('the command changes no file of the tree, and it leaves no file and no process', () => {
       expectNothingLeft(outcome);
     });
+  });
+
+  describe('a test of Python fails', () => {
+    let outcome: Outcome;
+
+    beforeAll(async () => {
+      outcome = await exercise({
+        'planted.test.ts': EACH_TEST_PASSES,
+        'web/smoke.test.ts': EACH_TEST_PASSES,
+        'eval/tests/test_planted.py': PYTHON_TEST_FAILS,
+      });
+    }, TIME_LIMIT);
+
+    test('the command ends with a status other than 0, names the command of Python, and runs no replay', () => {
+      expect(outcome.run.status).toBe(1);
+      const lines = outcome.run.output.trimEnd().split('\n');
+      expect(lines.filter((line) => line.startsWith('copy, limit of') || line.startsWith('bun run test: '))).toEqual([
+        'copy, limit of 600 seconds: bun install --frozen-lockfile',
+        'copy, limit of 600 seconds: bun install --frozen-lockfile --cwd web',
+        'copy, limit of 900 seconds: bun run typecheck',
+        'copy, limit of 2400 seconds: bun run test',
+        'bun run test: 2 pass, 0 fail, in 2 summary lines.',
+        PYTHON_STEP,
+      ]);
+      // The end of the log of the step of Python comes before the line FAIL: that names its command.
+      expect(lines.slice(-3)).toEqual(['', 'FAILED (failures=1)', PYTHON_FAIL]);
+      expect(outcome.run.output).not.toContain('bun run modegolden');
+      expect(messagesOf(outcome.run.output)).toBeNull();
+    });
+
+    test('the command changes no file of the tree, and it leaves no file and no process', () => {
+      expectNothingLeft(outcome);
+    });
+  });
+
+  describe('the replay of modegolden fails', () => {
+    let outcome: Outcome;
+
+    beforeAll(async () => {
+      outcome = await exercise({
+        'planted.test.ts': EACH_TEST_PASSES,
+        'web/smoke.test.ts': EACH_TEST_PASSES,
+        'eval/modegolden/check.sh': REPLAY_FAILS,
+      });
+    }, TIME_LIMIT);
+
+    test('the command ends with a status other than 0, names the replay, and the step of Python passed before it', () => {
+      expect(outcome.run.status).toBe(1);
+      const lines = outcome.run.output.trimEnd().split('\n');
+      expect(lines.filter((line) => line.startsWith('copy, limit of') || line.startsWith('bun run test: '))).toEqual([
+        'copy, limit of 600 seconds: bun install --frozen-lockfile',
+        'copy, limit of 600 seconds: bun install --frozen-lockfile --cwd web',
+        'copy, limit of 900 seconds: bun run typecheck',
+        'copy, limit of 2400 seconds: bun run test',
+        'bun run test: 2 pass, 0 fail, in 2 summary lines.',
+        PYTHON_STEP,
+        MODEGOLDEN_STEP,
+      ]);
+      // The end of the log of the step of the replay comes before the line FAIL: that names the replay.
+      expect(lines.slice(-3)).toEqual(['modegolden: the two replays differ.', 'error: script "modegolden" exited with code 1', MODEGOLDEN_FAIL]);
+    });
+
+    test('the command changes no file of the tree, and it leaves no file and no process', () => {
+      expectNothingLeft(outcome);
+    });
+  });
+
+  // The two steps of the evaluation read the same log variable as the step of the tests. The summary of the tests
+  // must read the log of that step after the two steps replaced the variable.
+  test('the summary of the tests comes before the two steps of the evaluation, and each step has its time limit', () => {
+    const script = readFileSync(resolve(ROOT, SCRIPT), 'utf8');
+    const order = ['step 2400 bun run test', 'TEST_LOG="$LOG"', `step ${EVALUATION_LIMIT} python3 -B -m unittest discover -s eval/tests`, `step ${EVALUATION_LIMIT} bun run modegolden`, 'verify passed in'].map(
+      (text) => script.indexOf(text),
+    );
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    expect(script).toContain('STEP_ENV=(TEST_DATABASE_URL="$URL")');
+  });
+});
+
+/** `true` when Docker with the Compose plugin answers on this machine. The test of the log of Compose needs it. */
+const composeUsable = (): boolean => {
+  for (const command of [['docker', 'info'], ['docker', 'compose', 'version']]) {
+    if (Bun.spawnSync(command, { stdout: 'ignore', stderr: 'ignore', timeout: 20_000 }).exitCode !== 0) return false;
+  }
+  return true;
+};
+
+describe.skipIf(!composeUsable())('the PostgreSQL container of Compose stops during a run', () => {
+  const project = `verify_script_${process.pid}_db`;
+  /** A run of Looper keeps the artifacts of its operation in a directory like this one. */
+  let artifacts: string;
+  let temporary: Outcome;
+  let ofArtifacts: Outcome;
+
+  /** The directory that keeps the log of a run, in the directory of its parent. */
+  const keptOf = (parent: string): string =>
+    readdirSync(parent).find((name) => name.startsWith('ds-verify-postgres-log.')) ?? fail(`The run left no directory of the log in ${parent}.`);
+
+  beforeAll(async () => {
+    // The caller names no server, so the script starts the server of Compose of the run.
+    const tests = { 'planted.test.ts': stopsTheDatabase(project) };
+    artifacts = mkdtempSync(join(tmpdir(), 'verify-script-artifacts-'));
+    created.push(artifacts);
+    temporary = await exercise(tests, { variables: { TEST_DATABASE_URL: '' }, files: ['docker-compose.yml'] });
+    ofArtifacts = await exercise(tests, { variables: { TEST_DATABASE_URL: '', LOOPER_ARTIFACT_DIR: artifacts }, files: ['docker-compose.yml'] });
+  }, 2 * COMPOSE_LIMIT);
+
+  afterAll(() => {
+    Bun.spawnSync(['docker', 'compose', '--project-name', project, 'down', '--volumes', '--remove-orphans'], { cwd: ROOT, stdout: 'ignore', stderr: 'ignore' });
+    for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true });
+  });
+
+  /** The run failed on its test, its last line names the log in `parent`, and that log has the start and the stop. */
+  const expectKeptLog = (outcome: Outcome, parent: string): string => {
+    const kept = keptOf(parent);
+    expect(outcome.run.status).toBe(1);
+    expect(outcome.run.output).toContain('(fail) the planted suite > the planted test stops the container of the database and fails [');
+    expect(outcome.run.output).toContain('private PostgreSQL server: Compose project ' + project);
+    expect(outcome.run.output.trimEnd().split('\n').slice(-2)).toEqual([
+      'FAIL: bun run test ended with status 1 in the copy. 124 is the end of the time limit.',
+      `FAIL: the run failed. The log of the PostgreSQL container of Compose is in ${parent}/${kept}/postgres.log`,
+    ]);
+    // The log has the start of the database and the stop that the planted test made.
+    const log = readFileSync(join(parent, kept, 'postgres.log'), 'utf8');
+    expect(log).toContain('database system is ready to accept connections');
+    expect(log).toMatch(/database system is shut down|received (fast |smart )?shutdown request/);
+    return kept;
+  };
+
+  test('the run fails, and the script keeps the log of the container in a directory that stays after the run', () => {
+    expectKeptLog(temporary, temporary.run.directory);
+  });
+
+  test('the cleanup removes the container, and the cleanup of Looper has the directory of the log', () => {
+    const left = Bun.spawnSync(['docker', 'ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`]);
+    expect(left.stdout.toString().trim()).toBe('');
+    const kept = keptOf(temporary.run.directory);
+    const cleanup = readFileSync(join(temporary.run.directory, 'cleanup.sh'), 'utf8');
+    expect(cleanup).toContain(`rm -rf -- '${temporary.run.directory}/${kept}'`);
+    // The directory of the log is the only entry that the run leaves in its directory.
+    expect(readdirSync(temporary.run.directory).sort()).toEqual(['cleanup.sh', kept]);
+    expect(temporary.after).toEqual(temporary.before);
+  });
+
+  test('a run of Looper keeps the log in its directory of artifacts, and the cleanup of Looper does not remove it', () => {
+    const kept = expectKeptLog(ofArtifacts, artifacts);
+    expect(readdirSync(join(artifacts, kept)).sort()).toEqual(['postgres.log']);
+    expect(readdirSync(ofArtifacts.run.directory).sort()).toEqual(['cleanup.sh']);
+    const cleanup = readFileSync(join(ofArtifacts.run.directory, 'cleanup.sh'), 'utf8');
+    expect(cleanup).not.toContain('ds-verify-postgres-log');
+    expect(ofArtifacts.after).toEqual(ofArtifacts.before);
   });
 });

@@ -1356,6 +1356,25 @@ Built on 2026-12-01 (task T030). The [research note](/notes/2026-12-01-t030-eval
 - `python3 -B -m eval.harness fetch-datasets` downloads each pinned file at its pinned revision into a cache outside the repository. It checks the digest of the data before it stores the file.
 - The scorer gives the same four totals as section 7.4 of the inventory for the stored verdicts. For the 12 development tasks, the 20 cells of section 7.5 are equal. The four means of that section are means of the cells rounded to four digits (0.6759 and 0.6158 for two of them). The means of the exact scores are 0.6760 and 0.6159.
 
+## 2026-12-02
+
+### Headless workflow and module boundaries (T026)
+
+Built on 2026-12-02 (task T026). The [research note](/notes/2026-12-02-t026-headless-workflow-and-module-boundaries.md) has the sources, the commands and the open parts.
+
+- `bun run test:integration` is the integration command. It runs the four files of `tests/integration`: the headless workflow, the event stream through the entry of the API, the scheduling of the coordinator in the process of the API, and the install of production. The tests start the documented entries, `bun run dev:api` and `bun run dev:worker`, as processes on a private database, with `PROVIDER_MODE=fixture` and no web client. `bun run test` and CI run them too.
+- `startApi` in `src/api/index.ts` is the composition root of the HTTP adapter. It reads the configuration of the deployment with `deploymentConfiguration` in `src/api/configuration.ts`, it needs `DATABASE_URL` and each migration, and its store has the queue of the coordinator as its signal queue. Without `DATABASE_URL`, the API does not start, and its message names the variable. When the database lacks a migration, its message asks for `bun run db:migrate`.
+- `GET /v1/capabilities` of a running API comes from `service.getCapabilities()`. A value of a limit variable that is not valid stops the start, and the message names the variable. An empty variable is the same as a variable that is not set. With `.env.example` as `.env`, the deployment has no frontier writer: `writerModes` is `["default"]` and `sotaAvailable` is `false`.
+- The API process puts the first task of the coordinator of a new run in the queue, so the research starts with no pass of the reconciler. `tests/integration/timing.test.ts` proves that the research starts in under a second and that a request to finalize freezes the dossier in under a second while a call of a provider is in flight.
+- `bun run dev:worker` reads `PROVIDER_MODE`. The live mode needs `CEREBRAS_API_KEY` and `PARALLEL_API_KEY`, and the fixture mode needs no key. Bun loads the `.env` file of its working directory, and a variable of the command line has priority over that file. The start-up log line of the worker comes after the first pass of the reconciler, so a stop with SIGTERM after that line ends the worker with the status 0.
+- A client sends the key of the API in `Authorization: Bearer <key>`. The key in the query string gives `401`. The web client reads no variable from the `.env` file of the root directory: set `DEEP_SPRINTER_API_URL` and `DEEP_SPRINTER_API_KEY` on the command line of `bun run --cwd web dev`.
+- `packageManager` in `package.json` is `bun@1.4.4`. `oven-sh/setup-bun@v2` reads it with `bun-version-file: package.json`. Bun itself does not read `packageManager`. CI uses `actions/checkout@v5`, the first major version that runs on Node.js 24.
+- `absurd-sdk` and `pg` are in `dependencies`. `scripts/production-install.sh` makes an install of production in a clean copy, and then it runs the migration, the worker in the fixture mode and the API. A test in `tests/contracts.test.ts` fails when a module under `src` imports a package as a value that `dependencies` does not list.
+- `bun run verify` runs the two checks of the evaluation after the tests, with the private server in `TEST_DATABASE_URL`. When a step fails and the server is Compose, it keeps the log of the PostgreSQL container. The log is in `LOOPER_ARTIFACT_DIR` when a run of Looper sets that directory, and in `ds-verify-postgres-log.<pid>` under `${TMPDIR:-/tmp}` otherwise.
+- The four domain test files `tests/runs.test.ts`, `tests/evidence.test.ts`, `tests/reports.test.ts` and `tests/service.test.ts` need no PostgreSQL binary and no key of a provider. They passed in a copy of the tree with `/usr/lib/postgresql` hidden by `bwrap`.
+- Bun keeps `exitCode` at `null` when a signal ends a process. A test reads the status from the promise `exited`. A subshell that starts a process in the background must `exec` that process, or `$!` is the number of the subshell.
+- `bun run test` also runs the tests of the web client. Its summary has two parts, one for each package.
+
 ## Method of work
 
 ### Proportionate evidence for a result

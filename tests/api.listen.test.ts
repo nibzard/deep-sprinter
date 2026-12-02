@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import pg from 'pg';
+import { migrate } from '../src/persistence/index';
+import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 
 /** `dev:api` runs this file with `bun run`. */
 const ENTRY_POINT = resolve(import.meta.dir, '../src/api/index.ts');
@@ -9,10 +12,18 @@ const STARTUP_LINE = /^deep-sprinter API listening on (http:\/\/\S+)$/m;
 /** `ss` reads the socket table, and `127.0.0.2` is a second loopback address. Linux has both. */
 const LINUX = process.platform === 'linux';
 const TIME_LIMIT = 15_000;
+/** The start of a process that ends with an error, under the load of the other test files. */
+const REFUSAL_LIMIT = 60_000;
+/**
+ * The variables of the environment of the test runner that a process of the test receives. It gets no other one: the
+ * environment of a machine can have keys of providers, and the entry reads them.
+ */
+const INHERITED = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER'];
+const REFUSED = 'The API did not start. ';
 
 interface Configuration {
   name: string;
-  /** The variables of the process. The variables `HOST` and `PORT` of the test runner do not reach it. */
+  /** The variables of the process above `DATABASE_URL`. The variables `HOST` and `PORT` of the test runner do not reach it. */
   variables: Record<string, string>;
   /** The address of the socket and of the start-up log line. */
   address: string;
@@ -28,6 +39,18 @@ const CONFIGURATIONS: Configuration[] = [
   { name: 'with HOST=127.0.0.2', variables: { HOST: '127.0.0.2' }, address: '127.0.0.2', linuxOnly: true, heldPort: true },
 ];
 
+/** One refusal of the start: the variables of the process and the text that its error must have. */
+interface Refusal {
+  name: string;
+  variables: Record<string, string>;
+  /** The process ends with this status. The default is 1. */
+  status?: number;
+  /** Parts of the line of the error, in their order. */
+  error: string[];
+  /** The variable names a database that the test made for this refusal. */
+  bareDatabase?: boolean;
+}
+
 interface RunningApi {
   /** The start-up line of the standard output. */
   line: string;
@@ -37,35 +60,67 @@ interface RunningApi {
   port: number;
 }
 
-const processes: { child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>; directory: string }[] = [];
+/** The database of the API processes of the test, with each migration. The entry needs one. */
+let database: PrivateDatabase;
+/** Each stream of each child of the test. A hook reads them after the end of the process. */
+const processes: { child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>; directory: string; stdout: string[]; stderr: string[] }[] = [];
 
-/** Starts the entry point and waits for its start-up line. A port of 0 puts the socket on a free port. */
-async function startApi(variables: Record<string, string>, port = 0): Promise<RunningApi> {
-  // Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of this test.
+/** The variables of the process: the few variables of the test runner that it needs to start, the database, then `variables`. */
+function environmentOf(variables: Record<string, string>): Record<string, string> {
+  const inherited = Object.fromEntries(INHERITED.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
+  return { ...inherited, DATABASE_URL: database.url, ...variables };
+}
+
+/** Starts the entry point. Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of the test. */
+function spawnEntry(variables: Record<string, string>) {
   const directory = mkdtempSync(join(tmpdir(), 'deep-sprinter-api-'));
-  const inherited = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => name !== 'HOST' && name !== 'PORT'),
-  );
   const child = Bun.spawn({
     cmd: ['bun', 'run', ENTRY_POINT],
     cwd: directory,
-    env: { ...inherited, ...variables, PORT: String(port) },
+    env: environmentOf(variables),
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  processes.push({ child, directory });
+  const record = { child, directory, stdout: [] as string[], stderr: [] as string[] };
+  const collect = (chunks: string[]) => async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) chunks.push(decoder.decode(chunk, { stream: true }));
+  };
+  void collect(record.stdout)(child.stdout);
+  void collect(record.stderr)(child.stderr);
+  processes.push(record);
+  return record;
+}
 
-  const reader = child.stdout.getReader();
-  const decoder = new TextDecoder();
-  let output = '';
+/** Starts the entry point and waits for its start-up line. A port of 0 puts the socket on a free port. */
+async function startApi(variables: Record<string, string>, port = 0): Promise<RunningApi> {
+  const record = spawnEntry({ ...variables, PORT: String(port) });
+  const deadline = Date.now() + REFUSAL_LIMIT;
   for (;;) {
-    const { value, done } = await reader.read();
-    if (value) output += decoder.decode(value, { stream: true });
-    const match = STARTUP_LINE.exec(output);
-    if (match) return { line: match[0], pid: child.pid, port: Number(new URL(match[1]).port) };
-    if (done) throw new Error(`The API ended before its start-up line.\nstdout: ${output}\nstderr: ${await new Response(child.stderr).text()}`);
+    const match = STARTUP_LINE.exec(record.stdout.join(''));
+    if (match) return { line: match[0], pid: record.child.pid, port: Number(new URL(match[1]).port) };
+    if (record.child.exitCode !== null) {
+      // The collectors of the streams end after the process. A short wait gives them its last lines.
+      await Bun.sleep(100);
+      throw new Error(`The API ended before its start-up line.\nstdout: ${record.stdout.join('')}\nstderr: ${record.stderr.join('')}`);
+    }
+    if (Date.now() > deadline) throw new Error(`The API gave no start-up line in ${REFUSAL_LIMIT} ms.\nstdout: ${record.stdout.join('')}\nstderr: ${record.stderr.join('')}`);
+    await Bun.sleep(10);
   }
+}
+
+/** Runs the entry point once and gives how it ended. A process that runs after the limit fails the test. */
+async function runEntry(variables: Record<string, string>): Promise<{ status: number; stdout: string; stderr: string }> {
+  const record = spawnEntry(variables);
+  const status = await Promise.race([record.child.exited, Bun.sleep(REFUSAL_LIMIT).then(() => 'timeout' as const)]);
+  if (status === 'timeout') {
+    record.child.kill(9);
+    await record.child.exited;
+    throw new Error(`The entry of the API did not end in ${REFUSAL_LIMIT} ms with the variables ${JSON.stringify(variables)}.\n${record.stdout.join('')}${record.stderr.join('')}`);
+  }
+  await Bun.sleep(100);
+  return { status, stdout: record.stdout.join(''), stderr: record.stderr.join('') };
 }
 
 /** The local address of each TCP socket of the process that listens on the port, as `ss` prints it: `127.0.0.1:3001`, `*:3001` or `[::]:3001`. */
@@ -88,6 +143,16 @@ const held = LINUX
   ? Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('another process') })
   : undefined;
 
+beforeAll(async () => {
+  database = await createPrivateDatabase({ suffix: 'api_listen' });
+  const pool = new pg.Pool({ connectionString: database.url });
+  try {
+    await migrate(pool);
+  } finally {
+    await pool.end();
+  }
+}, READY_MS + 30_000);
+
 afterAll(async () => {
   for (const { child, directory } of processes) {
     child.kill();
@@ -96,7 +161,8 @@ afterAll(async () => {
   }
   // The held socket closes after the API processes. Then no other run of the test gets the port of the held socket while an API has it.
   held?.stop(true);
-});
+  await database?.close();
+}, 30_000 + 2 * 60_000);
 
 describe('the listen address of the API', () => {
   for (const { name, variables, address, linuxOnly, heldPort } of CONFIGURATIONS) {
@@ -105,7 +171,7 @@ describe('the listen address of the API', () => {
 
       beforeAll(async () => {
         api = await startApi(variables, heldPort === true ? held?.port : 0);
-      }, TIME_LIMIT);
+      }, REFUSAL_LIMIT);
 
       test(`the start-up line names http://${address} and the port`, () => {
         expect(api.line).toBe(`deep-sprinter API listening on http://${address}:${api.port}`);
@@ -125,6 +191,67 @@ describe('the listen address of the API', () => {
       test.skipIf(!LINUX)('the API process listens on this address only', () => {
         expect(listeningAddresses(api.pid, api.port)).toEqual([`${address}:${api.port}`]);
       }, TIME_LIMIT);
+
+      test('the address of the start-up line answers a client that sends no key', async () => {
+        // The deployment of the test has no API key, so the API is open. The service of the process reads the capabilities.
+        const response = await fetch(`http://${address}:${api.port}/v1/capabilities`);
+        expect([response.status, (await response.json()).writerModes]).toEqual([200, ['default']]);
+      }, TIME_LIMIT);
     });
   }
+
+  // The entry reports an error of the start and ends. Nothing comes to the standard output, and the message names the
+  // variable and no value of a key.
+  const REFUSALS: Refusal[] = [
+    { name: 'without DATABASE_URL', variables: { DATABASE_URL: '' }, error: [`${REFUSED}ApiStartError: DATABASE_URL is not set.`] },
+    { name: 'with a cost that is not a number', variables: { RESEARCH_FAST_MAX_COST_USD: 'cheap' }, error: [`${REFUSED}ApiStartError: Invalid RESEARCH_FAST_MAX_COST_USD: "cheap" is not a number above 0.`] },
+    { name: 'with a cost of zero', variables: { RESEARCH_DEEP_MAX_COST_USD: '0' }, error: ['Invalid RESEARCH_DEEP_MAX_COST_USD: "0" is not a number above 0.'] },
+    { name: 'with a duration that is not an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '12.5' }, error: ['Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "12.5" is not an integer above 0.'] },
+    { name: 'with a deadline that is not a number', variables: { RESEARCH_FAST_EVIDENCE_DEADLINE_MS: '8s' }, error: ['Invalid RESEARCH_FAST_EVIDENCE_DEADLINE_MS: "8s" is not an integer above 0.'] },
+    { name: 'with a port that is not a port', variables: { PORT: 'abc' }, error: ['Invalid PORT: "abc" is not a port, an integer from 0 to 65535.'] },
+    { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
+    { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
+    { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
+    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 4 migrations. Run `bun run db:migrate` before the API.'] },
+  ];
+
+  for (const { name, variables, error, bareDatabase } of REFUSALS) {
+    test(`the entry does not start ${name}`, async () => {
+      const saved = database;
+      if (bareDatabase) database = await createPrivateDatabase({ suffix: 'api_bare' });
+      let ended: { status: number; stdout: string; stderr: string };
+      try {
+        ended = await runEntry(variables);
+      } finally {
+        if (bareDatabase) {
+          await database.close();
+          database = saved;
+        }
+      }
+      expect([ended.status, ended.stdout], ended.stderr).toEqual([1, '']);
+      // The line has each part in its order, and no line after it.
+      const lines = ended.stderr.split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe('');
+      let rest = lines[0];
+      for (const part of error) {
+        const at = rest.indexOf(part);
+        expect(at, `${JSON.stringify(part)} in ${JSON.stringify(lines[0])}`).toBeGreaterThanOrEqual(0);
+        rest = rest.slice(at + part.length);
+      }
+      // The message has no password and no key of the environment of the process.
+      expect(ended.stderr).not.toContain('not-the-password');
+    }, REFUSAL_LIMIT + 2 * 60_000);
+  }
+
+  test.skipIf(!LINUX)('the entry does not start on a port that another process holds, and the message names the address', async () => {
+    const heldByTest = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('another process') });
+    try {
+      const ended = await runEntry({ HOST: '127.0.0.1', PORT: String(heldByTest.port) });
+      expect([ended.status, ended.stdout]).toEqual([1, '']);
+      expect(ended.stderr).toContain(`The API did not start. ApiStartError: The API cannot listen on 127.0.0.1:${heldByTest.port}.`);
+    } finally {
+      heldByTest.stop(true);
+    }
+  }, REFUSAL_LIMIT);
 });

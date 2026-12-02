@@ -8,11 +8,21 @@ export interface StreamTiming {
   pollMs: number;
   /** The time for which the stream collects the new events of a run before it sends them in one write. */
   batchMs: number;
-  /**
-   * The time without a write after which the stream sends a heartbeat. Keep it far below the idle timeout of the
-   * server: `Bun.serve` ends a request after 10 seconds without output.
-   */
+  /** The time without a write after which the stream sends a heartbeat. The server gets `idleTimeoutOf(heartbeatMs)`. */
   heartbeatMs: number;
+}
+
+/** How many intervals of a heartbeat the idle timeout of the server takes. */
+const IDLE_HEARTBEATS = 6;
+
+/**
+ * The idle timeout of the server for a stream with heartbeats every `heartbeatMs`, in seconds. `Bun.serve` ends a
+ * connection after that time with no data, and its default is 10 seconds. A stream that has no event writes one
+ * heartbeat in each interval, so the timeout must take at least two. It takes six: a slow read of the store delays a
+ * heartbeat, and a client that loses its stream reconnects from the `id` of its last event.
+ */
+export function idleTimeoutOf(heartbeatMs: number): number {
+  return Math.max(2, Math.ceil((heartbeatMs * IDLE_HEARTBEATS) / 1000));
 }
 
 /** An event of a run reaches the client in `pollMs` to `pollMs + batchMs`, about 50 to 150 milliseconds. */
