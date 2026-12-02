@@ -1,0 +1,29 @@
+# Context
+
+## Background
+At the word of the user ("stop the run, commit all and push"), an
+interactive session of Claude Code stopped the Looper run at 10:06 UTC on
+2026-12-02 (session run-587ad25f617954de, "drained, exit 0") and pushed
+the line of the run. The run was in a pause of quota since 07:54 UTC.
+
+## Why This Way
+- The commit has the parents bd68610 (main) and c6d0dc7 (the tip of the
+  run), and the tree of the tip.
+- Looper keeps its line on refs/looper/run-c8266fb5b4906c85, apart from
+  the local main (0889907). One merge commit puts the tree and the history
+  of each task on main, as for the push of 2026-12-01.
+- The tool pushline.py of the delegate made the commit after its scan of
+  secrets (10 commits, 50 blobs, clean).
+- The local main stays at 0889907, because the run binds to that head.
+
+## Gotchas
+- to-do.json and to-do.schema.json are not in the tree of the run and are
+  not on main.
+- The partial work of T106 and T043 (held by the quota) and of T032 stays
+  uncommitted in the worktrees of Looper.
+- This note is local. The rule of the user for this repository permits no
+  note on the remote.
+
+## Related
+- CI run 46868073166 on GitHub Actions: success
+- /notes/2026-12-02-deep-sprinter-looper-quota-closure-3.md
