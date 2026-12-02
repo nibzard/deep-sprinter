@@ -37,6 +37,13 @@ export const COORDINATOR_QUEUE = 'research.run';
 
 const OUTCOME_PAGE = 500;
 const TASK_PAGE = 5_000;
+/**
+ * The least time to the deadline of a wait for which the invocation waits for the event of its generation. The timeout
+ * of `awaitEvent` is in whole seconds. A deadline that is nearer uses the timer of the run, and no event of a task
+ * that ends wakes the invocation before that timer ends.
+ */
+export const EVENT_WAIT_MIN_MS = 1_000;
+
 /** The passes with which the invocation waits for the lock of the run row, as in the spike (T005). */
 const LOCK_PASSES = 400;
 const LOCK_RETRY_MS = 100;
@@ -193,13 +200,16 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           const tasks = await tx.tasks.list(runId, { limit: TASK_PAGE });
           // The service of the round reads the clock of the worker, as the service of the handler does.
           const roundOperations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
+          const at = now();
           const decision: RoundDecision = await loop.round({
             run: view.run,
             coordinator: current,
             outcomes,
             tasks,
             operations: roundOperations,
-            now: now(),
+            now: at,
+            // The attempts of the providers that the run recorded: the loop estimates a follow-up with them.
+            researchAttempts: () => tx.listProviderAttempts(runId),
             admit: (intent) => admit(tx, intent),
             cancel: async (taskKeyOf) => {
               try {
@@ -271,9 +281,9 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
       const wait = async (wake: { generation: number; deadlineAt: string | null }): Promise<boolean> => {
         // The stage deadline wakes the coordinator even when no task ends.
         const remainingMs = wake.deadlineAt === null ? settings.idleWakeMs : Math.min(settings.idleWakeMs, Date.parse(wake.deadlineAt) - now());
-        if (remainingMs >= 1_000) {
+        if (remainingMs >= EVENT_WAIT_MIN_MS) {
           try {
-            await ctx.awaitEvent(wakeEventName(runId, wake.generation), { timeout: Math.floor(remainingMs / 1_000) });
+            await ctx.awaitEvent(wakeEventName(runId, wake.generation), { timeout: Math.floor(remainingMs / EVENT_WAIT_MIN_MS) });
           } catch (error) {
             // The timeout ended. The next round reads the state of the run.
             if (!(error instanceof TimeoutError)) throw error;

@@ -16,6 +16,7 @@ import type {
   DossierStopReason,
   Id,
   ISODateTime,
+  IntakeClassification,
   MassivelyParallelHarness,
   OptimizeFor,
   ResearchPlan,
@@ -225,6 +226,7 @@ export interface RecordedEvidence {
 
 export interface SetPlanInput {
   plan: ResearchPlan;
+  classification?: IntakeClassification;
 }
 
 export interface PlanUpdate {

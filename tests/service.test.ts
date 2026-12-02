@@ -17,6 +17,7 @@ import {
   type ResearchPlan,
   type ResearchRun,
   type ReportWriterMode,
+  type RunIntake,
   type RunCapabilities,
   type RunConfiguration,
   type RunRequestInput,
@@ -346,6 +347,71 @@ function publishedParameter(name: 'Limit' | 'After'): Record<string, unknown> {
 }
 
 describe('the research service', () => {
+  test('the service seals the first classification with its plan', async () => {
+    const r = rig();
+    const run = await create(r);
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    const classification = { source: 'decision_provider', intent: 'lookup', complexity: 'simple', route: 'search_fast' } as const;
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN, classification });
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN, classification: { ...classification, intent: 'synthesis', complexity: 'complex' } });
+    expect((await storedRun(r, run.id)).configuration.intake).toEqual({ ...classification, initialBranches: 4, followUpTasks: 1 });
+
+    // A run that left its research seals no classification.
+    const ended = await create(r);
+    await r.service.advanceRun(ended.id, { to: 'researching' });
+    await r.service.stopResearch(ended.id, { reason: 'user_finalize' });
+    await r.service.setPlan(ended.id, { plan: TOLL_PLAN, classification });
+    expect((await storedRun(r, ended.id)).configuration.intake).toBeUndefined();
+  });
+
+  test('the store of the memory seals an intake once, and only while the run is in research', async () => {
+    const r = rig();
+    const run = await create(r);
+    const intake = { source: 'decision_provider', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 } as const;
+    const other = { ...intake, initialBranches: 6 };
+    const seal = (id: string, value: RunIntake) => r.store.transaction((tx) => tx.runs.sealIntake(id, value));
+    const intakeOf = async (id: string) => (await storedRun(r, id)).configuration.intake;
+    // A run that waits for its research does not get an intake.
+    await seal(run.id, intake);
+    expect(await intakeOf(run.id)).toBeUndefined();
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    await seal(run.id, intake);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    // The intake is sealed. A second call changes nothing, also while the run is still in research.
+    await seal(run.id, other);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    // A run that left its research does not get an intake, and a run without an intake does not get one after it.
+    await r.service.stopResearch(run.id, { reason: 'user_finalize' });
+    await seal(run.id, other);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    const late = await create(r);
+    await r.service.advanceRun(late.id, { to: 'researching' });
+    await r.service.stopResearch(late.id, { reason: 'user_finalize' });
+    await seal(late.id, intake);
+    expect(await intakeOf(late.id)).toBeUndefined();
+  });
+
+  test('only a new claim batch schedules coverage reassessment and wakes the coordinator', async () => {
+    const r = rig();
+    const run = await create(r);
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN });
+    const first = await r.service.consolidateEvidence(run.id);
+    expect(first.ledger.coverage[0]?.state).toBe('missing');
+    const batch = batchOf(run.id, TOLL_BATCH);
+    await r.service.recordEvidence(run.id, { ...batch, part: 'sources', candidates: [] });
+    expect((await storedLedger(r, run.id)).pending).toBe(false);
+    // A batch with no new claim does not wake the coordinator of the run.
+    expect(insideLastTransaction(r.calls)).not.toContain('tasks.wake');
+    await r.service.recordEvidence(run.id, batch);
+    expect((await storedLedger(r, run.id)).pending).toBe(true);
+    // The batch of new claims wakes the coordinator in the same transaction. Its round reassesses the coverage.
+    expect(insideLastTransaction(r.calls)).toContain('tasks.wake');
+    expect((await r.service.consolidateEvidence(run.id)).ledger.coverage[0]?.state).toBe('covered');
+    await r.service.recordEvidence(run.id, { ...batch, part: 'repeated' });
+    expect((await storedLedger(r, run.id)).pending).toBe(false);
+  });
+
   describe('the capabilities of the deployment', () => {
     test('come from the run policy: the research model writes the default report, and each limit is the limit of its preset', async () => {
       expect(await rig().service.getCapabilities()).toEqual({
@@ -3071,7 +3137,7 @@ describe('the research service', () => {
       // request `to: 'researching'` selects that start, and the finalize action finds the runs that are in research.
       // The event `run.started` needs the status that the run has before its research starts.
       const statuses = [...useCases.matchAll(/'(queued|researching|synthesizing|verifying|completed|partial|failed|cancelled)'/g)].map((match) => match[1]);
-      expect(statuses).toEqual(['synthesizing', 'researching', 'researching', 'researching', 'queued']);
+      expect(statuses).toEqual(['synthesizing', 'researching', 'researching', 'researching', 'researching', 'researching', 'queued']);
       // No table of the transitions.
       expect(useCases).not.toMatch(/\bNEXT_STATUSES\b|\bcanTransition\b/);
     });

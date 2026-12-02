@@ -35,6 +35,7 @@ import {
   transition,
   type ResearchPlan,
   type ResearchRun,
+  type RunIntake,
   type RunPolicy,
   type RunTransitionResult,
 } from '../src/research/runs/index';
@@ -3076,6 +3077,39 @@ describe('the runs', () => {
     expect(untouched).toEqual(done);
   });
 
+  it('the intake of a run is sealed once, and only while the run is in research', async () => {
+    const intake: RunIntake = { source: 'deterministic_filter', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 };
+    const other: RunIntake = { ...intake, complexity: 'complex', initialBranches: 24, followUpTasks: 24 };
+    const change = (id: string, rule: (current: ResearchRun) => RunTransitionResult) =>
+      system.runs.update(id, (current) => {
+        const result = rule(current);
+        if (!result.success) throw new Error(result.error.message);
+        return result.run;
+      });
+    const { run: sealed } = await storeRun(system, newRun());
+    const intakeOf = async (): Promise<RunIntake | undefined> => (await fresh.runs.find(sealed.id))?.run.configuration.intake;
+    // A run that waits for its research does not get an intake.
+    await system.runs.sealIntake(sealed.id, intake);
+    expect(await intakeOf()).toBeUndefined();
+    await change(sealed.id, (current) => transition(current, 'researching'));
+    await system.runs.sealIntake(sealed.id, intake);
+    expect(await intakeOf()).toEqual(intake);
+    // The intake is sealed. A second call changes nothing, also while the run is still in research.
+    await system.runs.sealIntake(sealed.id, other);
+    expect(await intakeOf()).toEqual(intake);
+    // A run that left its research does not get an intake, and a run without an intake does not get one after it.
+    await change(sealed.id, (current) => stopResearch(current, 'deadline'));
+    await system.runs.sealIntake(sealed.id, other);
+    expect(await intakeOf()).toEqual(intake);
+    const { run: late } = await storeRun(system, newRun());
+    await change(late.id, (current) => transition(current, 'researching'));
+    await change(late.id, (current) => stopResearch(current, 'user_finalize'));
+    await system.runs.sealIntake(late.id, intake);
+    expect(await fresh.runs.find(late.id)).toMatchObject({ run: { status: 'synthesizing' } });
+    expect((await fresh.runs.find(late.id))?.run.configuration.intake).toBeUndefined();
+    expect((await refused(() => system.runs.sealIntake(nextId('run_missing_'), intake))).code).toBe('not_found');
+  });
+
   it('a run ends with each record that belongs to it', async () => {
     const run = newRun();
     const { pending } = await populate(run);
@@ -3764,6 +3798,7 @@ describe('the adapter of the service port', () => {
     const ledger = await loadedLedger(id);
     const statements: [name: string, work: () => Promise<unknown>][] = [
       ['lock', () => intruder.runs.lock(id)],
+      ['sealIntake', () => intruder.runs.sealIntake(id, { source: 'deterministic_filter', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 })],
       ['update', () => intruder.runs.update(id, cancelRun)],
       ['delete', () => intruder.runs.delete(id)],
       ['append', () => intruder.events.append(id, [PHASE], { at: AT })],

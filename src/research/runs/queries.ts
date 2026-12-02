@@ -79,14 +79,14 @@ export function isSearchableText(query: string): boolean {
  * so the first angles of the model stay. An assumption whose identifier or text cannot go to the store stays out
  * before the count is cut.
  */
-export function cappedPlan(plan: ResearchPlan): ResearchPlan {
+export function cappedPlan(plan: ResearchPlan, branchCap: number = PLAN_CAPS.branches): ResearchPlan {
   return {
     ...plan,
     ...(plan.assumptions === undefined
       ? {}
       : { assumptions: plan.assumptions.filter((assumption) => isSearchableText(assumption.id) && isSearchableText(assumption.text)).slice(0, PLAN_CAPS.assumptions) }),
     requiredQuestions: plan.requiredQuestions.slice(0, PLAN_CAPS.requiredQuestions),
-    branches: plan.branches.slice(0, PLAN_CAPS.branches).map((branch) => ({ ...branch, queries: branch.queries.slice(0, PLAN_CAPS.queriesPerBranch) })),
+    branches: plan.branches.slice(0, branchCap).map((branch) => ({ ...branch, queries: branch.queries.slice(0, PLAN_CAPS.queriesPerBranch) })),
   };
 }
 

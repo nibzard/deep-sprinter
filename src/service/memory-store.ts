@@ -218,6 +218,12 @@ export class InMemoryRunStore implements RunStore {
       },
       // The transactions of this store run one at a time, so the lock only refuses a run that the store cannot write.
       lock: async (runId) => viewOf(this.writable(this.rows, runId)),
+      sealIntake: (runId, intake) => this.exclusive((records) => {
+        const record = this.writable(records, runId);
+        const { run } = record;
+        if (run.status !== 'researching' || run.configuration.intake !== undefined) return;
+        records.set(runId, { ...record, run: { ...run, configuration: Object.freeze({ ...run.configuration, intake }) } });
+      }),
       update: (runId, mutate) =>
         this.exclusive(async (records) => {
           const record = this.writable(records, runId);

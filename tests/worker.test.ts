@@ -16,6 +16,7 @@ import {
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
   FIXTURE_MODE_LABEL,
   FixtureModeRefusedError,
+  InMemoryProviderAttemptLedger,
   MEASURED_CEREBRAS_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
@@ -32,6 +33,7 @@ import {
   type ParallelSearchProvider,
   type ProviderAttemptLedger,
   type ProviderOperation,
+  type RetrievalRequest,
   type SearchProvider,
   type SearchRequest,
   type SearchResult,
@@ -42,6 +44,7 @@ import {
   InMemoryRunStore,
   ServiceError,
   createResearchService,
+  identityOf,
   type CreateRunInput,
   type DeploymentConfiguration,
   type ResearchOperations,
@@ -529,6 +532,33 @@ function stubFetch(status: number): { fetch: typeof fetch; seen: { url: string; 
     return new Response('The provider is not available.', { status });
   };
   // The option has the type of the client of the runtime. The stub has its call signature.
+  return { fetch: stub as unknown as typeof fetch, seen };
+}
+
+/**
+ * A client that answers the search of each search provider with its recorded answer. The search of Parallel ends
+ * `firstMs` after its start, or when its call ends. `seen` names the provider of each request, in their order.
+ */
+function slowParallelFetch(firstMs: number): { fetch: typeof fetch; seen: string[] } {
+  const answerOf = (provider: 'parallel' | 'exa'): Response => {
+    const { response } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', provider, 'search-success.json'), 'utf8')) as {
+      response: { status: number; headers: Record<string, string>; body: unknown };
+    };
+    return new Response(JSON.stringify(response.body), { status: response.status, headers: response.headers });
+  };
+  const seen: string[] = [];
+  const stub = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const provider = url.includes('exa.ai') ? 'exa' : 'parallel';
+    seen.push(provider);
+    if (provider === 'exa') return answerOf('exa');
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, firstMs);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    if (init?.signal?.aborted) throw new DOMException('The call ended.', 'AbortError');
+    return answerOf('parallel');
+  };
   return { fetch: stub as unknown as typeof fetch, seen };
 }
 
@@ -1084,6 +1114,34 @@ describe('the composition root of the worker process', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  test('a critical gap hedges on Exa only with EXA_API_KEY: without the key, one search reaches the network', async () => {
+    const GAP = 'Which fare applies on Sunday?';
+    // The search of Parallel ends after 1,500 ms. The hedge starts after 20 ms, so a policy with two providers hedges.
+    for (const withExa of [false, true]) {
+      const network = slowParallelFetch(1_500);
+      const run = await newRun();
+      await service.advanceRun(run.id, { to: 'researching' });
+      const retrievalConfiguration = structuredClone(withExa ? DOCUMENTED_RETRIEVAL_CONFIGURATION : ONE_PROVIDER_RETRIEVAL_CONFIGURATION);
+      (retrievalConfiguration.limits as { hedgeDelayMs: number }).hedgeDelayMs = 20;
+      const worker = await startInProcess({
+        mode: 'live',
+        queues: [],
+        providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, ...(withExa ? { exaApiKey: TEST_KEY } : {}), retrievalConfiguration, fetch: network.fetch },
+      });
+      const outcome = await worker.providers.retrieval.retrieve({ query: TOPIC, mode: 'deep', gap: GAP, critical: true }, callContext(run.id));
+      // The live mode makes no adapter of Exa without `EXA_API_KEY`. The hedge has no provider to call, and the first
+      // answer wins. With the key, the hedge goes to Exa and its answer ends the search of Parallel.
+      expect(network.seen).toEqual(withExa ? ['parallel', 'exa'] : ['parallel']);
+      expect(outcome.attempts.map(({ provider, kind, outcome: state }) => ({ provider, kind, state }))).toEqual(withExa
+        ? [{ provider: 'exa', kind: 'hedge', state: 'succeeded' }, { provider: 'parallel', kind: 'first', state: 'cancelled' }]
+        : [{ provider: 'parallel', kind: 'first', state: 'succeeded' }]);
+      expect(outcome.results).toHaveLength(withExa ? 2 : 10);
+      // The ledger has one attempt for each call that reached a provider, in the order of their start.
+      expect((await attemptsOf(run.id)).map((row) => row.provider)).toEqual(withExa ? ['parallel', 'exa'] : ['parallel']);
+      await service.cancelRun(OWNER, run.id);
+    }
+  }, DATABASE);
+
   test('the configuration of Exa that the caller gives reaches its adapter: one that is not valid stops the start', async () => {
     const network = stubFetch(503);
     const exaConfiguration = structuredClone(DOCUMENTED_EXA_CONFIGURATION);
@@ -1416,7 +1474,7 @@ describe('the completion signal in the store', () => {
     expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
     // The port of the service has no member for the cursor of the coordinator.
     for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
-    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'update']);
+    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'sealIntake', 'update']);
     // `head` gives the run alone: no member of the port gives the cursor or the epoch.
     expect(Object.keys((await store.runs.head(run.id)) ?? {})).toEqual(['run']);
     await service.cancelRun(OWNER, run.id);
@@ -4584,3 +4642,83 @@ describe('the shared pools of the worker', () => {
     expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'cancelled' });
   }, SLOW);
 });
+
+test('the branch job sends a deep gap and hedges only with two adapters', async () => {
+  const startsAt = Date.UTC(2024, 0, 1);
+  let nowMs = startsAt;
+  const now = () => nowMs;
+  const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: new InMemoryProviderAttemptLedger(), now });
+  for (const [withExa, gap] of [[true, 'Which fare applies on Sunday?'], [false, 'Which fare applies on a holiday?'], [false, undefined]] as const) {
+    const created = await createResearchService({ store, configuration: DEPLOYMENT, identity: identityOf(now) }).createRun(OWNER, {
+      topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: `hedge-test-${++keys}`,
+    });
+    const run = await runOf(created.id);
+    await service.advanceRun(run.id, { to: 'researching' });
+    const recorded: { provider: string; at: number; request: SearchRequest }[] = [];
+    let releaseFirst!: () => void;
+    let releaseHedge!: () => void;
+    const firstStarted = Promise.withResolvers<void>();
+    const timerStarted = Promise.withResolvers<void>();
+    const waits: number[] = [];
+    const primary = {
+      name: 'parallel' as const,
+      search: { search: (request: SearchRequest, { signal }: CallContext) => {
+        recorded.push({ provider: 'parallel', at: now(), request });
+        return new Promise<SearchResult[]>((resolve, reject) => {
+          releaseFirst = () => resolve([]);
+          signal.addEventListener('abort', () => reject(new ProviderError('cancelled', {
+            provider: 'parallel', operation: 'search', message: 'The other search answered first.',
+          })), { once: true });
+          firstStarted.resolve();
+        });
+      } },
+    };
+    const complement = {
+      name: 'exa' as const,
+      search: { search: async (request: SearchRequest) => {
+        recorded.push({ provider: 'exa', at: now(), request });
+        return [];
+      } },
+    };
+    const retrieval = createRetrievalPolicy({
+      default: primary,
+      ...(withExa ? { complementary: complement } : {}),
+      configuration: withExa ? DOCUMENTED_RETRIEVAL_CONFIGURATION : ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+      reserve: () => randomUUID(), now,
+      sleep: (ms) => new Promise<void>((resolve) => {
+        waits.push(ms);
+        releaseHedge = resolve;
+        timerStarted.resolve();
+      }),
+    });
+    const requests: RetrievalRequest[] = [];
+    const providers = { ...base, retrieval: { ...retrieval, retrieve: (request: RetrievalRequest, context: CallContext) => {
+      requests.push(request);
+      return retrieval.retrieve(request, context);
+    } } };
+    const gapInput = gap === undefined ? {} : { gap, critical: true };
+    const mode = gap === undefined ? 'fast' : 'deep';
+    const input = { branchId: 'b-fare', objective: 'Find the fare', queries: ['train fare'], requiredQuestionIds: ['rq-fare'], ...gapInput, round: 2 };
+    const task = await admitJob(run, 'research.branch', input, input);
+    const { handler } = jobHandler('research.branch', providers, { now });
+    const began = now();
+    const outcome = handler(task, fakeContext().ctx);
+    await firstStarted.promise;
+    expect(requests).toEqual([{ query: 'train fare', purpose: 'broad', ...(gap === undefined ? {} : { ...gapInput, mode }) }]);
+    if (withExa) await timerStarted.promise;
+    expect(waits).toEqual(withExa ? [2_000] : []);
+    nowMs += 1_999;
+    expect(recorded).toEqual([{ provider: 'parallel', at: began, request: { query: 'train fare', mode } }]);
+    nowMs += 1;
+    if (withExa) releaseHedge();
+    else releaseFirst();
+    expect(await outcome).toMatchObject({
+      ok: true, result: { retrieval: withExa
+        ? [{ provider: 'exa', kind: 'hedge', outcome: 'succeeded' }, { provider: 'parallel', kind: 'first', outcome: 'cancelled' }]
+        : [{ provider: 'parallel', kind: 'first', outcome: 'succeeded' }] },
+    });
+    if (withExa) expect(recorded[1]).toEqual({ provider: 'exa', at: began + 2_000, request: { query: 'train fare', mode } });
+    else expect(recorded).toHaveLength(1);
+    await service.cancelRun(OWNER, run.id);
+  }
+}, DATABASE);

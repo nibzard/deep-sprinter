@@ -55,7 +55,7 @@ const INTERRUPTED_MARK = '*[Report writing was interrupted here. The text above 
 /** Why a report covers less than the question asks (spec.md §2.3), with the sentence of the report. */
 const LIMITATION_SENTENCES: Readonly<Record<CoverageLimitation, string>> = {
   interrupted: 'Report writing was interrupted, so the text of the report is not complete.',
-  budget: 'Research stopped at the spend limit of the run, so the evidence covers less than the question asks.',
+  budget: 'Research reached a limit on work or spend, so the evidence covers less than the question asks.',
   deadline: 'Research stopped at the time limit for evidence collection, so the evidence covers less than the question asks.',
   user_finalize: 'A client ended the research before it was complete, so the evidence covers less than the question asks.',
   degraded: 'A fallback produced a part of the research result, so the evidence can cover less than the question asks.',

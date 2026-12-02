@@ -74,6 +74,7 @@ import {
   citationRequest,
   citationsRequest,
   duplicateRequest,
+  gapBatchRequest,
   gapRequest,
   intentQuestions,
   intentState,
@@ -403,6 +404,15 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     };
   }
 
+  function gapOf(answers: JevAnswers, thresholds: ThresholdsOf, prefix = ''): GapScore {
+    const importance = `${prefix}importance`;
+    const novelty = `${prefix}novelty`;
+    return byProvider(answers.model, {
+      importance: ratingOf(answerOf(answers, importance, 'score'), GAP_IMPORTANCE_LEVELS, thresholds.get(importance)),
+      novelty: ratingOf(answerOf(answers, novelty, 'score'), GAP_NOVELTY_LEVELS, thresholds.get(novelty)),
+    });
+  }
+
   function citationOf(answers: JevAnswers, id: string, threshold: ThresholdsOf): Omit<CitationCheck, 'source' | 'model'> {
     const probability = answerOf(answers, id, 'noul').noul;
     const label = probability >= 0.5 ? 'entailed' : 'not_entailed';
@@ -481,11 +491,17 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
       const parsed = parseDecisionInput(GapInputSchema, input, site, 'scoreGap');
       const request = gapRequest(parsed);
       const answers = await ask(request, context, site, 'score');
-      const threshold = thresholdsFor(request, answers);
-      return byProvider(answers.model, {
-        importance: ratingOf(answerOf(answers, 'importance', 'score'), GAP_IMPORTANCE_LEVELS, threshold.get('importance')),
-        novelty: ratingOf(answerOf(answers, 'novelty', 'score'), GAP_NOVELTY_LEVELS, threshold.get('novelty')),
-      });
+      return gapOf(answers, thresholdsFor(request, answers));
+    },
+
+    async scoreGaps(inputs, context): Promise<readonly GapScore[]> {
+      if (inputs.length === 0) return [];
+      const site = siteOf('score_gap');
+      const parsed = inputs.map((input) => parseDecisionInput(GapInputSchema, input, site, 'scoreGaps'));
+      const request = gapBatchRequest(parsed);
+      const answers = await ask(request, context, site, 'score');
+      const thresholds = thresholdsFor(request, answers);
+      return parsed.map((_, index) => gapOf(answers, thresholds, `gap_${index}_`));
     },
 
     async screenAnswer(input, context): Promise<AnswerScreening> {

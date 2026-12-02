@@ -103,6 +103,7 @@ export interface WorkerProviderOptions {
    * controls. Without it, the fixture mode has no text model and the live mode writes with its research model.
    */
   readonly textModels?: { readonly research?: TextModel; readonly frontier?: TextModel };
+  readonly decisions?: WorkerProviders['decisions'];
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
@@ -177,6 +178,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       label: fixture.label,
       retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now, budget),
       research: fixture.research,
+      decisions: options.decisions ?? fixture.decisions,
       writers,
       writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
     };
@@ -220,6 +222,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     label: null,
     retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now, budget),
     research,
+    ...(options.decisions === undefined ? {} : { decisions: options.decisions }),
     writers,
     writerPolicy: policy,
   };

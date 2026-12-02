@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Relation } from '../../research/evidence/index';
+import { INTENTS, COMPLEXITIES, RETRIEVAL_ROUTES } from '../../research/runs/intake';
 import { safeParseContract } from '../../service/validation/errors';
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
 import { text } from '../../service/validation/primitives';
@@ -47,18 +48,16 @@ export type DecisionType = (typeof DECISION_TYPES)[number];
 export type DecisionThresholds = Readonly<Partial<Record<DecisionType, number>>>;
 
 /** The kinds of research request (spec.md §4.2). */
-export const INTENTS = ['lookup', 'extraction', 'comparison', 'synthesis'] as const;
+export { INTENTS, COMPLEXITIES, RETRIEVAL_ROUTES } from '../../research/runs/intake';
 export type Intent = (typeof INTENTS)[number];
 
 /** How much work a question needs. */
-export const COMPLEXITIES = ['simple', 'moderate', 'complex'] as const;
 export type Complexity = (typeof COMPLEXITIES)[number];
 
 /**
  * How the retrieval of a question starts (spec.md §4.4). `search_deep` is for a question that is difficult or niche,
  * or that needs independent source discovery.
  */
-export const RETRIEVAL_ROUTES = ['search_fast', 'search_deep', 'extract'] as const;
 export type RetrievalRoute = (typeof RETRIEVAL_ROUTES)[number];
 
 /** The relation of a passage to a claim. `Relation` is the type of the evidence domain. */
@@ -314,6 +313,7 @@ export interface ResearchDecisions {
   judgeClaims(input: ClaimBatchInput, context: CallContext): Promise<readonly ClaimRelation[]>;
   judgeDuplicate(input: DuplicateInput, context: CallContext): Promise<DuplicateJudgment>;
   scoreGap(input: GapInput, context: CallContext): Promise<GapScore>;
+  scoreGaps?(inputs: readonly GapInput[], context: CallContext): Promise<readonly GapScore[]>;
   screenAnswer(input: AnswerScreenInput, context: CallContext): Promise<AnswerScreening>;
   checkCitation(input: CitationInput, context: CallContext): Promise<CitationCheck>;
   /** Screens several statements in one call. The results are in the order of `citations`. */

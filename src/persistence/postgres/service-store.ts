@@ -91,6 +91,7 @@ export class PostgresRunStore implements RunStore {
       list: (options: { limit: number; before?: RunCursor }) => listRunViews(this.store, options),
       // The caller reads the run under the lock before a write of its transaction.
       lock: (runId: Id): Promise<RunView> => this.store.transaction((tx) => lockRunView(tx, runId)),
+      sealIntake: (runId, intake) => this.store.runs.sealIntake(runId, intake),
       update: (runId: Id, mutate: (run: ResearchRun) => ResearchRun) => this.store.transaction(async (tx) => {
         const { before, after } = await tx.runs.revise(runId, mutate);
         const [beforeView, afterView] = await runViewsOf(tx, [before, after]);
@@ -164,6 +165,11 @@ export class PostgresRunStore implements RunStore {
 
   static open(pool: Pool, options: PostgresRunStoreOptions = {}): PostgresRunStore {
     return new PostgresRunStore(PostgresStore.open(pool), options.signalQueue ?? null);
+  }
+
+  /** The attempts of the providers that the run recorded. A round of the coordinator reads them for its estimates. */
+  listProviderAttempts(runId: Id) {
+    return this.store.providerAttempts.listAttempts(runId);
   }
 
   /** The work receives a store of this class, bound to the transaction. The work can then use `coordinator` in it. */
