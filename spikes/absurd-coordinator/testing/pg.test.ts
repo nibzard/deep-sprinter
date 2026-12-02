@@ -24,6 +24,7 @@ import {
   postgresBinDir,
   READY_MS,
   STALL_MS,
+  STOP_MS,
   type PrivateDatabase,
   type PrivateDatabaseOptions,
 } from "./pg";
@@ -655,6 +656,180 @@ async function attemptThatFails(): Promise<void> {
   expect((outcome as { code?: string }).code).toBe("42601");
 }
 
+/**
+ * A test file for a second process of Bun. Its hook `beforeAll` starts a cluster of its own, and it writes the
+ * numbers of the processes of the cluster to `record`: the postmaster, and each process in `pg_stat_activity`.
+ * `body` has the tests of the file and its other hooks.
+ */
+function fixtureThatStartsCluster(suffix: string, pidFile: string, record: string, body: string): string {
+  return `
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import pg from ${JSON.stringify(import.meta.resolve("pg"))};
+import { createPrivateDatabase } from ${JSON.stringify(join(import.meta.dir, "pg.ts"))};
+
+let client;
+beforeAll(async () => {
+  const database = await createPrivateDatabase({ suffix: ${JSON.stringify(suffix)} });
+  client = new pg.Client({ connectionString: database.url });
+  // The cluster ends while the connection is open. That error must not end the file.
+  client.on("error", () => {});
+  await client.connect();
+  const { rows } = await client.query("select pid from pg_stat_activity");
+  const postmaster = Number(readFileSync(${JSON.stringify(pidFile)}, "utf8").split("\\n")[0]);
+  writeFileSync(${JSON.stringify(`${record}.part`)}, JSON.stringify([postmaster, ...rows.map(({ pid }) => pid)]));
+  renameSync(${JSON.stringify(`${record}.part`)}, ${JSON.stringify(record)});
+}, ${READY_MS + REAL_CLUSTER_MS});
+
+${body}
+`;
+}
+
+/** Starts a second process of Bun on the test file `file`, with the arguments `args` of `bun test`. The file starts its cluster under `scratch`. */
+function startSecondBun(scratch: string, file: string, args: string[]) {
+  return Bun.spawn([process.execPath, "test", "--no-env-file", ...args, file], {
+    // The file has no `TEST_DATABASE_URL`, so it starts a cluster of its own.
+    env: {
+      SPIKE_PG_BIN: serverBinaries(),
+      SPIKE_TMPDIR: scratch,
+      LOOPER_RESOURCE_PREFIX: resourcePrefix(),
+      LOOPER_RESOURCE_CLEANUP_FILE: join(scratch, "cleanup.sh"),
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+    timeout: READY_MS + REAL_CLUSTER_MS + SLOW,
+  });
+}
+
+/** The directory of a cluster, when it is still there, and each process of the cluster that still runs. `recorded` has the numbers of its processes. */
+function clusterLeftovers(dir: string, dataDir: string, recorded: number[]): { directory: boolean; processes: number[] } {
+  return {
+    directory: existsSync(dir),
+    processes: [...new Set([...recorded.filter((pid) => existsSync(`/proc/${pid}`)), ...processesIn(dataDir)])],
+  };
+}
+
+/** Sends SIGKILL to each process of `pids` that still runs. */
+function endProcesses(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // The process ended.
+    }
+  }
+}
+
+/** Ends a cluster that a failed check left under `dataDir`. Only a process with that directory on its command line, or as its working directory, is part of the cluster. */
+function endProcessesIn(dataDir: string): void {
+  endProcesses(processesIn(dataDir));
+}
+
+/**
+ * True when the record of the child in its own session says that it has a group of its own, and `dataDirectory`
+ * as its working directory. `dataDirectory` is the path that the kernel reports, so it has no symbolic link.
+ */
+function isRecordOfAChildInItsOwnSession(record: string, dataDirectory: string): boolean {
+  const [pid, group, directory] = existsSync(record) ? readFileSync(record, "utf8").trim().split(/\s+/) : [];
+  return group === pid && directory === dataDirectory;
+}
+
+/**
+ * Lines for a script of a fake postmaster. They start a process with the two properties of a child of a postmaster of
+ * PostgreSQL: it is in a session and a group of its own, and its working directory is the directory of the data.
+ * `marker` is its name. It writes its number, its group and its working directory to `record`. `$2` is the directory
+ * of the data, after `-D`.
+ */
+function childInItsOwnSession(marker: string, record: string): string {
+  return `( cd -- "$2" && exec setsid bash -c 'read -r _ _ _ _ group _ < "/proc/$$/stat"; echo "$$ $group $(pwd -P)" > ${sh(record)}; exec -a "$0" sleep 300' "${marker}" ) < /dev/null > /dev/null 2>&1 &
+`;
+}
+
+/**
+ * A postmaster that ignores its fast shutdown. Its children stand for the processes of a cluster, and each has
+ * `marker` in its command line: three are in the group of the postmaster, and one is in a session of its own. The
+ * last one writes its properties to `record`.
+ */
+function postmasterThatIgnoresFastShutdown(marker: string, record: string): string {
+  return `#!/usr/bin/env bash
+echo "LOG:  the fake postmaster ignores SIGINT"
+trap '' INT
+for child in 1 2 3; do
+  exec -a "${marker}" sleep 300 < /dev/null > /dev/null 2>&1 &
+done
+${childInItsOwnSession(marker, record)}wait
+`;
+}
+
+/**
+ * A postmaster that stops on its fast shutdown, SIGINT, and leaves its children. They stand for processes of a
+ * cluster that are in the group of the postmaster and that stay without it, and each has `marker` in its command
+ * line. The postmaster writes `INT` to `record` when it gets that signal.
+ */
+function postmasterThatStopsAndLeavesChildren(marker: string, record: string): string {
+  return `#!/usr/bin/env bash
+echo "LOG:  the fake postmaster leaves its children"
+for child in 1 2 3; do
+  exec -a "${marker}" sleep 300 < /dev/null > /dev/null 2>&1 &
+done
+trap 'echo INT > ${sh(record)}; exit 130' INT
+wait
+`;
+}
+
+/**
+ * Lines for a script of a fake `initdb`. They put the number of the supervisor of the cluster in `supervisor_pid`,
+ * or an empty value when no supervisor runs. `$2` is the directory of the data. The command line of a supervisor
+ * has the program of the supervisor and the directory of its cluster.
+ */
+const SUPERVISOR_PID = `supervisor=${sh(join(import.meta.dir, "pg-supervisor.ts"))}
+cluster="$(dirname "$2")"
+supervisor_pid=
+for file in /proc/[0-9]*/cmdline; do
+  program=; script=; argument=
+  # The redirection of the error output comes first. A process can end between the listing and the open, and Bash
+  # writes the error of that open to the error output that it has at that point. That error must not mix with the
+  # message of the fake initdb, which the error of the helper has.
+  { read -r -d '' program; read -r -d '' script; read -r -d '' argument; } 2> /dev/null < "$file"
+  if [ "$script" = "$supervisor" ] && [ "$argument" = "$cluster" ]; then supervisor_pid="\${file#/proc/}"; supervisor_pid="\${supervisor_pid%/cmdline}"; fi
+done
+`;
+
+/** An `initdb` that counts the supervisors of its cluster for up to 2 seconds, and then fails. `record` gets 1 when one runs, and 0 when none runs. */
+function initdbThatCountsSupervisors(record: string): string {
+  return `#!/usr/bin/env bash
+for attempt in $(seq 1 100); do
+  ${SUPERVISOR_PID}
+  [ -n "$supervisor_pid" ] && break
+  sleep 0.02
+done
+if [ -n "$supervisor_pid" ]; then echo 1 > ${sh(record)}; else echo 0 > ${sh(record)}; fi
+echo "initdb: error: the fake initdb fails" >&2
+exit 1
+`;
+}
+
+/** An `initdb` that makes the directory of the data and sends SIGTERM to the supervisor of its cluster. It ends when the supervisor ended. */
+function initdbThatStopsSupervisor(): string {
+  return `#!/usr/bin/env bash
+mkdir -p -- "$2"
+for attempt in $(seq 1 100); do
+  ${SUPERVISOR_PID}
+  [ -n "$supervisor_pid" ] && break
+  sleep 0.02
+done
+[ -z "$supervisor_pid" ] && exit 0
+kill -TERM "$supervisor_pid"
+# A process that ended has an empty command line.
+for attempt in $(seq 1 100); do
+  ${SUPERVISOR_PID}
+  [ -z "$supervisor_pid" ] && exit 0
+  sleep 0.02
+done
+exit 0
+`;
+}
+
 describe("the throwaway cluster", () => {
   test.skipIf(!HAS_SERVER_BINARIES)(
     "starts without a Unix socket under a path of 250 characters or more, and stops each process at the end",
@@ -787,6 +962,216 @@ describe("the throwaway cluster", () => {
     // The wait for the first connection of the cluster is `READY_MS`, and `REAL_CLUSTER_MS` has the rest.
     READY_MS + REAL_CLUSTER_MS,
   );
+
+  test.skipIf(!HAS_SERVER_BINARIES)(
+    "when a test ends at its limit, each process of the cluster ends and its directory is gone while Bun still runs",
+    async () => {
+      await withScratch(async (scratch) => {
+        const dir = join(scratch, `${resourcePrefix()}_limit-pg`);
+        const dataDir = join(dir, "data");
+        const record = join(scratch, "processes.json");
+        const finished = join(scratch, "finished");
+        const fixture = join(scratch, "limit.test.ts");
+        writeFileSync(
+          fixture,
+          fixtureThatStartsCluster("limit", join(dataDir, "postmaster.pid"), record, `
+test("the body of this test never ends", async () => {
+  try {
+    void client.query("select pg_sleep(60)").catch(() => {});
+    await new Promise(() => {});
+  } finally {
+    writeFileSync(${JSON.stringify(finished)}, "");
+  }
+}, 100);
+
+// The other tests of the file end after the limit of the first test. Bun exits at their end.
+test("the other tests of the file", async () => {
+  await Bun.sleep(2000);
+});
+`),
+        );
+        const runner = startSecondBun(scratch, fixture, []);
+        const output = new Response(runner.stderr).text();
+        let exited = false;
+        const ended = runner.exited.then((code) => {
+          exited = true;
+          return code;
+        });
+        try {
+          const deadline = Date.now() + SLOW;
+          while (!existsSync(record) && !exited && Date.now() < deadline) await Bun.sleep(25);
+          const recorded: number[] = existsSync(record) ? JSON.parse(readFileSync(record, "utf8")) : [];
+          let state = clusterLeftovers(dir, dataDir, recorded);
+          while ((state.directory || state.processes.length > 0) && !exited && Date.now() < deadline) {
+            await Bun.sleep(25);
+            state = clusterLeftovers(dir, dataDir, recorded);
+          }
+          // Bun sends SIGTERM to each process of the file at the limit of the test. The cluster ended on that
+          // signal, and not at the exit of Bun.
+          const endedWhileBunRuns = !exited;
+          const [code, text] = await Promise.all([ended, output]);
+          expect([code, existsSync(finished)]).toEqual([1, false]);
+          expect(text).toContain("(fail) the body of this test never ends");
+          expect(text).toContain("this test timed out after 100ms");
+          expect(recorded.length).toBeGreaterThan(1);
+          expect(recorded.every((pid) => Number.isInteger(pid) && pid > 1)).toBe(true);
+          expect([endedWhileBunRuns, state]).toEqual([true, { directory: false, processes: [] }]);
+        } finally {
+          endProcessesIn(dataDir);
+        }
+      });
+    },
+    // The wait for the first connection of the cluster, the stop, and the two seconds of the second test of the
+    // fixture. The cluster has no statement which creates or drops a database.
+    READY_MS + REAL_CLUSTER_MS + 2 * SLOW,
+  );
+
+  // `bun test --bail` runs no hook `afterAll` when a test fails. So no code of the file stops its cluster. Bun exits,
+  // and the supervisor loses its connection to the helper.
+  test.skipIf(!HAS_SERVER_BINARIES)(
+    "when Bun exits before the hook afterAll runs, each process of the cluster ends and its directory is gone",
+    async () => {
+      await withScratch(async (scratch) => {
+        const dir = join(scratch, `${resourcePrefix()}_bail-pg`);
+        const dataDir = join(dir, "data");
+        const record = join(scratch, "processes.json");
+        const afterAllRan = join(scratch, "after-all");
+        const fixture = join(scratch, "bail.test.ts");
+        writeFileSync(
+          fixture,
+          fixtureThatStartsCluster("bail", join(dataDir, "postmaster.pid"), record, `
+test("a test that fails", () => {
+  expect(1).toBe(2);
+});
+
+afterAll(() => {
+  writeFileSync(${JSON.stringify(afterAllRan)}, "");
+});
+`),
+        );
+        const runner = startSecondBun(scratch, fixture, ["--bail"]);
+        const output = new Response(runner.stderr).text();
+        try {
+          const [code, text] = await Promise.all([runner.exited, output]);
+          expect(code).toBe(1);
+          expect(text).toContain("Bailed out after 1 failure");
+          // Bun ran no hook `afterAll`, so no code of the file stopped the cluster.
+          expect(existsSync(afterAllRan)).toBe(false);
+          const recorded: number[] = existsSync(record) ? JSON.parse(readFileSync(record, "utf8")) : [];
+          expect(recorded.length).toBeGreaterThan(1);
+          const deadline = Date.now() + SLOW;
+          let state = clusterLeftovers(dir, dataDir, recorded);
+          while ((state.directory || state.processes.length > 0) && Date.now() < deadline) {
+            await Bun.sleep(25);
+            state = clusterLeftovers(dir, dataDir, recorded);
+          }
+          expect(state).toEqual({ directory: false, processes: [] });
+        } finally {
+          endProcessesIn(dataDir);
+        }
+      });
+    },
+    // The wait for the first connection of the cluster and the stop.
+    READY_MS + REAL_CLUSTER_MS + SLOW,
+  );
+
+  test("when the postmaster ignores its fast shutdown, the helper ends each process of the cluster after the stop time and removes its directory", async () => {
+    const marker = `${resourcePrefix()}_child_of_the_postmaster_that_ignores_sigint`;
+    await withScratch(async (scratch) => {
+      const childRecord = join(scratch, "child");
+      // The path of the cluster has a symbolic link. The working directory that the kernel reports has no link.
+      const real = join(scratch, "real");
+      const link = join(scratch, "link");
+      mkdirSync(real);
+      symlinkSync(real, link);
+      try {
+        await withFakeCluster(
+          link,
+          { initdb: INITDB_THAT_MAKES_DIRECTORY, postgres: postmasterThatIgnoresFastShutdown(marker, childRecord) },
+          async (_bin, root) => {
+            const started = Date.now();
+            const dataDirectory = join(realpathSync(root), `${resourcePrefix()}_ignores-pg`, "data");
+            const outcome = await attempt({ suffix: "ignores", readyTimeoutMs: 200 });
+            expect(outcome).toBeInstanceOf(Error);
+            expect((outcome as Error).message).toContain("The throwaway PostgreSQL cluster does not start. PostgreSQL is not ready: Error: connect ECONNREFUSED 127.0.0.1:");
+            // The helper gave the postmaster the stop time for its fast shutdown. The postmaster did not stop, so the
+            // supervisor sent SIGKILL to its group. The child in its own session was not in that group: the supervisor
+            // found it by its working directory, and it sent SIGKILL.
+            expect(Date.now() - started).toBeGreaterThanOrEqual(STOP_MS);
+            expect(isRecordOfAChildInItsOwnSession(childRecord, dataDirectory)).toBe(true);
+            expect(processesWith(marker)).toEqual([]);
+            expect(readdirSync(root)).toEqual([]);
+          },
+        );
+      } finally {
+        // A failed check can leave the fake postmaster and its children.
+        endProcesses([...processesWith(marker), ...processesWith(join(link, "bin"))]);
+      }
+    });
+  }, SLOW + STOP_MS);
+
+  test("when the postmaster stops on its fast shutdown and a process of its group stays, the helper ends that process and removes its directory", async () => {
+    const marker = `${resourcePrefix()}_child_of_the_postmaster_that_leaves_its_children`;
+    await withScratch(async (scratch) => {
+      const record = join(scratch, "record");
+      try {
+        await withFakeCluster(
+          scratch,
+          { initdb: INITDB_THAT_MAKES_DIRECTORY, postgres: postmasterThatStopsAndLeavesChildren(marker, record) },
+          async (_bin, root) => {
+            const started = Date.now();
+            const outcome = await attempt({ suffix: "stays", readyTimeoutMs: 200 });
+            expect(outcome).toBeInstanceOf(Error);
+            expect((outcome as Error).message).toContain("The throwaway PostgreSQL cluster does not start. PostgreSQL is not ready: Error: connect ECONNREFUSED 127.0.0.1:");
+            // The postmaster got its fast shutdown, and it stopped on that signal. So the stop did not wait for the
+            // time of the forced stop.
+            expect(readFileSync(record, "utf8")).toBe("INT\n");
+            expect(Date.now() - started).toBeLessThan(STOP_MS);
+            // The children stayed after their postmaster. The supervisor sent SIGKILL to each process of its group.
+            expect(processesWith(marker)).toEqual([]);
+            expect(readdirSync(root)).toEqual([]);
+          },
+        );
+      } finally {
+        endProcesses([...processesWith(marker), ...processesWith(join(scratch, "bin"))]);
+      }
+    });
+  }, SLOW);
+
+  // A process of Bun needs about 10 milliseconds to install its handlers for signals. On 2026-12-02, a limit that
+  // ended in the 30 milliseconds after the fork of a supervisor left the directory of the cluster in 11 of 39 runs,
+  // when the helper forked the supervisor after `initdb`.
+  test("the supervisor of the cluster starts before initdb, and it ends when initdb fails", async () => {
+    await withScratch(async (scratch) => {
+      const record = join(scratch, "supervisors");
+      await withFakeCluster(scratch, { initdb: initdbThatCountsSupervisors(record) }, async (_bin, root) => {
+        const outcome = await attempt({ suffix: "early" });
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toMatch(/initdb failed with status 1: initdb: error: the fake initdb fails/);
+        // One supervisor ran while `initdb` ran.
+        expect(readFileSync(record, "utf8").trim()).toBe("1");
+        // `initdb` failed, so the helper removed the directory. No postmaster will start, so the supervisor ended.
+        expect(readdirSync(root)).toEqual([]);
+        const dir = join(root, `${resourcePrefix()}_early-pg`);
+        const deadline = Date.now() + SLOW;
+        while (processesWith(dir).length > 0 && Date.now() < deadline) await Bun.sleep(25);
+        expect(processesWith(dir)).toEqual([]);
+      });
+    });
+  }, SLOW);
+
+  // Bun sends SIGTERM at the limit of a test. When the signal ends the supervisor before the helper sends the start of
+  // the postmaster, the supervisor cannot remove the directory of the cluster. Its exit status says so.
+  test("when the supervisor gets a request to stop before the postmaster starts, the helper reports a cluster that does not start and removes its directory", async () => {
+    await withScratch((scratch) =>
+      withFakeCluster(scratch, { initdb: initdbThatStopsSupervisor() }, async (_bin, root) => {
+        const outcome = await attempt({ suffix: "signal", readyTimeoutMs: 200 });
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toContain("The throwaway PostgreSQL cluster does not start. PostgreSQL supervisor stopped with exit status 1.");
+        expect(readdirSync(root)).toEqual([]);
+      }),
+    );
+  }, SLOW);
 
   test("when initdb fails, the helper removes its directory and the error has the reason", async () => {
     // `initdb` fails with a message, or the program is missing.
