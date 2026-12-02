@@ -1,0 +1,11 @@
+# Context
+
+## Background
+Snapshot of the partial work of T106 in its worktree of Looper at the
+stop of the run on 2026-12-02. The worker reported no result.
+
+## Gotchas
+- CI run 46871257018: the typecheck, the tests of Bun and the tests of
+  integration pass with this snapshot. The job of the Python harness
+  fails on the snapshot of T043.
+- The next attempt of T106 supersedes this snapshot.
