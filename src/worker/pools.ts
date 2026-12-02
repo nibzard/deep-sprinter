@@ -27,16 +27,29 @@ const QUEUE_LOCK = '7017298117664189809';
  * for the queues that it serves, and it registers the handlers of those queues before it claims a task.
  *
  * The clients share one connection pool. A process makes a queue only when the database has no queue with that name.
+ *
+ * A queue can get a pool of its own. The heartbeat of a handler is a statement of its client. A handler that holds a
+ * connection of the shared pool in a transaction, and that sends its heartbeat in that transaction, waits for a second
+ * connection of the shared pool. The writers of the run of that handler can hold each other connection of the shared
+ * pool while they wait for the lock that the transaction keeps, and the two waits then have no end. The queue of the
+ * coordinator gets a pool of its own, so its heartbeat never waits for a connection of the shared pool.
  */
 export class WorkerPools {
   private constructor(
     readonly pool: pg.Pool,
+    private readonly ownPools: ReadonlyMap<WorkerTaskType, pg.Pool>,
     private readonly clients: ReadonlyMap<WorkerTaskType, Absurd>,
     private readonly workers: readonly { close(): Promise<void> }[],
   ) {}
 
   static async open(options: {
     pool: pg.Pool;
+    /**
+     * The queues whose client gets a pool of its own. The statements of that client go to that pool: the polls, the
+     * claims, the heartbeats and the outcomes of its tasks. The caller ends each pool. A queue that is not named uses
+     * `pool`.
+     */
+    ownPools?: Readonly<Partial<Record<WorkerTaskType, pg.Pool>>>;
     /** The queues that the process serves with a worker. */
     queues: readonly WorkerTaskType[];
     settings: WorkerSettings;
@@ -47,11 +60,12 @@ export class WorkerPools {
     handler: (taskType: WorkerTaskType) => TaskHandlerOf;
   }): Promise<WorkerPools> {
     const { pool, queues, settings, log, workerName, handler } = options;
+    const ownPools = new Map(Object.entries(options.ownPools ?? {}) as [WorkerTaskType, pg.Pool][]);
     const clients = new Map<WorkerTaskType, Absurd>();
     const workers: { close(): Promise<void> }[] = [];
     try {
       for (const taskType of WORKER_TASK_TYPES) {
-        clients.set(taskType, new Absurd({ db: pool, queueName: taskType, defaultMaxAttempts: settings.jobMaxAttempts, log: absurdLog(log) }));
+        clients.set(taskType, new Absurd({ db: ownPools.get(taskType) ?? pool, queueName: taskType, defaultMaxAttempts: settings.jobMaxAttempts, log: absurdLog(log) }));
       }
       await WorkerPools.makeQueues(pool, clients);
       for (const [taskType, client] of clients) {
@@ -73,7 +87,12 @@ export class WorkerPools {
       await WorkerPools.closeAll(workers, [...clients.values()]);
       throw error;
     }
-    return new WorkerPools(pool, clients, workers);
+    return new WorkerPools(pool, ownPools, clients, workers);
+  }
+
+  /** The pool of the client of one queue: the pool of its own, or the shared pool of the worker. */
+  poolOf(taskType: WorkerTaskType): pg.Pool {
+    return this.ownPools.get(taskType) ?? this.pool;
   }
 
   /**
@@ -124,20 +143,20 @@ export class WorkerPools {
     return this.client(taskType).cancelTask(absurdTaskId, taskType);
   }
 
-  /** Stops the workers of this process. The caller closes the pool. */
+  /** Stops the workers of this process. The caller closes each pool, the shared pool and the pools of its own. */
   async close(): Promise<void> {
     await WorkerPools.closeAll(this.workers, [...this.clients.values()]);
   }
 
   private client(taskType: WorkerTaskType): Absurd {
     const client = this.clients.get(taskType);
-    if (client === undefined) throw new Error(`The worker has no pool for the queue "${taskType}".`);
+    if (client === undefined) throw new Error(`The worker has no client for the queue "${taskType}".`);
     return client;
   }
 
   private static async closeAll(workers: readonly { close(): Promise<void> }[], clients: readonly Absurd[]): Promise<void> {
     const stopped = await Promise.allSettled(workers.map((worker) => worker.close()));
-    // The clients do not own the pool, so `close` stops a worker and keeps the connections of the pool.
+    // The clients own no pool, so `close` stops a worker and keeps the connections of each pool.
     await Promise.allSettled(clients.map((client) => client.close()));
     const failure = stopped.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;

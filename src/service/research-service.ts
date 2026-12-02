@@ -23,12 +23,14 @@ import {
 import {
   admitRun,
   cancelRun,
+  failByLimit,
   isTerminalStatus,
   requestFinalize,
   stopResearch,
   transition,
   type DossierStopReason,
   type Id,
+  type ReportLimit,
   type ResearchPlan,
   type ResearchRun,
   type RunCapabilities,
@@ -111,6 +113,7 @@ const FreezeDossierInputSchema = z.strictObject({ stopReason: z.string() });
 const AdvanceRunInputSchema = z.strictObject({
   to: z.enum(RUN_LIFECYCLE_STATUSES).exclude(['synthesizing']),
   reason: text(CONTRACT_LIMITS.terminalReasonChars).optional(),
+  stopReason: z.string().optional(),
 });
 const SetPlanInputSchema: z.ZodType<SetPlanInput> = z.strictObject({ plan: z.custom<ResearchPlan>() });
 const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject({
@@ -399,8 +402,11 @@ class DefaultResearchService {
 
   advanceRun(runId: Id, input: AdvanceRunInput): Promise<ResearchRun> {
     return this.use(async () => {
-      const { to, reason } = this.parse(AdvanceRunInputSchema, input);
+      const { to, reason, stopReason } = this.parse(AdvanceRunInputSchema, input);
       if (to === 'researching') return this.change(runId, startResearch);
+      // The run domain decides what a limit does: it refuses a value that is not a limit, it fails the run, and the stop
+      // reason of the run states the cause.
+      if (stopReason !== undefined) return this.change(runId, (run) => failByLimit(run, to, stopReason as ReportLimit), reason);
       return this.change(runId, (run) => transition(run, to), reason);
     });
   }

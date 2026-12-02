@@ -189,7 +189,10 @@ export interface ResearchRun {
   readonly createdAt: ISODateTime;
   readonly request: RunRequest;
   readonly configuration: RunConfiguration;
-  /** Why research stopped. A run that fails or that is cancelled before research stops has no stop reason. */
+  /**
+   * Why research stopped. A limit that fails the run after its research stopped replaces it with `budget` or
+   * `deadline`. A run that fails or that is cancelled before research stops has no stop reason.
+   */
   readonly stopReason?: RunStopReason;
   /** A client asked to stop new research and to proceed with the committed evidence (spec.md §4.1). */
   readonly finalizeRequested: boolean;

@@ -76,6 +76,14 @@ function isConflict(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'conflict';
 }
 
+/**
+ * The connections of the client of the queue of the coordinator, outside the pool of the worker. A round of the
+ * coordinator needs two at one time: the lease sends its heartbeat, and the kernel sends its heartbeat before the
+ * commit. The worker of the queue polls with a third, and it writes the outcome or a checkpoint of a task with the
+ * fourth.
+ */
+const COORDINATOR_POOL_SIZE = 4;
+
 /** The queues that `WORKER_QUEUES` names. A name that is no task type stops the worker. */
 function queuesOf(value: string | undefined, fallback: readonly WorkerTaskType[]): readonly WorkerTaskType[] {
   if (value === undefined || value.trim() === '') return fallback;
@@ -105,7 +113,9 @@ function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: N
  * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
  *    cannot start throws before the process opens a queue, and the caller reports the error.
  * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
- *    a worker for each queue that it serves.
+ *    a worker for each queue that it serves. The client of the queue of the coordinator gets a second pool, with a few
+ *    connections of its own: a round of the coordinator holds the row of its run in one connection of the shared pool,
+ *    and its heartbeat must not wait for a connection of that pool.
  * 3. The process reconciles the tasks and the state of the runs, and it repeats that in an interval.
  *
  * The same pools serve each run. A second process that starts with the same database joins the same queues.
@@ -199,11 +209,21 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   const handler = (taskType: WorkerTaskType): TaskHandlerOf =>
     taskType === COORDINATOR_QUEUE ? createCoordinatorHandler(coordinator) : createJobHandler(taskType, { operations, providers, settings, log, now });
 
+  // The client of the queue of the coordinator has connections of its own. A round of the coordinator holds the row of
+  // its run in a connection of the shared pool, and it sends the heartbeat of its claim in that transaction. The writers
+  // of the run can hold each other connection of the shared pool while they wait for that row: the heartbeat would wait
+  // for them with no end. The pool opens a connection at its first statement.
+  const coordinatorPool = new Pool({ connectionString: databaseUrl, max: COORDINATOR_POOL_SIZE });
+  coordinatorPool.on('error', (error) => log.error('A connection of the pool of the coordinator ended with an error.', { error: error.message }));
+  const endPools = async (): Promise<void> => {
+    await Promise.all([pool.end(), coordinatorPool.end()]).catch(() => undefined);
+  };
+
   let pools: WorkerPools;
   try {
-    pools = await WorkerPools.open({ pool, queues, settings, log, workerName, handler });
+    pools = await WorkerPools.open({ pool, ownPools: { [COORDINATOR_QUEUE]: coordinatorPool }, queues, settings, log, workerName, handler });
   } catch (error) {
-    await pool.end().catch(() => undefined);
+    await endPools();
     throw error;
   }
 
@@ -218,7 +238,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   let pass: Promise<Reconciliation> | null = null;
   const reconcileOnce = (): Promise<Reconciliation> => {
     if (pass === null) {
-      pass = reconcile({ store, operations, pools, settings, log }).finally(() => {
+      pass = reconcile({ store, operations, pools, settings, log, now }).finally(() => {
         pass = null;
       });
     }
@@ -228,7 +248,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     await reconcileOnce();
   } catch (error) {
     await pools.close().catch(() => undefined);
-    await pool.end().catch(() => undefined);
+    await endPools();
     throw error;
   }
   const timer = setInterval(() => {
@@ -256,7 +276,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
             await pools.close();
           } finally {
             // A worker that did not stop keeps no connection of the process open.
-            await pool.end();
+            await Promise.all([pool.end(), coordinatorPool.end()]);
           }
         })();
       }

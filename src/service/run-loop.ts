@@ -1,4 +1,4 @@
-import type { ResearchRun } from '../research/runs/index';
+import type { ReportLimit, ResearchRun } from '../research/runs/index';
 import type { ResearchOperations, StoredTask, TaskIntent } from './index';
 
 /**
@@ -53,8 +53,11 @@ export type RoundDecision =
   | { readonly action: 'wait'; readonly deadlineAt?: string | null }
   /** The run ended. The coordinator stops. */
   | { readonly action: 'finish' }
-  /** The run cannot go on. The kernel fails the run with the reason. */
-  | { readonly action: 'fail'; readonly reason: string };
+  /**
+   * The run cannot go on. The kernel fails the run with the reason. `stopReason` names the limit that stopped the
+   * report of the run; the kernel writes it as the stop reason of the run.
+   */
+  | { readonly action: 'fail'; readonly reason: string; readonly stopReason?: ReportLimit };
 
 export interface RunLoop {
   /**

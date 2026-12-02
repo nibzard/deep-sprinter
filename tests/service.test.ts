@@ -1579,6 +1579,60 @@ describe('the research service', () => {
       });
     });
 
+    test('a limit that failed the report of a run becomes its stop reason, and run.terminal states the limit', async () => {
+      for (const from of ['synthesizing', 'verifying'] as const) {
+        for (const limit of ['budget', 'deadline'] as const) {
+          const r = rig();
+          const run = await create(r);
+          await r.service.advanceRun(run.id, { to: 'researching' });
+          await r.service.stopResearch(run.id, { reason: 'sufficient' });
+          if (from === 'verifying') await r.service.advanceRun(run.id, { to: 'verifying' });
+          const reason = `${limit} stopped the report writer of the run.`;
+          r.tick();
+          const failed = await r.service.advanceRun(run.id, { to: 'failed', reason, stopReason: limit });
+          expect(failed, `${from} by ${limit}`).toMatchObject({ id: run.id, status: 'failed', stopReason: limit });
+          // The stop reason of the research gives way to the limit. The read of a client shows the same run.
+          expect(await r.service.getRun(OWNER, run.id)).toMatchObject({ id: run.id, status: 'failed', stopReason: limit });
+          expect(await r.service.listEvents(OWNER, run.id)).toEqual([
+            { type: 'run.started', startedAt: at(0), runId: run.id, seq: 1, createdAt: at(0) },
+            { type: 'run.terminal', status: 'failed', reason, runId: run.id, seq: 2, createdAt: at(1) },
+          ]);
+        }
+      }
+    });
+
+    test('a limit goes only with a change to failed: each other status and each value that is not a limit is a typed error', async () => {
+      const r = rig();
+      const run = await create(r);
+      await r.service.advanceRun(run.id, { to: 'researching' });
+      await r.service.stopResearch(run.id, { reason: 'deadline' });
+      // The rules of the domain refuse the status and the value. The two refusals are typed errors of the service.
+      for (const to of ['researching', 'verifying', 'completed', 'partial', 'cancelled'] as const) {
+        const refusal = await refusalOf(() => r.service.advanceRun(run.id, { to, stopReason: 'budget' }));
+        expect([refusal.code, RUN_RULE_OUTCOMES.illegal_transition], to).toEqual(['illegal_transition', 'illegal_transition']);
+        expect(refusal.message, to).toContain(to);
+      }
+      for (const stopReason of ['sufficient', 'low_expected_value', 'user_finalize', 'degraded', 'because'] as const) {
+        const refusal = await refusalOf(() => r.service.advanceRun(run.id, { to: 'failed', stopReason } as never));
+        expect([refusal.code, RUN_RULE_OUTCOMES.invalid_stop_reason], stopReason).toEqual(['invalid_stop_reason', 'invalid_stop_reason']);
+        expect(refusal.message, stopReason).toContain(stopReason);
+      }
+      // A value of another type is a problem of the shape of the input.
+      for (const stopReason of [7, null, ['budget']]) {
+        const refusal = await refusalOf(() => r.service.advanceRun(run.id, { to: 'failed', stopReason } as never));
+        expect([refusal.code, refusal.path], JSON.stringify(stopReason)).toEqual(['invalid_request', 'stopReason']);
+      }
+      expect((await storedRun(r, run.id))).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+      expect(await r.service.listEvents(OWNER, run.id)).toHaveLength(1);
+      // Without the limit, a failure keeps the stop reason of the research.
+      expect(await r.service.advanceRun(run.id, { to: 'failed', reason: 'The report writer could not write the report.' })).toMatchObject({ status: 'failed', stopReason: 'deadline' });
+      expect((await r.service.listEvents(OWNER, run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The report writer could not write the report.' });
+      // A limit that arrives after the end of the run changes nothing: the rule is idempotent, as for each terminal run.
+      const ended = await storedRun(r, run.id);
+      expect(await r.service.advanceRun(run.id, { to: 'failed', reason: 'A late limit.', stopReason: 'budget' })).toEqual(ended);
+      expect(await r.service.listEvents(OWNER, run.id)).toHaveLength(2);
+    });
+
     test('a run changes to synthesizing only through stopResearch, and stopResearch writes the stop reason', async () => {
       const r = rig();
       const run = await create(r);

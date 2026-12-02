@@ -45,6 +45,8 @@ const FOLLOW_UP_TIME_MS = 1_500;
 export const TERMINAL_REASONS = Object.freeze({
   noEvidence: 'The research found no meaningful evidence, so there is no report.',
   noReport: 'The report writer could not write the report.',
+  /** The reason states the limit, because the stop reason of the run is its only other statement (spec.md §8.3). */
+  writerBudget: 'The spend limit of the run refused the call of its report writer, so there is no report.',
   wallClock: 'The time limit of the run ended before its report was ready.',
   notVerified: 'The report of the run did not pass its verification.',
 });
@@ -473,7 +475,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         if (writing?.state === 'running' && now < finalDeadline) {
           return { action: 'wait', deadlineAt: new Date(finalDeadline).toISOString() };
         }
-        return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
+        return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
       }
       const writing = await stepWork(
         context,
@@ -487,13 +489,17 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         },
         maxAttempts,
       );
-      if (writing.state === 'gave_up') return { action: 'fail', reason: TERMINAL_REASONS.noReport };
+      if (writing.state === 'gave_up') {
+        // The record of the writer states the refusal of the budget: its error is not one that a new attempt repairs.
+        // A limit stopped the report, so the run fails with the stop reason of that limit.
+        return writing.task.error?.code === 'budget' ? { action: 'fail', reason: TERMINAL_REASONS.writerBudget, stopReason: 'budget' } : { action: 'fail', reason: TERMINAL_REASONS.noReport };
+      }
       await progress(context, { phase: 'writing', activeBranches: 0, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
       return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
     }
     // A draft exists, also when the writer stopped before its end: the verification makes the report of the draft.
     const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
-    if (now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
+    if (now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
     await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
     await operations.advanceRun(run.id, { to: 'verifying' });
     return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
@@ -510,7 +516,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       return { action: 'finish' };
     }
     const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
-    if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock };
+    if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
     const checking = await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
     return checking.state === 'gave_up'
       ? { action: 'fail', reason: TERMINAL_REASONS.notVerified }
