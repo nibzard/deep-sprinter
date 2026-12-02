@@ -1,0 +1,7 @@
+# Context
+
+## Background
+The section that the worker of T032 wrote in its worktree before the
+task blocked on T096. It is a snapshot: the task is still open, and the
+next attempt supersedes the section. The run stopped on 2026-12-02 at
+the word of the user.
