@@ -1,17 +1,9 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { fork, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import type { ClusterStart, ClusterStatus } from "./pg-supervisor";
 import { registerCleanup, resourcePrefix, sh } from "./resources";
 
 /** A database that only this test process uses. `url` connects to it. */
@@ -41,8 +33,6 @@ const OWNER = "looper-resource";
 const SERVER_VARIABLE = "TEST_DATABASE_URL";
 /** The lines at the end of the log of the postmaster that the error of a cluster that does not start has. */
 const LOG_TAIL_LINES = 20;
-/** A fast shutdown of a postmaster: it stops each child process at once, and it does not wait for its clients. */
-const FAST_SHUTDOWN = "SIGINT";
 // The Looper cleanup has a limit of 30 seconds, so a connection must not wait longer.
 export const ADMIN_CONNECT_MS = 5_000;
 /**
@@ -62,8 +52,16 @@ export const STALL_MS = 60_000;
  * `createPrivateDatabase` has this time in its limit.
  */
 export const READY_MS = 20_000 + STALL_MS;
+/**
+ * The time that a throwaway cluster gets to stop on its fast shutdown. After it, the supervisor of the cluster sends
+ * SIGKILL to each process of the cluster. The stop of a cluster that has no load takes a fraction of a second, so a
+ * longer stop comes from a stall of the disk or from a process that does not end.
+ */
+export const STOP_MS = 10_000;
 /** The first version of PostgreSQL that has the strategy `wal_log` for `create database`. */
 const WAL_LOG_VERSION = 150_000;
+/** The supervisor of a throwaway cluster: `testing/pg-supervisor.ts`. */
+const SUPERVISOR = join(import.meta.dir, "pg-supervisor.ts");
 /** Drops a private database for the Looper cleanup script. */
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 /** Hosts of this machine: a socket directory, a loopback address, or `localhost`. */
@@ -159,13 +157,10 @@ function logTail(path: string): string {
   return text ? text.split("\n").slice(-LOG_TAIL_LINES).join("\n") : "(the log is empty)";
 }
 
+/** A throwaway cluster under its supervisor. `stop()` ends each process of the cluster and removes its directory. */
 interface OwnCluster {
-  dir: string;
-  dataDir: string;
-  port: number;
   adminUrl: string;
-  child: ChildProcess;
-  pid: number;
+  stop(): Promise<void>;
 }
 
 /** Stops a server that runs from `dataDir` and removes the directory, when the marker matches. */
@@ -205,6 +200,9 @@ function sleepSync(ms: number): void {
  * listens on `127.0.0.1` only. The result has the cluster and the client of the first connection that it accepted.
  * When the cluster does not start, its processes stop, its directory goes, and the error has the last lines of
  * the log of the postmaster.
+ *
+ * The postmaster runs under a supervisor, `pg-supervisor.ts`. The supervisor also stops the cluster and removes its
+ * directory when a test ends at its limit, or when this process ends before `stop`.
  */
 async function startOwnCluster(
   prefix: string,
@@ -253,91 +251,100 @@ fi
   );
 
   mkdirSync(dir, { recursive: true });
+  // The supervisor starts before `initdb`: a process of Bun needs about 10 milliseconds to install its handlers for
+  // signals, and `initdb` gives it that time. So a test that ends at its limit while the cluster starts meets a
+  // supervisor that can stop the cluster and remove its directory. When the limit ends during `initdb`, Bun ends
+  // `initdb` and the supervisor, and the helper removes the directory below.
+  // The supervisor gets no output stream of this process. A tool that reads the output of a test through a pipe
+  // waits until each process with that pipe ends, and the supervisor can still stop its cluster after Bun exits.
+  // Its error output comes to this process, for the error of a cluster that does not start.
+  const supervisor = fork(SUPERVISOR, [dir], { execArgv: [], stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  let stderr = "";
+  supervisor.stderr?.on("data", (chunk: Buffer) => {
+    stderr = `${stderr}${chunk.toString()}`.slice(-2_000);
+  });
+  let stopped: string | undefined;
+  let cleanupError: string | undefined;
+  supervisor.on("message", (status: ClusterStatus) => {
+    if ("stopped" in status) stopped = status.stopped;
+    else cleanupError = status.cleanupError;
+  });
+  supervisor.once("error", (error) => {
+    stopped = `PostgreSQL did not start: ${error.message}`;
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    supervisor.once("close", (code, signal) => {
+      const how = `PostgreSQL supervisor stopped with ${signal ? `signal ${signal}` : `exit status ${code}`}.`;
+      stopped ??= code === 0 || !stderr.trim() ? how : `${how}\n${stderr.trim()}`;
+      resolve(code);
+    });
+  });
+
   const init = spawnSync(
     join(bin, "initdb"),
     ["-D", dataDir, "-U", "postgres", "--auth=trust", "--no-sync", "--no-locale", "-E", "UTF8"],
     { encoding: "utf8" },
   );
   if (init.status !== 0) {
+    // No postmaster will start, so the supervisor has nothing to stop.
+    supervisor.kill("SIGINT");
     if (!directoryToKeep) rmSync(dir, { recursive: true, force: true });
     // The status is null when the program could not start. `error` then has the reason.
     const reason = `${init.stderr ?? ""}${init.error?.message ?? ""}`;
     throw new Error(`initdb failed with status ${init.status}: ${reason}`.slice(0, 2_000));
   }
   writeFileSync(join(dir, "initdb.log"), `${init.stdout ?? ""}${init.stderr ?? ""}`);
-  writeFileSync(join(dir, MARKER), `${prefix}\n`);
-
+  // The port must stay free until the postmaster binds it, so the helper chooses it after `initdb`.
   const port = await freePort();
   const log = join(dir, "postgres.log");
-  const logFd = openSync(log, "a");
-  const child = spawn(
-    join(bin, "postgres"),
-    [
-      "-D",
-      dataDir,
-      "-p",
-      String(port),
-      "-c",
-      "listen_addresses=127.0.0.1",
-      // The cluster has no Unix socket, so its directory can have a long path.
-      "-c",
-      "unix_socket_directories=",
-      "-c",
-      "fsync=off",
-      "-c",
-      "synchronous_commit=off",
-      "-c",
-      `max_connections=120`,
-    ],
-    { stdio: ["ignore", logFd, logFd] },
-  );
-  closeSync(logFd);
+  // The supervisor removes the directory of the cluster at its end. It starts the postmaster after this marker,
+  // which says that the directory belongs to this operation.
+  writeFileSync(join(dir, MARKER), `${prefix}\n`);
   const cluster: OwnCluster = {
-    dir,
-    dataDir,
-    port,
     adminUrl: `postgresql://postgres@127.0.0.1:${port}/postgres`,
-    child,
-    pid: child.pid ?? 0,
+    async stop() {
+      // The exit status 0 of the supervisor says that it removed the directory. Each other status says that the
+      // helper must stop a server that stays and remove the directory.
+      if (supervisor.connected) supervisor.kill("SIGINT");
+      const code = await exited;
+      if (cleanupError) throw new Error(cleanupError);
+      if (code !== 0) stopClusterAtPath(dir, dataDir, prefix);
+    },
   };
-  let stopped: string | undefined;
-  child.once("exit", (code, signal) => {
-    stopped = `PostgreSQL stopped at its start with ${signal ? `signal ${signal}` : `exit status ${code}`}.`;
-  });
-  child.once("error", (error) => {
-    stopped = `PostgreSQL did not start: ${error.message}`;
-  });
   try {
+    const start: ClusterStart = {
+      command: join(bin, "postgres"),
+      args: [
+        "-D",
+        dataDir,
+        "-p",
+        String(port),
+        "-c",
+        "listen_addresses=127.0.0.1",
+        // The cluster has no Unix socket, so its directory can have a long path.
+        "-c",
+        "unix_socket_directories=",
+        "-c",
+        "fsync=off",
+        "-c",
+        "synchronous_commit=off",
+        "-c",
+        `max_connections=120`,
+      ],
+      log,
+      forceAfterMs: STOP_MS,
+    };
+    supervisor.send(start);
     const client = await waitForServer(cluster.adminUrl, readyTimeoutMs, () => stopped);
     return { cluster, client };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const tail = logTail(log);
-    await stopOwnCluster(cluster);
+    await cluster.stop();
     throw new Error(`The throwaway PostgreSQL cluster does not start. ${reason}\nLast lines of the log of the postmaster:\n${tail}`, {
       cause: error,
     });
   }
-}
-
-/** Stops a cluster of this test and removes its directory. */
-async function stopOwnCluster(cluster: OwnCluster): Promise<void> {
-  const { child, pid } = cluster;
-  if (pid && existsSync(`/proc/${pid}`)) {
-    try {
-      child.kill(FAST_SHUTDOWN);
-    } catch {
-      // The server already stopped.
-    }
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline && existsSync(`/proc/${pid}`)) await sleep(25);
-    try {
-      if (existsSync(`/proc/${pid}`)) child.kill("SIGKILL");
-    } catch {
-      // The server already stopped.
-    }
-  }
-  rmSync(cluster.dir, { recursive: true, force: true });
 }
 
 async function withAdmin<T>(adminUrl: string, run: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -486,7 +493,7 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
     // No test receives this cluster, so its `close` cannot stop it. When the stop fails, the error of the
     // statement must stay the error of the helper. The cleanup block removes what stays.
     if (cluster) {
-      await stopOwnCluster(cluster).catch((reason: unknown) => console.error(`cannot stop the cluster of ${name}: ${String(reason)}`));
+      await cluster.stop().catch((reason: unknown) => console.error(`cannot stop the cluster of ${name}: ${String(reason)}`));
     }
     throw error;
   }
@@ -500,7 +507,7 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
       await withAdmin(adminUrl, (client) => dropPrivateDatabase(client, name, owner)).catch((error: unknown) => {
         if (!cluster) console.error(`cannot drop ${name}: ${String(error)}`);
       });
-      if (cluster) await stopOwnCluster(cluster);
+      if (cluster) await cluster.stop();
     },
   };
 }
