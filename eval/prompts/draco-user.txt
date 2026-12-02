@@ -1,0 +1,15 @@
+<criterion_type>
+{criterion_type}
+</criterion_type>
+
+<criterion>
+{criterion}
+</criterion>
+
+<query>
+{query}
+</query>
+
+<response>
+{response}
+</response>

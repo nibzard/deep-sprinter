@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "scoring_version": "scoring-1",
+  "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+  },
+  "selected": {
+    "routine": null,
+    "cross_family": null,
+    "report": "reports/m2-judge-pilot.md"
+  },
+  "families": {
+    "qwen": {
+      "labels": [
+        "qwen"
+      ]
+    },
+    "glm": {
+      "labels": [
+        "glm"
+      ]
+    },
+    "gpt": {
+      "labels": [
+        "gpt-",
+        "chatgpt",
+        "o1",
+        "o3",
+        "o4"
+      ]
+    },
+    "claude": {
+      "labels": [
+        "claude"
+      ]
+    },
+    "gemini": {
+      "labels": [
+        "gemini"
+      ]
+    },
+    "typesafe-jev": {
+      "labels": [
+        "jev",
+        "typesafe"
+      ]
+    }
+  },
+  "prompts": {
+    "draco-judge": {
+      "files": {
+        "system": "prompts/draco-system.txt",
+        "user": "prompts/draco-user.txt",
+        "schema": "prompts/draco-schema.json"
+      },
+      "sha256": {
+        "system": "dbc1ae32e32be6fbc47180b4a246b997d299bb0e25373a8cde87c6461cb2397b",
+        "user": "3c714a3c72b069de1d39c1629fe20886b80e8abd15f2de551d18a7e8474d2391",
+        "schema": "143c02b3a4292b285bb835dd4dce6ce44f736c5795170c69ff569e7bd3de8b07"
+      },
+      "source": "https://github.com/paper-instruments/rubric/blob/eb0755a1c4682cd20c490550bd6260ccea8bafe0/src/rubric/autograders/per_criterion_grader.py",
+      "license": "MIT. prompts/LICENSES.md states the attribution."
+    },
+    "researchrubrics-judge": {
+      "files": {
+        "system": "prompts/researchrubrics-system.txt",
+        "user": "prompts/researchrubrics-user.txt",
+        "schema": "prompts/researchrubrics-schema.json"
+      },
+      "sha256": {
+        "system": "54da8e4fbb55c0c32cd05cf8e929cb2105c4651b56c186183778102af5248d70",
+        "user": "3fcf71b58d8a6afb4b5cf806b8a89eb6cfc209ecb7de7fd33c2adf027e31c5a7",
+        "schema": "1f077bca53e10340d8c5119bfdf57a1149438ceb63ac473cbf01dfdaf3681d85"
+      },
+      "source": "https://github.com/scaleapi/researchrubrics/tree/2dc80e2d4c38ddd80439517c259d93c6954b193f/src/prompts",
+      "license": "MIT. prompts/LICENSES.md states the attribution."
+    },
+    "draco-noul": {
+      "files": {
+        "question": "prompts/draco-noul-v1.json"
+      },
+      "sha256": {
+        "question": "31b26b135c97f066ea4eccdfed63f5db20110ea5016a0c976e7f7bcf907c2829"
+      },
+      "source": "Deep Sprinter, T043",
+      "license": "The license of this repository."
+    },
+    "researchrubrics-noul": {
+      "files": {
+        "question": "prompts/researchrubrics-noul-v1.json"
+      },
+      "sha256": {
+        "question": "b827a0bcf61e76f0e22b66912525c7426d321df64ecaa22a6ab2eb89b7c8e30c"
+      },
+      "source": "Deep Sprinter, T043",
+      "license": "The license of this repository."
+    }
+  },
+  "judges": {
+    "jev-1.14": {
+      "adapter": "jev",
+      "provider": "typesafe",
+      "family": "typesafe-jev",
+      "model": "jev-1.14.0",
+      "endpoint": "https://api.typesafe.ai/v1/systemone",
+      "key_env": "TYPESAFE_API_KEY",
+      "prompts": {
+        "draco": "draco-noul",
+        "researchrubrics": "researchrubrics-noul"
+      },
+      "settings": {
+        "threshold": 0.5
+      },
+      "transport": {
+        "attempts": 3,
+        "timeout_seconds": 60
+      },
+      "context_tokens": {
+        "request": 64000,
+        "question": 32000
+      },
+      "prices": {
+        "effective_date": "2026-11-27",
+        "input_usd_per_million": 0.042,
+        "output_usd_per_million": 0.0,
+        "source": "docs.typesafe.ai/models, read on 2026-11-27 (T004)"
+      }
+    },
+    "gpt-5-nano": {
+      "adapter": "chat",
+      "provider": "openai",
+      "family": "gpt",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "prompts": {
+        "draco": "draco-judge",
+        "researchrubrics": "researchrubrics-judge"
+      },
+      "model": "gpt-5-nano",
+      "settings": {
+        "reasoning_effort": "minimal",
+        "max_output_tokens": 2048
+      },
+      "transport": {
+        "attempts": 3,
+        "timeout_seconds": 120
+      },
+      "context_tokens": {
+        "request": 64000
+      },
+      "prices": {
+        "effective_date": "2026-12-02",
+        "input_usd_per_million": 0.05,
+        "cached_input_usd_per_million": 0.005,
+        "output_usd_per_million": 0.4,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5-nano, read on 2026-12-02"
+      }
+    },
+    "gpt-5.4-nano": {
+      "adapter": "chat",
+      "provider": "openai",
+      "family": "gpt",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "prompts": {
+        "draco": "draco-judge",
+        "researchrubrics": "researchrubrics-judge"
+      },
+      "model": "gpt-5.4-nano",
+      "settings": {
+        "reasoning_effort": "none",
+        "temperature": 0,
+        "max_output_tokens": 2048
+      },
+      "transport": {
+        "attempts": 3,
+        "timeout_seconds": 120
+      },
+      "context_tokens": {
+        "request": 64000
+      },
+      "prices": {
+        "effective_date": "2026-12-02",
+        "input_usd_per_million": 0.2,
+        "cached_input_usd_per_million": 0.02,
+        "output_usd_per_million": 1.25,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5.4-nano, read on 2026-12-02"
+      }
+    },
+    "gpt-5-mini": {
+      "adapter": "chat",
+      "provider": "openai",
+      "family": "gpt",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "prompts": {
+        "draco": "draco-judge",
+        "researchrubrics": "researchrubrics-judge"
+      },
+      "model": "gpt-5-mini",
+      "settings": {
+        "reasoning_effort": "minimal",
+        "max_output_tokens": 4096
+      },
+      "transport": {
+        "attempts": 3,
+        "timeout_seconds": 180
+      },
+      "context_tokens": {
+        "request": 64000
+      },
+      "prices": {
+        "effective_date": "2026-12-02",
+        "input_usd_per_million": 0.25,
+        "cached_input_usd_per_million": 0.025,
+        "output_usd_per_million": 2.0,
+        "source": "https://developers.openai.com/api/docs/models/gpt-5-mini, read on 2026-12-02"
+      }
+    }
+  }
+}

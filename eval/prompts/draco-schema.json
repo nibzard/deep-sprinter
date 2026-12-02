@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "explanation": {"type": "string"},
+    "criterion_status": {"type": "string", "enum": ["MET", "UNMET"]}
+  },
+  "required": ["explanation", "criterion_status"],
+  "additionalProperties": false
+}
