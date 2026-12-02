@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
 import {
   PASSAGE_TEXT_CHARS,
+  excerptOccurs,
   hasUnstorableText,
   storableText,
   unstorableTextPath,
+  withinLimit,
   type AcceptedCounts,
   type CandidateClaimInput,
   type EvidenceRejection,
@@ -25,13 +27,14 @@ import {
   type RunPolicy,
 } from '../research/runs/index';
 import {
+  BLANK,
   excerptSnapshotOf,
   normalizeQuery,
   ProviderError,
+  PROVIDER_LIMITS,
   selectReportWriter,
   writeReport,
   type CallContext,
-  type ExtractionResult,
   type ReportWriter,
   type ReportWriters,
   type ResearchModel,
@@ -50,6 +53,7 @@ import {
   type TaskOutcome,
   type TaskState,
 } from '../service/index';
+import { STORE_LIMITS } from '../service/validation/limits';
 import type { JobTaskType } from './keys';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
@@ -82,8 +86,6 @@ export interface WorkerProviders {
 const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 /** The errors of the service for which a new attempt can succeed. */
 const RETRYABLE_SERVICE_CODES: ReadonlySet<string> = new Set(['unavailable', 'conflict']);
-/** The extraction of a branch that has no passage to read. */
-const NO_CLAIMS: ExtractionResult = { claims: [] };
 /** The analysis of a branch that asks for no follow-up. */
 const NO_ANALYSIS = { followUpQueries: [], notes: '' };
 /** The notes of a branch task that ended with the outcome `budget`. */
@@ -96,8 +98,8 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
  * branch start together. The pool of the process bounds the branch tasks that run at the same time.
  */
 const BRANCH_SEARCH_CONCURRENCY = 4;
-/** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
-const EXTRACTION_SOURCES = 50;
+/** The most passages that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
+const EXTRACTION_PASSAGES = PROVIDER_LIMITS.sourcesPerExtraction;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
 const REPORT_DELTA_BATCH_MS = 100;
 /** The largest number of code points of the text of one batch of `report.delta`. */
@@ -254,9 +256,44 @@ const planJob: Job = async ({ run, operations, providers, call }) => {
 };
 
 /**
- * The captures and the passages of the results of one search. The batch of a query has the capture and one passage of
- * each result that the search found. The keys of the passages count from the start of the batch: the batch is the
- * unit that a key names, and each query has its own batch.
+ * The texts of the passages of the snippet of one search result. Each text is a part of the snippet with at most
+ * `PASSAGE_TEXT_CHARS` code points, so the ledger keeps it as one passage. A short snippet is one passage. A longer
+ * snippet gives a passage for each window of that count of code points: the window ends at the last sentence end that
+ * whitespace follows, else before its last whitespace, else at its last code point.
+ */
+function* passageTexts(snippet: string): Iterable<string> {
+  if (withinLimit(snippet, PASSAGE_TEXT_CHARS)) {
+    yield snippet;
+    return;
+  }
+  const text = snippet.trim() || snippet;
+  const window = new RegExp(`.{1,${PASSAGE_TEXT_CHARS}}`, 'suy');
+  const whitespace = /\s*/y;
+  let match: RegExpExecArray | null;
+  while ((match = window.exec(text)) !== null) {
+    const head = match[0];
+    const next = text[window.lastIndex];
+    const lookahead = head + (next ?? '');
+    const passage = next === undefined ? head : (
+      /^.*\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*(?=\s)/su.exec(lookahead)?.[0]
+      ?? /^.+(?=\s)/su.exec(lookahead)?.[0]
+      ?? head
+    );
+    yield passage.trimEnd() || passage;
+    whitespace.lastIndex = match.index + passage.length;
+    whitespace.exec(text);
+    window.lastIndex = whitespace.lastIndex;
+  }
+}
+
+/** `true` when the store keeps a captured content: its size in UTF-8 is at most `STORE_LIMITS.sourceContentBytes`. */
+const withinStoreLimit = (content: string): boolean => Buffer.byteLength(content, 'utf8') <= STORE_LIMITS.sourceContentBytes;
+
+/**
+ * The captures and the passages of the results of one search. The batch of a query has the capture and the passages
+ * of each result that the search found. The keys of the passages count from the start of the batch: the batch is the
+ * unit that a key names, and each query has its own batch. A capture above the limit of the store states one passage:
+ * the service reports the capture as `too_big`, the ledger refuses that passage with it, and the batch stays small.
  */
 function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: SourceCapture[]; passages: PassageInput[] } {
   const sources: SourceCapture[] = [];
@@ -273,7 +310,11 @@ function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: Source
     if (seen.has(snapshot.id)) continue;
     seen.add(snapshot.id);
     sources.push({ snapshot, content: result.snippet });
-    passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text: result.snippet });
+    const oversized = !withinStoreLimit(result.snippet);
+    for (const text of passageTexts(result.snippet)) {
+      passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text });
+      if (oversized) break;
+    }
   }
   return { sources, passages };
 }
@@ -286,7 +327,7 @@ function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: Source
  * result of the task names the queries that failed. When each query fails, the task fails with the first error.
  *
  * The job records the evidence in batches. A query records the batch `<task key>:q<number>` when that query ends.
- * After the extraction, the job records the batch with the key of the task: each source of the task with one passage,
+ * After the extraction, the job records the batch with the key of the task: each source of the task with its passages,
  * and the candidate claims with the passages that they cite. That batch is the evidence of the task, and it is the
  * mark that the task recorded all its evidence. A second delivery of the task makes no call when the ledger has the
  * mark. The ledger keeps a value that another batch stated once more, so nothing is stored twice.
@@ -413,60 +454,73 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   }
 
   // The text of each passage goes with the sources. A source snapshot has no text, and a hosted model reads no store.
-  // The model reads only a passage that the ledger accepts: the ledger refuses a longer text and a text with U+0000 or
-  // a lone surrogate, in the passage or in the snapshot of its source, and a hosted model has its own limit for the
-  // text of a passage. One long search result must not fail the call. The result of the task names each value that
-  // the ledger did not accept.
+  // The model reads only a passage that the ledger accepted in the batch of its query: the ledger refuses a blank text
+  // and a text with U+0000 or a lone surrogate, in the passage or in the snapshot of its source. The batch of the task
+  // states each passage again with the claims, and its rejections state each value that the ledger refused.
+  // A batch that the ledger applied before states no rejection, so the job adapter keeps its own check of each source.
   // The searches of two queries can find one source. The ledger keeps it once, by its canonical link and the hash of
   // its content.
   // The queries ended together, so the order of `found` is the order in which they ended. The batch of the claims
-  // keeps the order of the queries, and it has one passage for each source: the first that a query found. The search
-  // of another query, or another result, can name a source again. The key of a passage counts from the start of the
-  // batch.
+  // keeps the order of the queries, and it states the passages of the first query that found each source. The key of
+  // a passage counts from the start of the batch.
   const ordered = found.slice().sort((first, second) => first.index - second.index);
-  const sources = uniqueSources(ordered.flatMap((item) => item.sources));
+  const sources: SourceCapture[] = [];
   const passages: PassageInput[] = [];
-  const seen = new Set<string>();
+  const firstQuery = new Map<string, number>();
+  const readable: PassageInput[] = [];
   for (const item of ordered) {
-    for (const passage of item.passages) {
-      if (seen.has(passage.sourceId)) continue;
-      seen.add(passage.sourceId);
-      passages.push({ ...passage, key: `p${passages.length}` });
+    const storable = new Set<string>();
+    for (const capture of item.sources) {
+      const { snapshot, content } = capture;
+      if (firstQuery.has(snapshot.id)) continue;
+      firstQuery.set(snapshot.id, item.index);
+      sources.push(capture);
+      if (storableSnapshot(snapshot) && !hasUnstorableText(content) && withinStoreLimit(content)) {
+        storable.add(snapshot.id);
+      }
+    }
+    const rejected = new Set(item.recorded.rejected.map(({ path }) => path));
+    for (const [index, passage] of item.passages.entries()) {
+      if (firstQuery.get(passage.sourceId) !== item.index) continue;
+      const keyed = { ...passage, key: `p${passages.length}` };
+      passages.push(keyed);
+      const path = `passages[${index}]`;
+      if (storable.has(passage.sourceId) && !rejected.has(path) && !rejected.has(`${path}.text`) && !BLANK.test(passage.text)) {
+        readable.push(keyed);
+      }
     }
   }
-  const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
-  const readable = passages.filter(
-    (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
-  );
-  // The extraction reads at most `EXTRACTION_SOURCES` passages, and it gets only the sources of the passages that it reads.
-  const extractionPassages = readable.slice(0, EXTRACTION_SOURCES);
-  const extractionSources = new Set(extractionPassages.map((passage) => passage.sourceId));
-  const extraction =
-    extractionPassages.length === 0
-      ? NO_CLAIMS
-      : await providers.research.extract(
-          {
-            question: run.request.topic,
-            objective: input.objective,
-            sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
-            passages: extractionPassages,
-          },
-          call(),
-        ).catch((error: unknown) => {
-          if (isBudgetRefusal(error)) return null;
-          throw error;
-        });
-  if (extraction === null) return budget();
-  const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
-  const candidates: CandidateClaimInput[] = extraction.claims.map((claim, index) => ({
-    key: `c${index}`,
-    text: claim.text,
-    kind: 'fact',
-    // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
-    // plan from these links.
-    requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
-    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports' }],
-  }));
+  // Each call of the extraction reads at most `EXTRACTION_PASSAGES` passages, and it gets only the sources of the
+  // passages that it reads. A refusal of the budget in one call ends the task with the outcome `budget`. The claims of
+  // the calls that ended before that call are not recorded.
+  const candidates: CandidateClaimInput[] = [];
+  for (let offset = 0; offset < readable.length; offset += EXTRACTION_PASSAGES) {
+    const extractionPassages = readable.slice(offset, offset + EXTRACTION_PASSAGES);
+    const extractionSources = new Set(extractionPassages.map((passage) => passage.sourceId));
+    const extraction = await providers.research.extract({
+      question: run.request.topic,
+      objective: input.objective,
+      sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
+      passages: extractionPassages,
+    }, call()).catch((error: unknown) => {
+      if (isBudgetRefusal(error)) return null;
+      throw error;
+    });
+    if (extraction === null) return budget();
+    for (const claim of extraction.claims) {
+      // The claim names the first passage of its source in the call that contains its quote.
+      const support = extractionPassages.find((passage) => passage.sourceId === claim.sourceId && excerptOccurs(claim.quote, passage.text));
+      candidates.push({
+        key: `c${candidates.length}`,
+        text: claim.text,
+        kind: 'fact',
+        // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
+        // plan from these links.
+        requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
+        evidence: [{ passageKey: support?.key ?? '', relation: 'supports' }],
+      });
+    }
+  }
   // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
   // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
   // evidence of the task: a batch of a query counts a source again when another query found it.
@@ -495,10 +549,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   // follow-up query and such notes stay out of the result.
   return {
     round: input.round,
-    sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
+    sources: sources.length,
     outcome: analysis === null ? 'budget' : recorded.outcome,
     accepted,
-    // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
     notes: analysis === null ? BUDGET_NOTES : hasUnstorableText(analysis.notes) ? '' : analysis.notes,

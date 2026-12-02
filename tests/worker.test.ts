@@ -10,6 +10,7 @@ import type { ResearchPlan } from '../src/research/runs/index';
 import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PersistenceError, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
+  BLANK,
   DEFAULT_FIXTURE_SET,
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
@@ -18,6 +19,7 @@ import {
   FixtureModeRefusedError,
   MEASURED_CEREBRAS_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+  PROVIDER_LIMITS,
   ProviderError,
   canonicalizeUrl,
   createRetrievalPolicy,
@@ -177,11 +179,41 @@ const OVERSIZED_RESULT: SearchResult = { url: 'https://goldengate.org/toll/compl
 const AT_LIMIT_RESULT: SearchResult = { url: 'https://www.baynews.com/toll-2026', title: 'Bay News: the toll in 2026', snippet: CONTENT_AT_LIMIT };
 /** A search result with a link that the contract refuses. It gives no source. */
 const REFUSED_LINK_RESULT: SearchResult = { url: 'javascript:alert(1)', title: 'A refused link', snippet: 'A snippet of a refused link.' };
-/** A search result with a text above the limit of a passage for a model (50,000 characters) and for the ledger (1,000 characters). */
-const LONG_RESULT: SearchResult = { url: 'https://goldengate.org/toll/long-excerpt', title: 'District toll page: the long excerpt', snippet: 'x'.repeat(60_000) };
-/** A search result with a text of exactly the limit of a passage of the ledger, and one with one code point more. */
-const AT_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/at-the-limit-of-a-passage', title: 'District toll page: a text at the limit of a passage', snippet: 'y'.repeat(PASSAGE_TEXT_CHARS) };
-const ABOVE_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/above-the-limit-of-a-passage', title: 'District toll page: a text above the limit of a passage', snippet: 'y'.repeat(PASSAGE_TEXT_CHARS + 1) };
+const LONG_PASSAGES = Array.from({ length: 51 }, (_, index) =>
+  `${'The posted rate for the bridge applies during daylight hours and '.repeat(14)}appears in notice ${index}.`,
+);
+const LONG_RESULT: SearchResult = { url: 'https://goldengate.org/toll/long-excerpt', title: 'District toll page: the long excerpt', snippet: LONG_PASSAGES.join('\n\n') };
+const AT_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/at-the-limit-of-a-passage', title: 'District toll page: a text at the limit of a passage', snippet: '🚗'.repeat(PASSAGE_TEXT_CHARS) };
+const BEFORE_WHITESPACE = '🚗'.repeat(PASSAGE_TEXT_CHARS - 10);
+const ABOVE_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/above-the-limit-of-a-passage', title: 'District toll page: a text above the limit of a passage', snippet: `${BEFORE_WHITESPACE}\u00a0toll-rates` };
+const NO_BOUNDARY_RESULT: SearchResult = { url: 'https://goldengate.org/toll/no-passage-boundary', title: 'District toll page: a text without whitespace', snippet: `${AT_PASSAGE_LIMIT_RESULT.snippet}🚦` };
+/**
+ * A captured content with exactly the number of bytes that the store keeps and a different notice on each line. Each
+ * line has 63 characters and a line break, so one passage of 1,000 code points holds 16 lines.
+ */
+const LINES_AT_STORE_LIMIT: string[] = Array.from({ length: 16_384 }, (_, index) => `Toll notice ${String(index + 1).padStart(7, '0')} applies on all days.`.padEnd(63));
+const AT_STORE_LIMIT_RESULT: SearchResult = {
+  url: 'https://goldengate.org/toll/at-the-limit-of-the-store',
+  title: 'District toll page: the table of the notices',
+  snippet: `${LINES_AT_STORE_LIMIT.join('\n')}\n`,
+};
+const PASSAGES_AT_STORE_LIMIT = LINES_AT_STORE_LIMIT.length / 16;
+/**
+ * A search result with a run of zero-width spaces between two sentences. The run is longer than one passage, so the
+ * result gives one passage that has no visible character. (The retrieval policy refuses a result whose whole snippet
+ * has no visible character.)
+ */
+/** A search result with words and no sentence end. Each passage ends before its last whitespace. */
+const SPACED_RESULT: SearchResult = {
+  url: 'https://goldengate.org/toll/words-without-sentence-end',
+  title: 'District toll page: the table of the rates without sentence ends',
+  snippet: `${'toll rate '.repeat(250)}`,
+};
+const FORMAT_RESULT: SearchResult = {
+  url: 'https://goldengate.org/toll/zero-width-spaces',
+  title: 'District toll page: the page with zero-width spaces',
+  snippet: `The toll applies on weekdays.${'\u200b'.repeat(2_000)}The fine applies on weekends.`,
+};
 
 let database: PrivateDatabase;
 let admin: pg.Pool;
@@ -566,6 +598,25 @@ const budgetRefusalOf = (input: AttemptStart): ProviderError =>
 
 /** The ledger of the database that refuses each call of one operation, as the budget of a run refuses it. */
 const ledgerRefusing = (operation: ProviderOperation): ProviderAttemptLedger => ledgerFailingOn(operation, budgetRefusalOf);
+
+/**
+ * The ledger of the database that passes the first `admitted` calls of one operation and refuses each call after them,
+ * as the budget of a run refuses a call when its spend has no room for the reservation.
+ */
+function ledgerRefusingAfter(operation: ProviderOperation, admitted: number): ProviderAttemptLedger {
+  const real = ledgerOf();
+  let calls = 0;
+  return {
+    startAttempt: async (input) => {
+      if (input.operation === operation && (calls += 1) > admitted) throw budgetRefusalOf(input);
+      return real.startAttempt(input);
+    },
+    finishAttempt: (id, outcome) => real.finishAttempt(id, outcome),
+    getAttempt: (id) => real.getAttempt(id),
+    listAttempts: (runId) => real.listAttempts(runId),
+    summarize: (runId) => real.summarize(runId),
+  };
+}
 
 /**
  * A context of Absurd for a handler that a test calls without a queue. The test scripts the heartbeat, the wait for
@@ -2537,7 +2588,7 @@ describe('the job adapter', () => {
     const imports = [...source.matchAll(/^import[^;]*?from '([^']+)';$/gm)].map((match) => match[1]);
     expect(imports.length).toBeGreaterThan(0);
     for (const path of imports) {
-      expect(path === 'absurd-sdk' || path === 'node:crypto' || /^\.\.\/(research|providers|service)\/(.+\/)?index$/.test(path) || /^\.\/[a-z-]+$/.test(path)).toBe(true);
+      expect(path === 'absurd-sdk' || path === 'node:crypto' || path === '../service/validation/limits' || /^\.\.\/(research|providers|service)\/(.+\/)?index$/.test(path) || /^\.\/[a-z-]+$/.test(path)).toBe(true);
     }
     // The adapter calls no store, no queue and no client of a provider by itself.
     expect(source).not.toMatch(/from '\.\.\/persistence|from 'pg'|new Absurd\(|fetch\(/);
@@ -3274,27 +3325,30 @@ describe('the evidence batch above the limit of the store', () => {
     const branch = plan.branches[0] as ResearchPlan['branches'][number];
     const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
     const params = await admitJob(run, 'research.branch', work, work);
-    // The search of the test adds two results to the first query: one with a captured content above the limit of the
-    // store, and one with a text above the limit of a passage. Each adapter of a research model refuses a passage
-    // above its limit: with that text in the call, the call fails and the task fails with it.
     const search = providers.retrieval.default.search;
     const firstQuery = normalizeQuery(branch.queries[0] as string);
     const wide: SearchProvider = {
       ...search,
       search: async (request, context) => {
         const results = await search.search(request, context);
-        return request.query === firstQuery ? [...results, OVERSIZED_RESULT, LONG_RESULT] : results;
+        return request.query === firstQuery ? [...results, OVERSIZED_RESULT, LONG_RESULT] : [...results, LONG_RESULT];
       },
     };
-    // The policy of the test has the adapter of the test as its only provider.
     const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
     const extract = providers.research.extract;
-    let given: ExtractionInput | undefined;
+    const given: ExtractionInput[] = [];
+    const sourceId = captureOf(run.id, LONG_RESULT).snapshot.id;
+    const longClaims = [0, LONG_PASSAGES.length - 1].map((index) => ({
+      sourceId,
+      text: `The posted bridge toll appears in notice ${index}.`,
+      quote: `appears in notice ${index}.`,
+    }));
     const research: WorkerProviders['research'] = {
       ...providers.research,
       extract: async (input, context) => {
-        given = input;
-        return extract(input, context);
+        given.push(input);
+        const { claims } = await extract(input, context);
+        return { claims: [...claims, ...longClaims.filter(({ quote }) => input.passages?.some((passage) => passage.sourceId === sourceId && passage.text.includes(quote)))] };
       },
     };
     const spy = spyOperations();
@@ -3302,61 +3356,63 @@ describe('the evidence batch above the limit of the store', () => {
 
     const outcome = await handler(params, fakeContext().ctx);
 
-    // The task succeeds. The other values of the batch are in the ledger.
     expect(outcome.ok).toBe(true);
     const result = outcome.ok ? outcome.result : {};
     const found = result.sources as number;
     const accepted = result.accepted as { sources: number; passages: number; candidates: number };
     expect(found).toBeGreaterThan(2);
     expect(accepted.candidates).toBeGreaterThan(0);
-    // The model read no text above the limit of a passage, and it got the sources of the passages that it read.
-    const input = given as ExtractionInput;
-    const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
-    expect(read).toHaveLength(found - 2);
-    expect(input.sources).toHaveLength(found - 2);
+    expect(given).toHaveLength(2);
+    const read = given.flatMap((input) => input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    expect(read).toHaveLength(found - 2 + LONG_PASSAGES.length);
+    expect(new Set(read.map((passage) => passage.key)).size).toBe(read.length);
     expect(read.every((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS)).toBe(true);
-    expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
-    for (const refused of [OVERSIZED_RESULT, LONG_RESULT]) expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
-    // The outcome of the task names each refused value with its location and its code: the capture above the limit of
-    // the store, the passage that quotes it, and the passage above the limit of the ledger.
+    expect(read.filter((passage) => passage.sourceId === sourceId).map((passage) => passage.text)).toEqual(LONG_PASSAGES);
+    for (const input of given) {
+      expect(input.sources.map((source) => source.id)).toEqual([...new Set(input.passages?.map((passage) => passage.sourceId))]);
+      expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(OVERSIZED_RESULT.url))).toBe(false);
+    }
     const rejected = result.rejected as { path: string; code: string }[];
     const long = Number(/sources\[(\d+)\]\.content/.exec(rejected.find((item) => item.code === 'too_big')?.path ?? '')?.[1]);
     expect(rejected.map(({ path, code }) => [path, code])).toEqual([
       [`sources[${long}].content`, 'too_big'],
       [`passages[${long}]`, 'unknown_source'],
-      [`passages[${long + 1}].text`, 'too_big'],
     ]);
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: found - 2 } });
-    // The adapter writes through one operation only: one batch for each query that found a source, and the batch of
-    // the claims, which has the key of the task.
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: read.length } });
     expect([...new Set(spy.writes())]).toEqual(['recordEvidence']);
     const { ledger } = await service.loadRun(run.id);
     expect(ledger?.batchIds.at(-1)).toBe(params.taskKey);
     expect(spy.writes()).toHaveLength(ledger?.batchIds.length ?? 0);
     for (const batch of ledger?.batchIds ?? []) expect(batch === params.taskKey || /^:q\d+$/.test(batch.slice(params.taskKey.length))).toBe(true);
-    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 2, accepted.candidates]);
-    // The store has the capture of each source but the one above its limit.
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, read.length, accepted.candidates]);
+    const captured = await store.evidence.findContent(run.id, sourceId);
+    expect(captured).toBe(LONG_RESULT.snippet);
+    const stored = ledger?.passages.filter((passage) => passage.sourceId === sourceId) ?? [];
+    expect(stored.map((passage) => passage.text)).toEqual(LONG_PASSAGES);
+    for (const passage of stored) expect(captured).toContain(passage.text);
+    for (const { text, quote } of longClaims) {
+      const supportingId = stored.find((passage) => passage.text.includes(quote))?.id ?? '';
+      expect(ledger?.candidates.find((candidate) => candidate.text === text)?.evidence).toEqual([{ passageId: supportingId, relation: 'supports' }]);
+    }
     expect(await captureCount(run.id)).toBe(found - 1);
     expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
-  test('the branch job gives the model a passage with exactly the limit of a passage and no passage with one code point more', async () => {
+  test('the branch job splits at whitespace or the code point limit when no sentence ends', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
     const branch = plan.branches[0] as ResearchPlan['branches'][number];
     const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
     const params = await admitJob(run, 'research.branch', work, work);
-    // The search of the test adds two results to the first query: one with a text of exactly the limit of a passage,
-    // and one with one code point more.
     const search = providers.retrieval.default.search;
     const firstQuery = normalizeQuery(branch.queries[0] as string);
     const wide: SearchProvider = {
       ...search,
       search: async (request, context) => {
         const results = await search.search(request, context);
-        return request.query === firstQuery ? [...results, AT_PASSAGE_LIMIT_RESULT, ABOVE_PASSAGE_LIMIT_RESULT] : results;
+        return request.query === firstQuery ? [...results, AT_PASSAGE_LIMIT_RESULT, ABOVE_PASSAGE_LIMIT_RESULT, NO_BOUNDARY_RESULT, SPACED_RESULT] : results;
       },
     };
     const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
@@ -3376,23 +3432,306 @@ describe('the evidence batch above the limit of the store', () => {
 
     expect(outcome.ok).toBe(true);
     const result = outcome.ok ? outcome.result : {};
-    const found = result.sources as number;
-    // The model read each passage but the one above the limit. The passage with exactly the limit is there, with the
-    // text that the search gave.
     const input = given as ExtractionInput;
-    const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    const read = input.passages ?? [];
+    const textsOfResult = (result: SearchResult) => read
+      .filter((passage) => passage.sourceId === captureOf(run.id, result).snapshot.id)
+      .map((passage) => passage.text);
+    expect([...AT_PASSAGE_LIMIT_RESULT.snippet]).toHaveLength(PASSAGE_TEXT_CHARS);
+    expect([...ABOVE_PASSAGE_LIMIT_RESULT.snippet]).toHaveLength(PASSAGE_TEXT_CHARS + 1);
+    expect(textsOfResult(AT_PASSAGE_LIMIT_RESULT)).toEqual([AT_PASSAGE_LIMIT_RESULT.snippet]);
+    expect(textsOfResult(ABOVE_PASSAGE_LIMIT_RESULT)).toEqual([BEFORE_WHITESPACE, 'toll-rates']);
+    expect(textsOfResult(NO_BOUNDARY_RESULT)).toEqual([AT_PASSAGE_LIMIT_RESULT.snippet, '🚦']);
+    // A window ends before its last whitespace, so each passage has as many words as the limit permits.
+    expect(SPACED_RESULT.snippet).toHaveLength(2_500);
+    expect(textsOfResult(SPACED_RESULT)).toEqual(['toll rate '.repeat(100).trimEnd(), 'toll rate '.repeat(100).trimEnd(), 'toll rate '.repeat(50).trimEnd()]);
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, rejected: [], accepted: { passages: read.length } });
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a search result with exactly the number of bytes that the store keeps gives each of its passages to the model', async () => {
+    expect(Buffer.byteLength(AT_STORE_LIMIT_RESULT.snippet, 'utf8')).toBe(1_048_576);
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const search = providers.retrieval.default.search;
+    const firstQuery = normalizeQuery(branch.queries[0] as string);
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        return request.query === firstQuery ? [...results, AT_STORE_LIMIT_RESULT] : results;
+      },
+    };
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    const extract = providers.research.extract;
+    const given: ExtractionInput[] = [];
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given.push(input);
+        return extract(input, context);
+      },
+    };
+    const { handler, log } = jobHandler('research.branch', { ...providers, retrieval, research });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    const read = given.flatMap((input) => input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    const sourceId = captureOf(run.id, AT_STORE_LIMIT_RESULT).snapshot.id;
+    const ofResult = read.filter((passage) => passage.sourceId === sourceId);
+    // 1. The capture is not above the limit of the store: the job adapter states one passage for each part of its
+    //    text, and the model reads each passage.
+    expect(read).toHaveLength(found - 1 + PASSAGES_AT_STORE_LIMIT);
+    expect(ofResult).toHaveLength(PASSAGES_AT_STORE_LIMIT);
+    expect(ofResult.every((passage) => [...passage.text].length === PASSAGE_TEXT_CHARS)).toBe(true);
+    //    The words of the passages in their order are the words of the text of the result.
+    const words = (text: string): string[] => text.trim().split(/\s+/);
+    expect(words(ofResult.map((passage) => passage.text).join(' '))).toEqual(words(AT_STORE_LIMIT_RESULT.snippet));
+    // 2. The calls of the extraction read all the passages once, and no call reads more than one extraction reads.
+    expect(given).toHaveLength(Math.ceil(read.length / PROVIDER_LIMITS.sourcesPerExtraction));
+    for (const input of given) {
+      expect(input.passages?.length).toBeLessThanOrEqual(PROVIDER_LIMITS.sourcesPerExtraction);
+      expect(input.sources.map((source) => source.id)).toEqual([...new Set(input.passages?.map((passage) => passage.sourceId))]);
+    }
+    expect(new Set(read.map((passage) => passage.key)).size).toBe(read.length);
+    // 3. The ledger refuses no value, and the store keeps the capture.
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, rejected: [], accepted: { sources: found, passages: read.length } });
+    const { ledger } = await service.loadRun(run.id);
+    expect([ledger?.sources.length, ledger?.passages.length]).toEqual([found, read.length]);
+    expect(await store.evidence.findContent(run.id, sourceId)).toBe(AT_STORE_LIMIT_RESULT.snippet);
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the budget refuses an extraction after the first call of the loop: the task ends with the outcome `budget`', async () => {
+    // The long result gives more passages than one extraction reads. The budget admits the first call and refuses the
+    // second.
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerRefusingAfter('extract_claims', 1), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const search = providers.retrieval.default.search;
+    const firstQuery = normalizeQuery(branch.queries[0] as string);
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        return request.query === firstQuery ? [...results, LONG_RESULT] : results;
+      },
+    };
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    const extract = providers.research.extract;
+    const given: ExtractionInput[] = [];
+    let analyses = 0;
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given.push(input);
+        return extract(input, context);
+      },
+      analyze: async (input, context) => {
+        analyses += 1;
+        return providers.research.analyze(input, context);
+      },
+    };
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval, research });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    // 1. The task ends with the outcome `budget`, as when the budget refuses the only extraction of a task.
+    expect(outcome).toMatchObject({
+      ok: true,
+      result: { outcome: 'budget', skipped: 0, refusedByBudget: 0, followUpQueries: [], notes: 'The budget of the run refused more research.', accepted: { candidates: 0 } },
+    });
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    expect(found).toBeGreaterThan(1);
+    // 2. The first call read the most passages that one extraction reads, and it ended. The budget refused the second
+    //    call before its start: the loop made no third call, and the analysis did not start.
+    // Each source of the fixture gives one passage, and the long result gives its passages.
+    const passages = found - 1 + LONG_PASSAGES.length;
+    expect(given.map((input) => input.passages?.length)).toEqual([PROVIDER_LIMITS.sourcesPerExtraction, passages - PROVIDER_LIMITS.sourcesPerExtraction]);
+    expect(analyses).toBe(0);
+    const operations = (await attemptsOf(run.id)).map((attempt) => attempt.operation);
+    expect(operations.filter((operation) => operation === 'extract_claims')).toHaveLength(1);
+    expect(operations).not.toContain('analyze');
+    expect((await service.getRun(OWNER, run.id)).usage.pendingReservationCostUsd).toBe(0);
+    // 3. The batches of the queries stay in the ledger with each passage. The batch of the task is not in the ledger:
+    //    the claims of the first call are not recorded.
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.batchIds.length).toBeGreaterThan(0);
+    expect(ledger?.batchIds).not.toContain(params.taskKey);
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found, passages, 0]);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job reads no passage that the answer of the ledger refuses, also when the job adapter sees no defect in it', async () => {
+    // The ledger of the test refuses two good passages of the first query in its answer: one as a passage and one for
+    // its text. The job adapter copies no rule of the ledger that gives such a refusal, so only the answer keeps the
+    // model from the two passages.
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const spy = spyOperations();
+    const operations: ResearchOperations = {
+      ...spy.operations,
+      recordEvidence: async (runId, input) => {
+        const recorded = await service.recordEvidence(runId, input);
+        if (input.part !== 'q0') return recorded;
+        return {
+          ...recorded,
+          rejected: [
+            ...recorded.rejected,
+            { path: 'passages[0]', code: 'unknown_source', message: 'The test refuses this passage.' },
+            { path: 'passages[1].text', code: 'too_big', message: 'The test refuses this text.' },
+          ],
+        };
+      },
+    };
+    const extract = providers.research.extract;
+    const given: ExtractionInput[] = [];
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given.push(input);
+        return extract(input, context);
+      },
+    };
+    const { handler } = jobHandler('research.branch', { ...providers, research }, { operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    // The model reads each passage but the two. The first passages of the batch of the task are the first passages of
+    // the first query.
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
     expect(found).toBeGreaterThan(2);
-    expect(read).toHaveLength(found - 1);
-    expect(read.filter((passage) => passage.text === AT_PASSAGE_LIMIT_RESULT.snippet)).toHaveLength(1);
-    expect(read.every((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS)).toBe(true);
-    const givenUrls = new Set(input.sources.map((source) => source.canonicalUrl));
-    expect(input.sources).toHaveLength(read.length);
-    expect(givenUrls.has(canonicalizeUrl(AT_PASSAGE_LIMIT_RESULT.url))).toBe(true);
-    expect(givenUrls.has(canonicalizeUrl(ABOVE_PASSAGE_LIMIT_RESULT.url))).toBe(false);
-    // The batch states the passage above the limit for its source, and the ledger refuses that text.
-    const rejected = result.rejected as { path: string; code: string }[];
-    expect(rejected.map(({ path, code }) => [path.replace(/\d+/g, 'n'), code])).toEqual([['passages[n].text', 'too_big']]);
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0 });
+    const read = given.flatMap((input) => input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    expect(read).toHaveLength(found - 2);
+    expect(read[0]?.key).toBe('p2');
+    // The real ledger accepted the two passages and the claims on them: the batch of the task refuses nothing.
+    expect(result).toMatchObject({ outcome: 'applied', rejected: [], accepted: { sources: found, passages: found } });
+    expect((await service.loadRun(run.id)).ledger?.passages).toHaveLength(found);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the second delivery of a branch task reads no passage that the ledger refused in the first delivery and no blank passage', async () => {
+    // The first delivery records the batches of the queries, and its lease ends while a model reads the passages: the
+    // record of the task stays open, and the batch of the task is not in the ledger. The first query finds results
+    // that the ledger refuses: a capture above the limit, a snippet with one passage without a visible character, and
+    // U+0000 in a content and in a title.
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const search = providers.retrieval.default.search;
+    const firstQuery = normalizeQuery(branch.queries[0] as string);
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => {
+        const results = await search.search(request, context);
+        return request.query === firstQuery ? [...results, OVERSIZED_RESULT, FORMAT_RESULT, poisonedResult(NUL), titledResult(NUL)] : results;
+      },
+    };
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    const extract = providers.research.extract;
+    const firstRead: ExtractionInput[] = [];
+    let stalled = false;
+    const slow: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        firstRead.push(input);
+        stalled = true;
+        await sleep(700);
+        return extract(input, context);
+      },
+    };
+    const first = jobHandler('research.branch', { ...providers, retrieval, research: slow }, { settings: { ...WORKER_SETTINGS, claimTimeoutSeconds: 0.5 } });
+    const crashed = fakeContext({
+      heartbeat: async () => {
+        if (stalled) throw new FailedTask();
+      },
+    });
+    const refusal = await errorOf<FailedTask>(() => first.handler(params, crashed.ctx));
+    expect(refusal).toBeInstanceOf(FailedTask);
+    const before = await service.loadRun(run.id);
+    expect(before.ledger?.batchIds.length).toBeGreaterThan(0);
+    expect(before.ledger?.batchIds).not.toContain(params.taskKey);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'running', completedAt: null });
+    // 1. In the first delivery, the ledger states the rejections, and the model reads the accepted passages only.
+    const textsOf = (inputs: ExtractionInput[]): string[] => [...inputs.flatMap((input) => input.passages ?? [])].map((passage) => passage.text).sort();
+    const acceptedBefore = (before.ledger?.passages ?? []).map((passage) => passage.text).sort();
+    expect(acceptedBefore.length).toBeGreaterThan(0);
+    expect(textsOf(firstRead)).toEqual(acceptedBefore);
+
+    // The queue gives the task again.
+    const given: ExtractionInput[] = [];
+    const batches: [part: string | undefined, outcome: string, rejections: number][] = [];
+    const spy = spyOperations();
+    const operations: ResearchOperations = {
+      ...spy.operations,
+      recordEvidence: async (runId, input) => {
+        const recorded = await service.recordEvidence(runId, input);
+        batches.push([input.part, recorded.outcome, recorded.rejected.length]);
+        return recorded;
+      },
+    };
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given.push(input);
+        return extract(input, context);
+      },
+    };
+    const { handler, log } = jobHandler('research.branch', { ...providers, retrieval, research }, { operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    const read = given.flatMap((input) => input.passages ?? []) as { key: string; sourceId: string; text: string }[];
+    const refused = [OVERSIZED_RESULT, poisonedResult(NUL), titledResult(NUL)].map((result) => captureOf(run.id, result).snapshot.id);
+    // 2. The second delivery states each batch of a query again. The ledger answers `duplicate` and states no
+    //    rejection: the passages that it refused in the first delivery look accepted here.
+    const ofQueries = batches.filter(([part]) => part !== undefined);
+    expect(ofQueries).toHaveLength(before.ledger?.batchIds.length ?? 0);
+    expect(ofQueries.map(([, outcome, rejections]) => [outcome, rejections])).toEqual(ofQueries.map(() => ['duplicate', 0]));
+    // The ledger refused three sources in the first delivery.
+    expect(found).toBe((before.ledger?.sources.length ?? 0) + 3);
+    // 3. The model reads the passages that the ledger accepted in the first delivery, and no other passage: it reads
+    //    no passage of a refused source and no passage without a visible character.
+    expect(textsOf(given)).toEqual(acceptedBefore);
+    expect(read.some((passage) => refused.includes(passage.sourceId))).toBe(false);
+    expect(read.every((passage) => !BLANK.test(passage.text))).toBe(true);
+    // 4. The batch of the task states each refused value, and the ledger refuses them again as in the first delivery.
+    //    No other value is refused.
+    const rejected = (result.rejected as { path: string; code: string }[]).map(({ path, code }) => [path.replace(/\d+/gu, 'n'), code]);
+    expect(rejected).toEqual([
+      ['sources[n].content', 'too_big'],
+      ['sources[n].content', 'invalid_value'],
+      ['sources[n].snapshot.title', 'invalid_value'],
+      ['passages[n]', 'unknown_source'],
+      ['passages[n].text', 'blank_text'],
+      ['passages[n]', 'unknown_source'],
+      ['passages[n]', 'unknown_source'],
+    ]);
+    expect(result).toMatchObject({ outcome: 'applied', skipped: 0, accepted: { sources: found - 3, passages: read.length } });
+    expect(batches.filter(([part]) => part === undefined).map(([, outcome]) => outcome)).toEqual(['applied']);
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded' });
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
