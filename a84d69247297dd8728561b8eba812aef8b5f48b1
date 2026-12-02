@@ -1,0 +1,13 @@
+# Context
+
+## Background
+Snapshot of the partial work of T043 in its worktree of Looper at the
+stop of the run on 2026-12-02. The worker reported no result.
+
+## Gotchas
+- CI run 46871257018 fails on this snapshot: 10 of 219 tests of the
+  Python harness. The command `judge` is not in the README and the
+  test of the six commands, eval/judges.json selects no judge, and two
+  tests of a batch have an error. The failure is not on the line of
+  Looper.
+- The next attempt of T043 supersedes this snapshot.
