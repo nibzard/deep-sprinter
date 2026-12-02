@@ -2,13 +2,13 @@ import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { PostgresRunStore, PostgresStore } from '../persistence/index';
 import { createResearchService, identityOf, type ResearchOperations, type ResearchService, type RunLoop, type StoredTask } from '../service/index';
-import { WORKER_TASK_TYPES, coordinatorTaskKey, type WorkerTaskType } from './keys';
+import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
 import { createJobHandler, type WorkerProviders } from './jobs';
 import { createResearchLoop } from './research-loop';
 import { WorkerPools, type TaskHandlerOf } from './pools';
 import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
-import { cancelInQueue, reconcile, spawnTask, type Reconciliation } from './reconcile';
+import { cancelInQueue, firstCoordinatorTaskOf, reconcile, spawnTask, type Reconciliation } from './reconcile';
 import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleLog, type WorkerLog, type WorkerSettings } from './settings';
 
 export { WORKER_TASK_TYPES, coordinatorTaskKey, jobTaskKey, type WorkerTaskType } from './keys';
@@ -16,8 +16,8 @@ export { createResearchLoop, type ResearchLoopOptions } from './research-loop';
 export { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies, type CoordinatorResult, type StaleInvocation } from './coordinator';
 export { createJobHandler, type WorkerProviders } from './jobs';
 export { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
-export { reconcile, type Reconciliation } from './reconcile';
-export { WorkerPools, type TaskHandlerOf, type TaskParameters } from './pools';
+export { firstCoordinatorTaskOf, reconcile, type Reconciliation } from './reconcile';
+export { TaskQueue, WorkerPools, type TaskHandlerOf, type TaskParameters, type TaskSpawner } from './pools';
 export { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, type WorkerLog, type WorkerSettings } from './settings';
 
 /** The worker cannot start: a deployment setting is missing or wrong. The message names the setting. */
@@ -76,6 +76,14 @@ function isConflict(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'conflict';
 }
 
+/**
+ * The connections of the client of the queue of the coordinator, outside the pool of the worker. A round of the
+ * coordinator needs two at one time: the lease sends its heartbeat, and the kernel sends its heartbeat before the
+ * commit. The worker of the queue polls with a third, and it writes the outcome or a checkpoint of a task with the
+ * fourth.
+ */
+const COORDINATOR_POOL_SIZE = 4;
+
 /** The queues that `WORKER_QUEUES` names. A name that is no task type stops the worker. */
 function queuesOf(value: string | undefined, fallback: readonly WorkerTaskType[]): readonly WorkerTaskType[] {
   if (value === undefined || value.trim() === '') return fallback;
@@ -105,7 +113,9 @@ function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: N
  * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
  *    cannot start throws before the process opens a queue, and the caller reports the error.
  * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
- *    a worker for each queue that it serves.
+ *    a worker for each queue that it serves. The client of the queue of the coordinator gets a second pool, with a few
+ *    connections of its own: a round of the coordinator holds the row of its run in one connection of the shared pool,
+ *    and its heartbeat must not wait for a connection of that pool.
  * 3. The process reconciles the tasks and the state of the runs, and it repeats that in an interval.
  *
  * The same pools serve each run. A second process that starts with the same database joins the same queues.
@@ -173,10 +183,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     // The use case that makes a run admits the first task of the coordinator in the transaction of the run (spec.md
     // §4.1). The first round starts when the run commits, and it needs no pass of the reconciler. The service has no
     // dependency on a queue: this composition connects the scheduling to the queues of the process.
-    scheduling: {
-      firstTask: (run) => ({ runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: coordinatorTaskKey(run.id, 1), attempt: 1, input: { generation: 0 } }),
-      dispatch: (task) => dispatch(task),
-    },
+    scheduling: { firstTask: firstCoordinatorTaskOf, dispatch: (task) => dispatch(task) },
   });
   const dispatch = async (task: StoredTask): Promise<void> => {
     const spawned = await spawnTask({ pools, settings }, task);
@@ -199,26 +206,29 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   const handler = (taskType: WorkerTaskType): TaskHandlerOf =>
     taskType === COORDINATOR_QUEUE ? createCoordinatorHandler(coordinator) : createJobHandler(taskType, { operations, providers, settings, log, now });
 
+  // The client of the queue of the coordinator has connections of its own. A round of the coordinator holds the row of
+  // its run in a connection of the shared pool, and it sends the heartbeat of its claim in that transaction. The writers
+  // of the run can hold each other connection of the shared pool while they wait for that row: the heartbeat would wait
+  // for them with no end. The pool opens a connection at its first statement.
+  const coordinatorPool = new Pool({ connectionString: databaseUrl, max: COORDINATOR_POOL_SIZE });
+  coordinatorPool.on('error', (error) => log.error('A connection of the pool of the coordinator ended with an error.', { error: error.message }));
+  const endPools = async (): Promise<void> => {
+    await Promise.all([pool.end(), coordinatorPool.end()]).catch(() => undefined);
+  };
+
   let pools: WorkerPools;
   try {
-    pools = await WorkerPools.open({ pool, queues, settings, log, workerName, handler });
+    pools = await WorkerPools.open({ pool, ownPools: { [COORDINATOR_QUEUE]: coordinatorPool }, queues, settings, log, workerName, handler });
   } catch (error) {
-    await pool.end().catch(() => undefined);
+    await endPools();
     throw error;
   }
-
-  // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
-  const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
-  log.info(
-    providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
-    { mode, queues, worker: workerName, concurrency: settings.concurrency },
-  );
 
   // One pass runs at a time. The passes of the interval and the calls of the handle share it.
   let pass: Promise<Reconciliation> | null = null;
   const reconcileOnce = (): Promise<Reconciliation> => {
     if (pass === null) {
-      pass = reconcile({ store, operations, pools, settings, log }).finally(() => {
+      pass = reconcile({ store, operations, pools, settings, log, now }).finally(() => {
         pass = null;
       });
     }
@@ -228,9 +238,19 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     await reconcileOnce();
   } catch (error) {
     await pools.close().catch(() => undefined);
-    await pool.end().catch(() => undefined);
+    await endPools();
     throw error;
   }
+
+  // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
+  // The line comes after the first pass of the reconciler: the entry of the process registers its handlers of the
+  // signals when this function returns, and nothing waits between that line and their registration. A signal that
+  // comes after the line thus stops the worker through `close`, and not with the default action of the signal.
+  const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
+  log.info(
+    providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
+    { mode, queues, worker: workerName, concurrency: settings.concurrency },
+  );
   const timer = setInterval(() => {
     reconcileOnce().catch((error) => log.error('A pass of the reconciler did not end.', { error: error instanceof Error ? error.message : String(error) }));
   }, settings.reconcileIntervalMs);
@@ -256,7 +276,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
             await pools.close();
           } finally {
             // A worker that did not stop keeps no connection of the process open.
-            await pool.end();
+            await Promise.all([pool.end(), coordinatorPool.end()]);
           }
         })();
       }

@@ -342,8 +342,11 @@ class HelperTests(unittest.TestCase):
         )
 
     def test_the_commit_of_the_head_of_a_work_tree_is_text(self):
-        head = subprocess.run(["git", "-C", str(batch.EVAL), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        self.assertEqual((batch.git_head(batch.EVAL), batch.git_head("/")), (head, None))
+        # The harness is in a Git work tree, or in a copy of the tree without `.git`, as the copy of `bun run verify` is.
+        # The rule of `git_head`: the commit is the text of `git rev-parse HEAD` when that command ends with status 0,
+        # and it is `None` when the command fails. Outside a work tree, the command prints nothing and fails.
+        head = subprocess.run(["git", "-C", str(batch.EVAL), "rev-parse", "HEAD"], capture_output=True, text=True)
+        self.assertEqual((batch.git_head(batch.EVAL), batch.git_head("/")), (head.stdout.strip() if head.returncode == 0 else None, None))
 
     def test_the_build_of_a_tree_counts_and_hashes_each_change_that_is_not_the_backlog(self):
         tree = Path(tempfile.mkdtemp(prefix="t031-tree-"))

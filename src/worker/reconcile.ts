@@ -1,9 +1,9 @@
-import { isTerminalStatus, type Id } from '../research/runs/index';
+import { isTerminalStatus, type Id, type ResearchRun } from '../research/runs/index';
 import type { PostgresRunStore } from '../persistence/index';
-import { createResearchService, type ResearchOperations, type StoredTask, type TaskState } from '../service/index';
+import { createResearchService, identityOf, type ResearchOperations, type StoredTask, type TaskIntent, type TaskState } from '../service/index';
 import { WORKER_TASK_TYPES, coordinatorTaskKey, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE } from './coordinator';
-import type { WorkerPools } from './pools';
+import type { TaskSpawner, WorkerPools } from './pools';
 import { OPERATIONS_CONFIGURATION, type WorkerLog, type WorkerSettings } from './settings';
 
 const ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
@@ -41,6 +41,8 @@ export interface ReconcilerDependencies {
   readonly pools: Pick<WorkerPools, 'spawn' | 'state' | 'cancel'>;
   readonly settings: WorkerSettings;
   readonly log: WorkerLog;
+  /** The clock of the worker, in UTC milliseconds. The service that fails a run reads the time of its events from it. */
+  readonly now: () => number;
 }
 
 function isConflict(error: unknown): boolean {
@@ -56,10 +58,22 @@ function taskTypeOf(task: StoredTask): WorkerTaskType | null {
 }
 
 /**
- * Puts the record in its queue and gives the identifier of the Absurd task. The Absurd task gets the key of the
- * record, so a second call gives the first Absurd task and changes nothing.
+ * The first task of the coordinator of a new run (spec.md §4.1). The worker and the API admit it in the transaction
+ * that makes the run: the first round starts when the run commits, and it needs no pass of the reconciler.
  */
-export async function spawnTask(deps: Pick<ReconcilerDependencies, 'pools' | 'settings'>, task: StoredTask): Promise<{ taskType: WorkerTaskType; absurdTaskId: string }> {
+export function firstCoordinatorTaskOf(run: ResearchRun): TaskIntent {
+  return { runId: run.id, taskType: COORDINATOR_QUEUE, taskKey: coordinatorTaskKey(run.id, 1), attempt: 1, input: { generation: 0 } };
+}
+
+/**
+ * Puts the record in its queue and gives the identifier of the Absurd task. The Absurd task gets the key of the
+ * record, so a second call gives the first Absurd task and changes nothing. `pools` is the pools of a worker, or the
+ * one queue of the API.
+ */
+export async function spawnTask(
+  deps: { pools: TaskSpawner; settings: Pick<WorkerSettings, 'coordinatorMaxAttempts' | 'jobMaxAttempts'> },
+  task: StoredTask,
+): Promise<{ taskType: WorkerTaskType; absurdTaskId: string }> {
   const taskType = taskTypeOf(task);
   if (taskType === null) {
     throw new Error(`The task "${task.taskKey}" of run "${task.runId}" has the type "${task.taskType}", and no queue serves it.`);
@@ -90,7 +104,7 @@ export async function cancelInQueue(deps: Pick<ReconcilerDependencies, 'pools'>,
  * The result is `null` when another writer holds the run row for longer than the wait. The store changed nothing.
  */
 async function decideCoordinator(deps: ReconcilerDependencies, runId: Id): Promise<CoordinatorDecision | null> {
-  const { store, settings } = deps;
+  const { store, settings, now } = deps;
   return store.locked(runId, async (tx) => {
     const head = await tx.runs.head(runId);
     if (head === null || isTerminalStatus(head.run.status)) return { failed: false, task: null };
@@ -102,7 +116,7 @@ async function decideCoordinator(deps: ReconcilerDependencies, runId: Id): Promi
     if (stopped >= settings.maxCoordinatorRestarts) {
       // A queued run cannot fail (spec.md §4.1). Its research starts and ends in the same transaction, so the client
       // gets a run that ended with a reason, and not a run that stays in the queue.
-      const operations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION });
+      const operations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
       if (head.run.status === 'queued') await operations.advanceRun(runId, { to: 'researching' });
       await operations.advanceRun(runId, { to: 'failed', reason: `The coordinator of the run ended ${stopped} times before the run ended.` });
       return { failed: true, task: null };

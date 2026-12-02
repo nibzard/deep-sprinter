@@ -1,0 +1,105 @@
+import { z } from 'zod';
+import { RESEARCH_MODE_PRESETS, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
+import { capabilitiesOf, type DeploymentConfiguration } from '../service/index';
+import { CONTRACT_LIMITS } from '../service/validation/limits';
+import { text } from '../service/validation/primitives';
+
+/** The variables of a deployment. A variable that the deployment does not set has no value. */
+export type DeploymentEnvironment = Readonly<Record<string, string | undefined>>;
+
+/** The API cannot start: the value of a variable of the deployment is missing or wrong. The message names the variable. */
+export class ApiStartError extends Error {
+  readonly code = 'api_start_refused';
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ApiStartError';
+  }
+}
+
+/** The value of `.env.example` for a model that the deployment selects. It states no model. */
+const FRONTIER_PLACEHOLDER = '<deployment-selected-model-id>';
+/** A cost in dollars: digits, with an optional decimal part. */
+const DECIMAL = /^\d+(?:\.\d+)?$/;
+/** A duration in milliseconds: digits only. */
+const INTEGER = /^\d+$/;
+const label = text(CONTRACT_LIMITS.writerLabelChars);
+
+/** The value of a variable without the whitespace at its ends. An empty variable is the same as a variable that is not set. */
+function valueOf(environment: DeploymentEnvironment, name: string): string | undefined {
+  return environment[name]?.trim() || undefined;
+}
+
+function invalid(name: string, value: string, expected: string): ApiStartError {
+  return new ApiStartError(`Invalid ${name}: ${JSON.stringify(value)} is not ${expected}.`);
+}
+
+function numberAboveZero(environment: DeploymentEnvironment, name: string, fallback: number, pattern: RegExp, expected: string): number {
+  const value = valueOf(environment, name);
+  if (value === undefined) return fallback;
+  const number = Number(value);
+  if (!pattern.test(value) || !Number.isFinite(number) || number <= 0) throw invalid(name, value, expected);
+  return number;
+}
+
+/** The limits of one mode that the deployment sets. A variable that is not set leaves the value of the preset (spec.md §2.4). */
+function ceilingsOf(environment: DeploymentEnvironment, mode: ResearchMode): PresetLimits {
+  const preset = RESEARCH_MODE_PRESETS[mode];
+  const prefix = `RESEARCH_${mode.toUpperCase()}`;
+  return {
+    maxCostUsd: numberAboveZero(environment, `${prefix}_MAX_COST_USD`, preset.maxCostUsd, DECIMAL, 'a number above 0'),
+    maxWallClockMs: numberAboveZero(environment, `${prefix}_WALL_CLOCK_MS`, preset.maxWallClockMs, INTEGER, 'an integer above 0'),
+    evidenceDeadlineMs: numberAboveZero(environment, `${prefix}_EVIDENCE_DEADLINE_MS`, preset.evidenceDeadlineMs, INTEGER, 'an integer above 0'),
+  };
+}
+
+/** The name of a model or of a provider, or its default when the deployment sets none. */
+function labelOf(environment: DeploymentEnvironment, name: string, fallback: string): string {
+  const value = valueOf(environment, name);
+  if (value === undefined) return fallback;
+  const result = label.safeParse(value);
+  if (!result.success) throw invalid(name, value, `a name with at least one visible character and at most ${CONTRACT_LIMITS.writerLabelChars} code points`);
+  return value;
+}
+
+/**
+ * The frontier writer of the deployment (spec.md §5.3), or `null` when the deployment configures none.
+ *
+ * The writer is a model of a provider and the key of that provider. `FRONTIER_MODEL` without a value, or with the
+ * placeholder of `.env.example`, configures no writer. A model without its key stops the start: the API would offer a
+ * writer that cannot write.
+ */
+function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
+  const model = valueOf(environment, 'FRONTIER_MODEL');
+  if (model === undefined || model === FRONTIER_PLACEHOLDER) return null;
+  const provider = labelOf(environment, 'FRONTIER_PROVIDER', 'anthropic');
+  const key = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+  if (valueOf(environment, key) === undefined) {
+    throw new ApiStartError(`${key} is not set. FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", and that writer needs the key of its provider. Set the key, or remove FRONTIER_MODEL to offer the default writer only.`);
+  }
+  return { provider, model };
+}
+
+/**
+ * The configuration of the deployment for research runs (spec.md §2.4, §5.3, §15), as the API reads it from its
+ * variables. The service seals it into each new run. An entry point calls this before it opens a connection.
+ */
+export function deploymentConfiguration(environment: DeploymentEnvironment): DeploymentConfiguration {
+  const research = {
+    provider: labelOf(environment, 'RESEARCH_PROVIDER', 'cerebras'),
+    model: labelOf(environment, 'RESEARCH_MODEL', 'qwen-3.8-27b'),
+  };
+  const frontier = frontierOf(environment);
+  return {
+    writerModes: frontier === null ? ['default'] : ['default', 'sota'],
+    research,
+    frontier,
+    calibration: { providerId: research.provider, modelId: research.model, version: '1', thresholds: {} },
+    ceilings: { fast: ceilingsOf(environment, 'fast'), deep: ceilingsOf(environment, 'deep') },
+  };
+}
+
+/** The capabilities that the deployment publishes at `/v1/capabilities`, from its configuration. */
+export function deploymentCapabilities(environment: DeploymentEnvironment): RunCapabilities {
+  return capabilitiesOf(deploymentConfiguration(environment));
+}

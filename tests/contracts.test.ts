@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { createApiHandler } from '../src/api/index';
@@ -36,6 +37,35 @@ function targetOf(file: string, specifier: string): string {
 function inside(directory: string, path: string): boolean {
   return path.startsWith(directory + sep);
 }
+
+/**
+ * Each module that the source names for a value: an import or an export that is not of types only, or a dynamic
+ * import. `import type { A } from 'm'` and `import { type A } from 'm'` bring types only, so the module needs no
+ * package when the program runs.
+ */
+function valueModulesIn(source: string): string[] {
+  const modules: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const clause = ts.isImportDeclaration(node) ? node.importClause : undefined;
+      const named = clause?.namedBindings;
+      const namedTypesOnly = clause?.name === undefined && named !== undefined && ts.isNamedImports(named) && named.elements.length > 0 && named.elements.every((element) => element.isTypeOnly);
+      const typesOnly = ts.isExportDeclaration(node) ? node.isTypeOnly : clause?.isTypeOnly === true || namedTypesOnly;
+      const specifier = node.moduleSpecifier;
+      if (!typesOnly && specifier !== undefined && ts.isStringLiteral(specifier)) modules.push(specifier.text);
+    }
+    if (ts.isCallExpression(node)) {
+      const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require');
+      const specifier = node.arguments[0];
+      if (dynamic && specifier !== undefined && ts.isStringLiteral(specifier)) modules.push(specifier.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile('module.ts', source, ts.ScriptTarget.Latest, true));
+  return modules;
+}
+
+const valueModulesOf = (file: string): string[] => valueModulesIn(readFileSync(file, 'utf8'));
 
 describe('contracts and module boundaries', () => {
   test('mapResearchModeToDepth maps fast/deep to /v1 quick/deep', () => {
@@ -103,5 +133,90 @@ describe('contracts and module boundaries', () => {
         expect(known, `${relative(root, file)} imports ${specifier}`).toBe(true);
       }
     }
+  });
+
+  test('the reader of the imports sees a module that comes for a value, and it sees no module that comes for types only', () => {
+    const source = [
+      "import type { A } from 'types-only';",
+      "import { type B, type C } from 'two-types';",
+      "import { D, type E } from 'one-value';",
+      "import * as f from 'namespace';",
+      "import g from 'default';",
+      "import 'side-effect';",
+      "export { h } from 're-export';",
+      "export * from 're-export-star';",
+      "export type { i } from 'export-type';",
+      "const j = await import('dynamic');",
+      "const k = require('commonjs');",
+      "const l = await import(name);",
+    ].join('\n');
+    expect(valueModulesIn(source)).toEqual(['one-value', 'namespace', 'default', 'side-effect', 're-export', 're-export-star', 'dynamic', 'commonjs']);
+  });
+
+  test('each package that a module of src imports as a value is a dependency of production', () => {
+    const root = resolve(import.meta.dir, '..');
+    const source = join(root, 'src');
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    // Bun and Node.js give their modules to each process, so the manifest does not list them.
+    const given = (specifier: string): boolean => specifier === 'bun' || /^(bun|node):/.test(specifier) || isBuiltin(specifier);
+    const files = listTypeScriptFiles(source);
+    expect(files.length).toBeGreaterThan(0);
+    const missing: string[] = [];
+    for (const file of files) {
+      for (const specifier of valueModulesOf(file)) {
+        // A module of the tree is in the tree. The name of a package ends after its scope and its first name.
+        if (inside(source, targetOf(file, specifier)) || given(specifier)) continue;
+        const name = specifier.replace(/^((?:@[^/]+\/)?[^/]+).*$/, '$1');
+        if (!(name in manifest.dependencies)) missing.push(`${relative(root, file)} imports ${name} as a value, and "dependencies" in package.json does not list it.`);
+      }
+    }
+    expect(missing).toEqual([]);
+    // The two packages of the run time come as values into the entries, and they are not packages of development.
+    const imports: [file: string, name: string][] = [
+      ['src/persistence/migrate.ts', 'pg'],
+      ['src/worker/index.ts', 'pg'],
+      ['src/worker/jobs.ts', 'absurd-sdk'],
+      ['src/worker/pools.ts', 'absurd-sdk'],
+      ['src/worker/coordinator.ts', 'absurd-sdk'],
+      ['src/worker/lease.ts', 'absurd-sdk'],
+    ];
+    for (const [file, name] of imports) expect(valueModulesOf(join(root, file)), file).toContain(name);
+    expect(Object.keys(manifest.dependencies)).toEqual(['absurd-sdk', 'pg', 'zod']);
+  });
+});
+
+describe('the commands of the repository and the workflow of CI', () => {
+  const root = resolve(import.meta.dir, '..');
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { packageManager?: string; scripts: Record<string, string> };
+  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+  const commands = [...workflow.matchAll(/^ +run: (.+)$/gm)].map((match) => match[1]);
+
+  test('the integration command starts no web client, and it is in package.json and in CI with a PostgreSQL service', () => {
+    expect(manifest.scripts['test:integration']).toBe('bun test tests/integration');
+    expect(commands).toContain('bun run test:integration');
+    expect(workflow).toContain('image: postgres:17-alpine');
+    expect(workflow).toContain('TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter');
+  });
+
+  test('CI installs the Bun version that the manifest names', () => {
+    expect(manifest.packageManager).toMatch(/^bun@\d+\.\d+\.\d+$/);
+    expect(workflow).toContain('oven-sh/setup-bun@v2');
+    expect(workflow).toMatch(/^ +bun-version-file: package\.json$/m);
+    expect(workflow).not.toMatch(/^ +bun-version:/m);
+  });
+
+  // The release notes of actions/checkout v5.0.0 of 2025-08-11 name the change "Update actions checkout to use
+  // node 24". v4.3.0 of the same day has no such line, and its action.yml has `using: node20`.
+  test('the workflow uses the first major version of actions/checkout that runs on Node.js 24', () => {
+    expect(workflow).toContain('- uses: actions/checkout@v5\n');
+    expect(workflow).not.toMatch(/actions\/checkout@v[0-47-9]/);
+  });
+
+  test('CI makes an install of production in a clean copy and runs the two evaluation checks on its server', () => {
+    expect(commands).toContain('bash scripts/production-install.sh');
+    expect(commands).toEqual(expect.arrayContaining(['python3 -B -m unittest discover -s eval/tests -v', 'bun run modegolden']));
+    // The line of the command, and not a message of the script that names the command.
+    const script = readFileSync(join(root, 'scripts/production-install.sh'), 'utf8');
+    expect(script).toMatch(/^\(cd "\$COPY" && env -u NODE_ENV bun install --production --frozen-lockfile\) > "\$WORK\/install\.log" 2>&1/m);
   });
 });

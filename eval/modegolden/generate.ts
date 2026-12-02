@@ -125,40 +125,28 @@ async function generate(options: Options): Promise<void> {
 
   // A fixed name gives one cleanup block for this operation, and it replaces a cluster that an interrupted replay left.
   const database = await createPrivateDatabase({ suffix: 'modegolden' });
-  const systemDate = Date;
+  const pool = new pg.Pool({ connectionString: database.url });
   try {
-    // Two services of the coordinator read the system clock: `src/worker/coordinator.ts` gives no `identity` to its
-    // two services of `createResearchService`. The time of the freeze of a dossier and the time of the events that
-    // these services write come from `new Date()` there, not from the clock of the worker. The replay gives
-    // `new Date()` without an argument the time of its own clock. `Date.now()` and `new Date(time)` do not change.
-    globalThis.Date = new Proxy(systemDate, {
-      construct(target, args, newTarget) {
-        return Reflect.construct(target, args.length === 0 ? [options.now()] : args, newTarget);
-      },
+    // The clock of the replay is the clock of the worker. The coordinator, the adapters and the services of the worker
+    // read it, so each time in the files of a replay comes from it.
+    await migrate(pool);
+    const worker = await startWorker({
+      databaseUrl: database.url,
+      mode: 'fixture',
+      environment: 'test',
+      workerName: 'modegolden',
+      providers: { fixtures },
+      now: options.now,
+      log,
     });
-    const pool = new pg.Pool({ connectionString: database.url });
     try {
-      await migrate(pool);
-      const worker = await startWorker({
-        databaseUrl: database.url,
-        mode: 'fixture',
-        environment: 'test',
-        workerName: 'modegolden',
-        providers: { fixtures },
-        now: options.now,
-        log,
-      });
-      try {
-        const { providerAttempts } = PostgresStore.open(pool);
-        for (const fixture of cases) await replay(worker, providerAttempts, fixture, options);
-      } finally {
-        await worker.close();
-      }
+      const { providerAttempts } = PostgresStore.open(pool);
+      for (const fixture of cases) await replay(worker, providerAttempts, fixture, options);
     } finally {
-      globalThis.Date = systemDate;
-      await pool.end();
+      await worker.close();
     }
   } finally {
+    await pool.end();
     await database.close();
   }
 }

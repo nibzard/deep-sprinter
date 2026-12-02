@@ -5,6 +5,7 @@ import { wakeEventName, type CoordinatorState, type PostgresRunStore } from '../
 import {
   ServiceError,
   createResearchService,
+  identityOf,
   type ResearchOperations,
   type RoundDecision,
   type RunLoop,
@@ -75,11 +76,17 @@ function isConflict(error: unknown): boolean {
  * 2. A round runs in one transaction: it locks the run row, reads the completions above its cursor and the records of
  *    the tasks, calls the loop, and stores the cursor and the next wake generation. The round that ends the run ends
  *    the record of this task in the same transaction.
- * 3. The invocation waits for the event of the generation. A task that ends emits that event in the transaction of
+ * 3. The invocation waits for the lock of the run row a short time, for the epoch and for each round. The statement
+ *    that reaches the end of that time ends with a typed error, and the invocation tries again a bounded number of
+ *    times. The writers of a run can hold the row for longer than that time, one after the other.
+ * 4. Each heartbeat of the invocation goes through the client of the queue of the coordinator. That client has
+ *    connections of its own, so a heartbeat never waits for a connection of the pool of the worker. A round holds one
+ *    of them, and the writers of the run can hold each other one of them while they wait for the row.
+ * 5. The invocation waits for the event of the generation. A task that ends emits that event in the transaction of
  *    its outcome. The timeout of the wait wakes the invocation also when no task ends. A wait that finds no event
  *    ends the invocation: Absurd starts the handler again at the event or at the end of the timeout. Each start takes
  *    the epoch and runs its round from the committed state.
- * 4. After a fixed number of rounds of one task of the coordinator, the wait of a round admits the next task of the
+ * 6. After a fixed number of rounds of one task of the coordinator, the wait of a round admits the next task of the
  *    coordinator. The count starts at the generation that the admission of the task stored, so that each new start of
  *    the handler goes on with it. Each claim of a task loads each checkpoint of that task, and each wait adds one.
  */
@@ -89,7 +96,8 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
 
   return async (params: TaskParameters, ctx: TaskContext): Promise<CoordinatorResult | StaleInvocation> => {
     const { runId, taskKey, attempt } = params;
-    const operations: ResearchOperations = createResearchService({ store, configuration: OPERATIONS_CONFIGURATION });
+    // The services of the invocation read the clock of the worker: the time of each record that they write comes from it.
+    const operations: ResearchOperations = createResearchService({ store, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
     const lease = new Lease(ctx, heartbeatMs, (message) => log.warn(message, { runId, taskKey }));
     const end = async (plan: Exclude<RoundPlan, { kind: 'continue' }>): Promise<CoordinatorResult | StaleInvocation> => {
       // Another invocation has the epoch. Its record is open, so this invocation writes no outcome.
@@ -134,22 +142,33 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
       // The record was written after a wait for the lock of the run row. The claim can have ended during that wait.
       lease.assertAlive();
 
-      // The fence. Each writer of the run row holds it for a short time, so the wait ends. The lease of the invocation
-      // keeps its claim during the wait.
-      let entry: CoordinatorState | null = null;
-      for (let pass = 0; pass < LOCK_PASSES && entry === null; pass += 1) {
-        // The wait can be long. The invocation stops at once when its claim ends or when Absurd cancels its task.
-        lease.assertAlive();
-        if (pass > 0) await sleep(LOCK_RETRY_MS);
-        try {
-          entry = await store.coordinator.take(runId, () => ctx.heartbeat());
-        } catch (error) {
-          // The run does not exist any more.
-          if ((error as { code?: unknown } | null)?.code !== 'not_found') throw error;
-          return { kind: 'stale' };
+      /**
+       * Takes the lock of the run row for `attempt`. The store waits a short time for that lock: when another writer
+       * held it for longer, `attempt` gives `null` and the store changed nothing. The writers of a run can hold the row
+       * for longer than that time, one after the other, so the invocation tries again a bounded number of times. It
+       * stops at once when its claim ends or when Absurd cancels its task.
+       */
+      const withRowLock = async <T>(attempt: () => Promise<T | null>, step: string): Promise<T> => {
+        let result: T | null = null;
+        for (let pass = 0; pass < LOCK_PASSES && result === null; pass += 1) {
+          lease.assertAlive();
+          if (pass > 0) await sleep(LOCK_RETRY_MS);
+          result = await attempt();
         }
+        if (result === null) throw new Error(`The coordinator of run "${runId}" did not get the lock of the run row${step}.`);
+        return result;
+      };
+
+      // The fence. The statement of the epoch and the heartbeat of the claim commit together, and each writer of the run
+      // row holds it for a short time.
+      let entry: CoordinatorState;
+      try {
+        entry = await withRowLock(() => store.coordinator.take(runId, () => ctx.heartbeat()), '');
+      } catch (error) {
+        // The run does not exist any more.
+        if ((error as { code?: unknown } | null)?.code !== 'not_found') throw error;
+        return { kind: 'stale' };
       }
-      if (entry === null) throw new Error(`The coordinator of run "${runId}" did not get the lock of the run row.`);
 
       const round = async (epoch: number): Promise<RoundPlan> => {
         const admitted: StoredTask[] = [];
@@ -159,7 +178,8 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           if (!admitted.some((known) => known.taskKey === task.taskKey)) admitted.push(task);
           return task;
         };
-        const plan = await store.transaction(async (tx) => {
+        // The store takes the lock of the run row before it calls this work, and the transaction of the work keeps it.
+        const work = async (tx: PostgresRunStore): Promise<RoundPlan> => {
           const view = await tx.runs.lock(runId);
           const current = await tx.coordinator.get(runId);
           // The lock of the run row and the read of the cursor are in one transaction: another invocation of the
@@ -171,7 +191,8 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           }
           const outcomes = await tx.tasks.listSucceededAfter(runId, current.cursor, OUTCOME_PAGE);
           const tasks = await tx.tasks.list(runId, { limit: TASK_PAGE });
-          const roundOperations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION });
+          // The service of the round reads the clock of the worker, as the service of the handler does.
+          const roundOperations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
           const decision: RoundDecision = await loop.round({
             run: view.run,
             coordinator: current,
@@ -193,8 +214,9 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
               }
             },
           });
-          // The heartbeat is the last statement before the commit. A process that paused lost its claim: the run is
-          // then cancelled or failed, the heartbeat refuses, and the round changes nothing.
+          // The heartbeat is the last statement before the commit. Its statement needs a connection of the pool of its
+          // own, so it never waits for a connection of the pool of the worker. A process that paused lost its claim:
+          // the run is then cancelled or failed, the heartbeat refuses, and the round changes nothing.
           const commit = async (value: RoundPlan): Promise<RoundPlan> => {
             await ctx.heartbeat();
             return value;
@@ -211,7 +233,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
             return commit({ kind: 'finished' });
           }
           if (decision.action === 'fail') {
-            await roundOperations.advanceRun(runId, { to: 'failed', reason: decision.reason });
+            await roundOperations.advanceRun(runId, { to: 'failed', reason: decision.reason, ...(decision.stopReason === undefined ? {} : { stopReason: decision.stopReason }) });
             await tx.coordinator.set(runId, { cursor, status: 'completed', deadlineAt: null });
             return commit({ kind: 'finished' });
           }
@@ -228,7 +250,14 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           }
           await tx.coordinator.set(runId, { cursor, wakeGeneration: nextGeneration, ...(decision.action === 'wait' && 'deadlineAt' in decision ? { deadlineAt } : {}) });
           return commit(decision.action === 'wait' ? { kind: 'continue', wait: { generation: nextGeneration, deadlineAt: deadlineAt ?? null } } : { kind: 'continue', wait: null });
-        });
+        };
+        // The statement of the lock ends with a typed error when another writer holds the row for longer than its wait,
+        // and the transaction of that pass changed nothing. The next pass collects the tasks of its own transaction.
+        const plan = await withRowLock(() => {
+          admitted.length = 0;
+          cancelled.length = 0;
+          return store.locked(runId, work);
+        }, ' for a round');
         // The queues change after the commit. A crash before this point leaves an intended task, and the reconciler sends it.
         await Promise.all(admitted.map((task) => deps.dispatch(task).catch((error) => log.error('The coordinator did not put a task in its queue.', { runId, taskKey: task.taskKey, error: error instanceof Error ? error.message : String(error) }))));
         await Promise.all(cancelled.map((task) => deps.cancel(task).catch((error) => log.warn('The coordinator did not cancel a task in its queue.', { runId, taskKey: task.taskKey, error: error instanceof Error ? error.message : String(error) }))));

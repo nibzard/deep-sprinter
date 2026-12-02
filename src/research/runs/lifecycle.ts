@@ -86,6 +86,29 @@ export function stopResearch(run: ResearchRun, reason: RunStopReason): RunTransi
   return transition(run, 'synthesizing');
 }
 
+/** The limits that can fail a run after its research stopped: its spend limit and its time limit. */
+export type ReportLimit = Extract<RunStopReason, 'budget' | 'deadline'>;
+
+/**
+ * Changes the status of a run to `to` because its limit `limit` stopped its report (spec.md §7.3, row "Selected writer
+ * fails before completion"; §8.3: "Use stable stop reasons for ... deadline, budget and user actions").
+ *
+ * A limit fails the run: `to` is `failed`, and each other status is an illegal transition. A run in synthesis or in
+ * verification gets the stop reason of the limit in the place of the reason of its research stop: the limit is then the
+ * cause that the run has no report, and the snapshot of the run has no other member for it. Each other run fails as
+ * `transition` decides, and it keeps its stop reason.
+ */
+export function failByLimit(run: ResearchRun, to: RunLifecycleStatus, limit: ReportLimit): RunTransitionResult {
+  if (limit !== 'budget' && limit !== 'deadline') {
+    return failure('invalid_stop_reason', `"${String(limit)}" is not a limit that can stop the report of a run.`);
+  }
+  if (to !== 'failed') {
+    return failure('illegal_transition', `A limit that stopped the report of run ${run.id} fails the run. It does not change it to ${to}.`);
+  }
+  if (run.status !== 'synthesizing' && run.status !== 'verifying') return transition(run, 'failed');
+  return { success: true, run: settle({ ...run, status: 'failed', stopReason: limit }) };
+}
+
 /** Stops the whole run, including synthesis (spec.md §4.1). A terminal run does not change. */
 export function cancelRun(run: ResearchRun): ResearchRun {
   const result = transition(run, 'cancelled');
