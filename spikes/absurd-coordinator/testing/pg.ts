@@ -14,6 +14,7 @@ export interface PrivateDatabase {
   adminUrl: string;
   /** True when the test started the PostgreSQL server. */
   ownsServer: boolean;
+  /** Drops the database. The drop waits for the end of the sessions of the database (`SESSIONS_END_MS`). */
   close(): Promise<void>;
 }
 
@@ -58,6 +59,23 @@ export const READY_MS = 20_000 + STALL_MS;
  * longer stop comes from a stall of the disk or from a process that does not end.
  */
 export const STOP_MS = 10_000;
+/**
+ * The time that `close` waits for the end of the sessions of its database before it drops the database.
+ *
+ * `pg-pool` 3.14.0 resolves `pool.end()` when it removed its clients from its list. Their connections to the server
+ * are open at that moment. The drop of the database ends each session that is open. A backend that gets the signal
+ * of the drop before it reads the end message of its client sends the error `57P01` to the client, and the pool
+ * emits that error. A test that has no listener for `error` on its pool then fails. On 2026-12-01, the script
+ * `teardown_race.ts` measured 24 errors in 300 repetitions of the end of a test of `tests/persistence.test.ts`,
+ * under 24 busy processes on 8 cores.
+ *
+ * The sessions of a pool that ended need less than 61 milliseconds under that load (300 iterations on 2026-12-02).
+ * A session that stays longer delays the drop by at most this time. The drop then ends that session, and its client
+ * gets the error `57P01`.
+ */
+export const SESSIONS_END_MS = 5_000;
+/** The time between two reads of the sessions of the database in `close`. */
+const SESSIONS_POLL_MS = 2;
 /** The first version of PostgreSQL that has the strategy `wal_log` for `create database`. */
 const WAL_LOG_VERSION = 150_000;
 /** The supervisor of a throwaway cluster: `testing/pg-supervisor.ts`. */
@@ -366,6 +384,20 @@ async function ownerOf(client: pg.Client, name: string): Promise<string | null> 
   return result.rows[0]?.owner ?? null;
 }
 
+/**
+ * The number of the sessions of clients that are open on the database `name`.
+ *
+ * A session leaves `pg_stat_activity` when its backend is near its end. From that moment, the backend ignores the
+ * signal of `drop database`, so the drop sends no error to a client.
+ */
+async function sessionsOn(client: pg.Client, name: string): Promise<number> {
+  const result = await client.query<{ sessions: number }>(
+    `select count(*)::int as sessions from pg_stat_activity where datname = $1 and backend_type = 'client backend'`,
+    [name],
+  );
+  return result.rows[0]?.sessions ?? 0;
+}
+
 /** Drops the private database `name` on a connection to its server, when the owner comment is `owner`. */
 export async function dropPrivateDatabase(client: pg.Client, name: string, owner: string): Promise<void> {
   if ((await ownerOf(client, name)) === owner) await client.query(`drop database if exists "${name}" with (force)`);
@@ -442,6 +474,9 @@ async function createDatabaseOn(client: pg.Client, name: string, owner: string):
  * server, a throwaway PostgreSQL cluster starts under the temporary directory. Cleanup is
  * registered before each resource is created.
  *
+ * `close` waits for the end of the sessions of the database before the drop, for `SESSIONS_END_MS` at
+ * most. So a caller ends its pools and its connections first, and it can then call `close` at once.
+ *
  * The helper waits `readyTimeoutMs`, or else `READY_MS`, for the first connection of the server or of the cluster.
  * The statements run on that connection.
  *
@@ -504,7 +539,12 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
     adminUrl,
     ownsServer: cluster !== null,
     async close() {
-      await withAdmin(adminUrl, (client) => dropPrivateDatabase(client, name, owner)).catch((error: unknown) => {
+      await withAdmin(adminUrl, async (client) => {
+        // A pool that ended can have sessions that are open on the database. The drop would end them with `57P01`.
+        const deadline = Date.now() + SESSIONS_END_MS;
+        while ((await sessionsOn(client, name)) > 0 && Date.now() < deadline) await sleep(SESSIONS_POLL_MS);
+        await dropPrivateDatabase(client, name, owner);
+      }).catch((error: unknown) => {
         if (!cluster) console.error(`cannot drop ${name}: ${String(error)}`);
       });
       if (cluster) await cluster.stop();

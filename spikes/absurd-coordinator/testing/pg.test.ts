@@ -23,6 +23,7 @@ import {
   freePort,
   postgresBinDir,
   READY_MS,
+  SESSIONS_END_MS,
   STALL_MS,
   STOP_MS,
   type PrivateDatabase,
@@ -46,6 +47,19 @@ const LATE_MS = 3_000;
  * wait of `READY_MS` pass in one second.
  */
 const FAST_CLOCK = 80;
+/**
+ * The factor of the clock of `Date.now` in the test of the wait of `close`. That wait is `SESSIONS_END_MS`. Without
+ * the wait, the drop sends its error to a session that stays 3 milliseconds after `close` began (2026-12-02). So
+ * the wait must be much longer than that on the clock of the test. A clock that runs 8 times as fast makes the wait
+ * take 0.625 seconds.
+ */
+const SLOW_CLOCK = 8;
+/**
+ * The time for which a test holds the end messages of the clients of a pool while `close` runs. A helper that does
+ * not wait drops the database 107 to 123 milliseconds after `close` began (20 iterations on 2026-12-02), so the test
+ * sees that drop.
+ */
+const HELD_MS = 500;
 
 /**
  * The time limit of a test or of a hook with `statements` statements which create or drop a database.
@@ -140,6 +154,19 @@ async function ownerComment(name: string): Promise<string | null> {
     comment = result.rows[0]?.comment ?? null;
   });
   return comment;
+}
+
+/** The number of the sessions of clients that are open on the database `name`. */
+async function sessionsOn(name: string): Promise<number> {
+  let sessions = 0;
+  await withServer(async (client) => {
+    const result = await client.query<{ sessions: number }>(
+      `select count(*)::int as sessions from pg_stat_activity where datname = $1 and backend_type = 'client backend'`,
+      [name],
+    );
+    sessions = result.rows[0].sessions;
+  });
+  return sessions;
 }
 
 /** Calls `createPrivateDatabase`. The result has its database and the statements that the helper sent to the server. */
@@ -244,6 +271,69 @@ async function serverThatDelaysItsAnswer(serverUrl: string, delayMs: number): Pr
     connections: () => connections,
     answerAll: () => {
       answerAll = true;
+    },
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((done) => proxy.close(() => done()));
+    },
+  };
+}
+
+/** A server that holds the messages of its clients. `serverThatHoldsClientMessages` makes it. */
+interface HoldingServer {
+  /** The URL of the server of this file, with the port of the proxy. */
+  url: string;
+  /**
+   * From then on, the proxy keeps each message that a client sends to the server. It also keeps the end of the
+   * connection of a client.
+   */
+  hold(): void;
+  /** Gives the server each message and each end that the proxy kept. */
+  release(): void;
+  close(): Promise<void>;
+}
+
+/**
+ * A server that can hold the messages of its clients: a proxy in front of the server of this file, at a new port.
+ * The server answers each client at once. After `hold`, the proxy keeps what each client sends, until `release`.
+ * The server ends the session of a client when it reads the end message of that client. So a client whose end
+ * message is kept has no connection in the list of its pool, but its session is open on the server.
+ */
+async function serverThatHoldsClientMessages(serverUrl: string): Promise<HoldingServer> {
+  const target = new URL(serverUrl);
+  const sockets = new Set<Socket>();
+  const kept: Array<() => void> = [];
+  let holding = false;
+  // The side of the proxy stays open when a client ends its side. So the connection of a client ends only when the
+  // server closes it, as it does when the session ends.
+  const proxy = createServer({ allowHalfOpen: true }, (socket) => {
+    // A client that ended its connection can still cause an error of its socket. That error must not end the test.
+    socket.on("error", () => undefined);
+    socket.on("close", () => sockets.delete(socket));
+    sockets.add(socket);
+    const upstream = connect({ host: target.hostname, port: Number(target.port) });
+    upstream.on("close", () => sockets.delete(upstream));
+    upstream.on("error", () => socket.destroy());
+    sockets.add(upstream);
+    const give = (forward: () => void) => (holding ? kept.push(forward) : forward());
+    socket.on("data", (chunk: Buffer) => give(() => upstream.write(chunk)));
+    socket.on("end", () => give(() => upstream.end()));
+    upstream.pipe(socket);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const address = proxy.address();
+  if (address === null || typeof address === "string") throw new Error("The proxy has no port.");
+  const url = new URL(serverUrl);
+  url.port = String(address.port);
+  return {
+    url: url.toString(),
+    hold: () => {
+      holding = true;
+    },
+    release: () => {
+      holding = false;
+      for (const forward of kept.splice(0)) forward();
     },
     close: async () => {
       for (const socket of sockets) socket.destroy();
@@ -477,6 +567,95 @@ describe("the private test database", () => {
       ),
     );
   }, SLOW);
+
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`.
+  test("close waits for the end of the sessions of its database, so the drop gives no error to a pool that ended", async () => {
+    const holding = await serverThatHoldsClientMessages(server.adminUrl);
+    try {
+      await withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          const probe = await createPrivateDatabase({ serverUrl: server.adminUrl, suffix: "sessions" });
+          // The end of a test that has a pool on its database: the pool ends, and then the database closes.
+          const url = new URL(probe.url);
+          url.port = new URL(holding.url).port;
+          const pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
+          const errors: string[] = [];
+          let ended = 0;
+          pool.on("error", (error: Error & { code?: string }) => errors.push(String(error.code)));
+          pool.on("remove", () => {
+            ended += 1;
+          });
+          try {
+            await Promise.all(Array.from({ length: 4 }, () => pool.query("select 1")));
+            // The proxy keeps the end messages of the four clients. `pg-pool` resolves `end` all the same, and the
+            // four sessions stay open on the server.
+            holding.hold();
+            await pool.end();
+            expect(await sessionsOn(probe.name)).toBe(4);
+
+            const closing = probe.close();
+            // The sessions are open, so the database stays.
+            const until = Date.now() + HELD_MS;
+            while (Date.now() < until) {
+              expect(await ownerComment(probe.name)).toBe(`${OWNER_PREFIX}:${resourcePrefix()}`);
+              await Bun.sleep(20);
+            }
+
+            // The end messages reach the server. The sessions end, and the drop runs.
+            holding.release();
+            await closing;
+            expect(await ownerComment(probe.name)).toBeNull();
+            while (ended < 4 && Date.now() < until + SLOW) await Bun.sleep(10);
+            // Each connection ended, and the drop gave an error to none of them.
+            expect(ended).toBe(4);
+            expect(errors).toEqual([]);
+          } finally {
+            holding.release();
+            await pool.end().catch(() => undefined);
+            await probe.close();
+          }
+        }),
+      );
+    } finally {
+      await holding.close();
+    }
+  }, READY_MS + limitFor(3));
+
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
+  // `drop database` at `close`. The limit has no time for the wait of `close`: a clock that runs fast makes it short.
+  test("a session that stays delays the drop by SESSIONS_END_MS at most, and the drop ends that session", async () => {
+    await withScratch((dir) =>
+      withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+        const probe = await createPrivateDatabase({ serverUrl: server.adminUrl, suffix: "probe" });
+        // A connection that a test forgot to end. Its session stays open.
+        const leaker = new pg.Client({ connectionString: probe.url });
+        await leaker.connect();
+        // After the error of the drop, the server closes the connection, and the client emits a second error.
+        leaker.on("error", () => undefined);
+        const killed = once(leaker, "error");
+        try {
+          let waited = 0;
+          await withFastClock(SLOW_CLOCK, async (realNow) => {
+            const started = realNow();
+            const closing = probe.close();
+            const [error] = await killed;
+            waited = realNow() - started;
+            expect((error as { code?: string }).code).toBe("57P01");
+            await closing;
+          });
+          // The drop came when `SESSIONS_END_MS` passed, and not at once.
+          expect(waited).toBeGreaterThanOrEqual(SESSIONS_END_MS / SLOW_CLOCK);
+          // The error comes from the server, and the load of the machine can delay it.
+          expect(waited).toBeLessThan((SESSIONS_END_MS * 10) / SLOW_CLOCK);
+          expect(await ownerComment(probe.name)).toBeNull();
+        } finally {
+          await leaker.end().catch(() => undefined);
+          await probe.close();
+        }
+      }),
+    );
+  }, READY_MS + limitFor(3));
 });
 
 /** True when the machine has the PostgreSQL server binaries for a new cluster. */
