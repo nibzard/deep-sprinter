@@ -80,7 +80,7 @@ export interface ResearchClaim {
   /** The number of independent sources that support the claim (upstream `independentCorroboration`). The consolidation sets it on each claim that it makes. */
   independentCorroboration?: number;
   /** The contradiction groups that have this claim. The consolidation sets it on each claim that it makes. */
-  contradictionGroupIds?: Id[];
+  contradictionGroupIds: Id[];
 }
 
 /** A passage with the source snapshot that captured it. */
@@ -182,11 +182,11 @@ export interface ResearchDossier {
   structuredTables?: readonly StructuredTable[];
   derivedCalculations?: readonly DerivedCalculation[];
   /** The groups at the freeze. The freeze sets it on each dossier that it makes. */
-  contradictionGroups?: readonly ContradictionGroup[];
+  contradictionGroups: readonly ContradictionGroup[];
   unresolved: readonly UnresolvedItem[];
   coverage: readonly CoverageEntry[];
   /** The citation index: `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`. The freeze sets it on each dossier that it makes. */
-  citations?: readonly Citation[];
+  citations: readonly Citation[];
   stopReason: DossierStopReason;
 }
 

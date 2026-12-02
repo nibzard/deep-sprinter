@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { ResearchDossier, SourceSnapshot } from '../src/research/evidence/index';
+import { citationIndexFor, type ResearchDossier, type SourceSnapshot } from '../src/research/evidence/index';
 import { RUN_STOP_REASONS } from '../src/research/runs/index';
 import {
   COVERAGE_LIMITATIONS,
@@ -710,6 +710,7 @@ describe('fallback reports: acceptance 4', () => {
     requiredQuestionIds: [...requiredQuestionIds],
     branchIds: [],
     evidenceIds: [],
+    contradictionGroupIds: [],
     ...patch,
   });
   const PRICE = 'What is the price per *token*?';
@@ -719,6 +720,10 @@ describe('fallback reports: acceptance 4', () => {
   const A_LINE = '- Provider A costs $0.10 per 1M tokens. (\\*batch\\* mode; as of 2026-11) [S2]';
   const B_LINE = '- Provider B costs $0.08 per 1M tokens. [S1] [S2]';
   const FOUNDED_LINE = '- Provider A was \\*founded\\* in 2019. [S1]';
+  const sources = [
+    snapshot('src_b', 'Provider B pricing', 'https://b.example.com/pricing'),
+    snapshot('src_a', 'Provider A _pricing_ [2026]', 'https://a.example.com/pricing'),
+  ];
   const dossier = (patch: Partial<ResearchDossier> = {}): ResearchDossier => ({
     runId: RUN,
     version: 1,
@@ -765,13 +770,15 @@ describe('fallback reports: acceptance 4', () => {
       // A claim that answers no required question.
       { claimId: 'c_founded', passageId: 'p_b', relation: 'supports' },
     ],
-    sources: [snapshot('src_b', 'Provider B pricing', 'https://b.example.com/pricing'), snapshot('src_a', 'Provider A _pricing_ [2026]', 'https://a.example.com/pricing')],
+    sources,
+    contradictionGroups: [],
     unresolved: [{ description: 'The 2027 price list is not public.', importance: 1 }],
     coverage: [
       { requiredQuestionId: 'q_price', state: 'covered' },
       { requiredQuestionId: 'q_limits', state: 'partial' },
       { requiredQuestionId: 'q_region', state: 'missing' },
     ],
+    citations: citationIndexFor(sources),
     stopReason: 'budget',
     ...patch,
   });

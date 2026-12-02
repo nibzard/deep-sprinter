@@ -177,7 +177,8 @@ function claimOf(row: ClaimRow, runId: string): ResearchClaim {
     ...(row.qualifiers === null ? {} : { qualifiers: row.qualifiers }),
     ...(row.as_of === null ? {} : { asOf: row.as_of }),
     ...(row.independent_corroboration === null ? {} : { independentCorroboration: row.independent_corroboration }),
-    ...(row.contradiction_group_ids === null ? {} : { contradictionGroupIds: row.contradiction_group_ids }),
+    // The column accepts null. A row without a list is a claim in no group.
+    contradictionGroupIds: row.contradiction_group_ids ?? [],
   };
 }
 
@@ -561,7 +562,7 @@ export class EvidenceRepository {
               claim.qualifiers === undefined ? null : JSON.stringify(claim.qualifiers),
               claim.asOf ?? null,
               claim.independentCorroboration ?? null,
-              claim.contradictionGroupIds === undefined ? null : JSON.stringify(claim.contradictionGroupIds),
+              JSON.stringify(claim.contradictionGroupIds),
             ];
           }),
         });

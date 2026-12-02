@@ -2685,6 +2685,26 @@ describe('the identifiers of the evidence ledger', () => {
     expect(await rowCount('evidence_batches', two.id)).toBe(3);
   });
 
+  it('a claim row without its list of contradiction groups reads as a claim in no group', async () => {
+    const run = newRun();
+    const id = (await storeRun(system, run)).run.id;
+    const first = consolidate(appended(ledgerOf(run), sampleBatch(id)));
+    await save(first.ledger, first.events);
+    const storedLists = async (): Promise<(string[] | null)[]> => {
+      const rows = await pool.query<{ contradiction_group_ids: string[] | null }>(
+        'select contradiction_group_ids from research_claims where run_id = $1 order by position',
+        [id],
+      );
+      return rows.rows.map((row) => row.contradiction_group_ids);
+    };
+    // The store writes an empty list for a claim in no group. The column also accepts null.
+    expect(await storedLists()).toEqual([[], []]);
+    await pool.query('update research_claims set contradiction_group_ids = null where run_id = $1', [id]);
+    expect(await storedLists()).toEqual([null, null]);
+    // The ledger reads as the ledger that the consolidation made.
+    expect(sameContent(await loadedLedger(id), first.ledger)).toBe(true);
+  });
+
   it('the store keeps the frozen dossier one time, and a batch after the freeze changes nothing', async () => {
     const run = newRun();
     const id = (await storeRun(system, run)).run.id;
