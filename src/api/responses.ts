@@ -15,6 +15,9 @@ import {
   RunParamsSchema,
   RunCursorSchema,
   SourceSnapshotSchema,
+  RunCoverageSchema,
+  RunTimingsSchema,
+  RunUsageSchema,
   STOP_REASONS,
   VERIFICATION_STATUSES,
 } from '../service/validation/schemas';
@@ -68,7 +71,7 @@ const linksOf = (runId: string): ApiResearchRunLinks => ({
 export const RunStatsSchema = z.strictObject({ activeBranches: CountSchema, sourcesExamined: CountSchema, findings: CountSchema });
 export type ApiRunStats = z.output<typeof RunStatsSchema>;
 
-/** `ResearchRun` in the published document. `deadlineAt`, `timings`, `coverage` and `usage` are absent until the service returns their data. */
+/** `ResearchRun` in the published document. Each member comes from the snapshot of the run. */
 export const ResearchRunSchema = z.strictObject({
   id: IdSchema,
   kind: z.literal('massively_parallel'),
@@ -78,11 +81,15 @@ export const ResearchRunSchema = z.strictObject({
   params: RunParamsSchema,
   createdAt: ISODateTimeSchema,
   updatedAt: ISODateTimeSchema,
+  deadlineAt: ISODateTimeSchema.nullable(),
   stopReason: z.enum(STOP_REASONS).nullable(),
   eventWatermark: CountSchema,
   findings: z.array(FindingCardSchema).max(CONTRACT_LIMITS.snapshotFindings),
   stats: RunStatsSchema,
   limits: RunLimitsSchema,
+  timings: RunTimingsSchema,
+  coverage: RunCoverageSchema,
+  usage: RunUsageSchema,
   links: ResearchRunLinksSchema,
 });
 export type ApiResearchRun = z.output<typeof ResearchRunSchema>;
@@ -152,66 +159,31 @@ export const ResearchRunReportSchema = z.strictObject({
 });
 export type ApiResearchRunReport = z.output<typeof ResearchRunReportSchema>;
 
-/** The phase and the stats of a run at the event watermark of its snapshot. */
-export interface RunProgress {
-  phase: ApiResearchRun['phase'];
-  stats: ApiRunStats;
-}
-
-const NO_STATS: ApiRunStats = Object.freeze({ activeBranches: 0, sourcesExamined: 0, findings: 0 });
 /** The largest page of events that the service gives. The stream reads pages of this size. */
 export const EVENT_PAGE = 100;
 
-/**
- * Reads the phase and the stats of a run at the event watermark of its snapshot: the last `run.phase` event and the
- * last `run.stats` event up to the watermark. The service lists events from their start only, so the read walks back
- * from the watermark one page at a time and stops when it has both. A run that ended has no phase.
- */
-export async function progressOf(service: ResearchService, ownerId: string, snapshot: RunSnapshot): Promise<RunProgress> {
-  const ended = isTerminalStatus(snapshot.status);
-  let phase: RunProgress['phase'] = null;
-  let stats: ApiRunStats | undefined;
-  let last = snapshot.eventWatermark;
-  while (last > 0 && (stats === undefined || (!ended && phase === null))) {
-    const events = await service.listEvents(ownerId, snapshot.id, { afterSeq: Math.max(0, last - EVENT_PAGE), limit: EVENT_PAGE });
-    // An event above the watermark came after the snapshot. The snapshot does not include it.
-    const included = events.filter((event) => event.seq <= last);
-    if (included.length === 0) break;
-    for (let index = included.length - 1; index >= 0; index -= 1) {
-      const event = included[index];
-      if (event.type === 'run.stats' && stats === undefined) {
-        stats = { activeBranches: event.activeBranches, sourcesExamined: event.sourcesExamined, findings: event.findings };
-      } else if (!ended && phase === null && event.type === 'run.phase') {
-        phase = event.phase;
-      }
-    }
-    last = included[0].seq - 1;
-  }
-  return { phase, stats: stats ?? NO_STATS };
-}
-
-export function publicRun(snapshot: RunSnapshot, progress: RunProgress): ApiResearchRun {
+export function publicRun(snapshot: RunSnapshot): ApiResearchRun {
   return {
     id: snapshot.id,
     kind: snapshot.harness.type,
     status: STATUS_OF_LIFECYCLE[snapshot.status],
-    phase: progress.phase,
+    // The phase of the snapshot is its last `run.phase` event, also after the run ended. The client sees no phase then.
+    phase: isTerminalStatus(snapshot.status) ? null : (snapshot.phase ?? null),
     topic: snapshot.topic,
     params: { topic: snapshot.topic, depth: snapshot.depth, optimizeFor: snapshot.optimizeFor, harness: snapshot.harness },
     createdAt: snapshot.createdAt,
     updatedAt: snapshot.updatedAt,
+    deadlineAt: snapshot.deadlineAt,
     stopReason: snapshot.stopReason ?? null,
     eventWatermark: snapshot.eventWatermark,
     findings: snapshot.findings,
-    stats: progress.stats,
+    stats: snapshot.stats,
     limits: snapshot.limits,
+    timings: snapshot.timings,
+    coverage: snapshot.coverage,
+    usage: snapshot.usage,
     links: linksOf(snapshot.id),
   };
-}
-
-/** The snapshot of a run as the client sees it. */
-export async function publicRunOf(service: ResearchService, ownerId: string, snapshot: RunSnapshot): Promise<ApiResearchRun> {
-  return publicRun(snapshot, await progressOf(service, ownerId, snapshot));
 }
 
 export function publicSource(source: SourceSnapshot): ApiSource {

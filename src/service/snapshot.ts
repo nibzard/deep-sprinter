@@ -10,6 +10,7 @@ export const EMPTY_USAGE: Omit<RunUsage, 'sources'> = Object.freeze({
   cacheReadTokens: 0,
   reportedCostUsd: 0,
   estimatedCostUsd: 0,
+  uncertainCostUsd: 0,
   pendingReservationCostUsd: 0,
   models: Object.freeze({}),
 });

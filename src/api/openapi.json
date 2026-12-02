@@ -934,12 +934,18 @@
       },
       "RunTimings": {
         "type": "object",
-        "description": "Elapsed time of each lifecycle stage, in milliseconds. A key is present after the stage starts. The keys are `queued`, `researching`, `synthesizing` and `verifying`.",
-        "additionalProperties": { "type": "integer", "minimum": 0 }
+        "description": "Elapsed time of each lifecycle stage, in milliseconds. A member is present after its stage starts.",
+        "additionalProperties": false,
+        "properties": {
+          "queued": { "type": "integer", "minimum": 0 },
+          "researching": { "type": "integer", "minimum": 0 },
+          "synthesizing": { "type": "integer", "minimum": 0 },
+          "verifying": { "type": "integer", "minimum": 0 }
+        }
       },
       "RunCoverage": {
         "type": "object",
-        "description": "Coverage of the required questions of the research plan.",
+        "description": "Coverage of the required questions of the research plan. Each count is zero before the run has a plan.",
         "required": ["requiredQuestions", "covered", "partial", "missing"],
         "properties": {
           "requiredQuestions": { "type": "integer", "minimum": 0 },
@@ -950,13 +956,14 @@
       },
       "RunUsage": {
         "type": "object",
-        "description": "Usage summary of the run. `estimatedCostUsd` is the sum of `reportedCostUsd` and the charges that are only estimated. `pendingReservationCostUsd` is not a part of that sum.",
+        "description": "Usage summary of the run. `estimatedCostUsd` is the sum of `reportedCostUsd` and the charges that are only estimated. `uncertainCostUsd` and `pendingReservationCostUsd` are not parts of that sum. The budget of the run counts the four sums.",
         "required": [
           "inputTokens",
           "outputTokens",
           "cacheReadTokens",
           "estimatedCostUsd",
           "reportedCostUsd",
+          "uncertainCostUsd",
           "pendingReservationCostUsd",
           "sources",
           "models"
@@ -974,6 +981,11 @@
             "type": "number",
             "minimum": 0,
             "description": "Charge that the providers report, in USD."
+          },
+          "uncertainCostUsd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sum of the reservations, in USD, of the calls that reached a provider and stated no charge. The true charge of each call is not known."
           },
           "pendingReservationCostUsd": {
             "type": "number",
@@ -1035,10 +1047,15 @@
           "params",
           "createdAt",
           "updatedAt",
+          "deadlineAt",
           "stopReason",
           "eventWatermark",
           "findings",
           "stats",
+          "limits",
+          "timings",
+          "coverage",
+          "usage",
           "links"
         ],
         "properties": {
@@ -1061,7 +1078,7 @@
           "deadlineAt": {
             "type": ["string", "null"],
             "format": "date-time",
-            "description": "End of the time limit of the run. It is `null` before the run starts. The member is absent until the service sets a time limit for the run."
+            "description": "End of the time limit of the run. It is `null` while the run is queued."
           },
           "stopReason": {
             "anyOf": [{ "$ref": "#/components/schemas/StopReason" }, { "type": "null" }],
@@ -1078,22 +1095,10 @@
             "description": "Snapshot of the current finding cards, in rank order."
           },
           "stats": { "$ref": "#/components/schemas/RunStats" },
-          "limits": {
-            "allOf": [{ "$ref": "#/components/schemas/RunLimits" }],
-            "description": "Limits in force for the run. The member is absent until the service computes the effective limits."
-          },
-          "timings": {
-            "allOf": [{ "$ref": "#/components/schemas/RunTimings" }],
-            "description": "Elapsed time of each lifecycle stage. The member is absent until the service records stage times."
-          },
-          "coverage": {
-            "allOf": [{ "$ref": "#/components/schemas/RunCoverage" }],
-            "description": "Coverage of the required questions of the research plan. The member is absent until the run has a research plan."
-          },
-          "usage": {
-            "allOf": [{ "$ref": "#/components/schemas/RunUsage" }],
-            "description": "Usage summary of the run. The member is absent until the service records the usage of the run."
-          },
+          "limits": { "$ref": "#/components/schemas/RunLimits" },
+          "timings": { "$ref": "#/components/schemas/RunTimings" },
+          "coverage": { "$ref": "#/components/schemas/RunCoverage" },
+          "usage": { "$ref": "#/components/schemas/RunUsage" },
           "links": { "$ref": "#/components/schemas/ResearchRunLinks" }
         }
       },
@@ -1566,16 +1571,20 @@
             }
           ],
           "stats": { "activeBranches": 12, "sourcesExamined": 23, "findings": 1 },
+          "limits": { "maxBranches": 64, "maxSearchRequests": 100, "researchDeadlineMs": 20000, "maxCostUsd": 1.5, "maxWallClockMs": 120000 },
+          "timings": { "queued": 1000, "researching": 8000 },
+          "coverage": { "requiredQuestions": 3, "covered": 1, "partial": 1, "missing": 1 },
           "usage": {
             "inputTokens": 48210,
             "outputTokens": 5120,
             "cacheReadTokens": 0,
             "estimatedCostUsd": 0.1071,
             "reportedCostUsd": 0.0921,
+            "uncertainCostUsd": 0.003,
             "pendingReservationCostUsd": 0.015,
             "sources": 23,
             "models": {
-              "qwen-3.8-27b": { "inputTokens": 48210, "outputTokens": 5120 }
+              "qwen-3.8-27b": { "inputTokens": 48210, "outputTokens": 5120, "cacheReadTokens": 0 }
             }
           },
           "links": {

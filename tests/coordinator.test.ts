@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { FailedTask, type TaskContext } from 'absurd-sdk';
 import pg from 'pg';
 import { createApiHandler } from '../src/api/index';
-import { publicRunOf } from '../src/api/responses';
+import { publicRun } from '../src/api/responses';
 import {
   hasMeaningfulEvidence,
   hasUnstorableText,
@@ -2578,7 +2578,7 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect(jobs(await tasksOf(id), 'research.plan').map((task) => task.state)).toEqual(['running']);
 
     const cancelled = await worker.operations.cancelRun(OWNER, id);
-    const snapshot = await publicRunOf(worker.operations, OWNER, cancelled);
+    const snapshot = publicRun(cancelled);
     const cards = new Set<string>();
     for (const event of await eventsOf(id)) {
       if (event.type === 'finding.upserted') cards.add(event.finding.id);

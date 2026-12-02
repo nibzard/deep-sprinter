@@ -440,7 +440,7 @@ describe('the research service', () => {
         coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
         usage: {
           inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-          reportedCostUsd: 0, estimatedCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+          reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
         },
         topic: TOPIC,
         depth: 'quick',
@@ -1045,6 +1045,38 @@ describe('the research service', () => {
       expect((await r.service.listRuns(OWNER)).runs).toEqual([completed]);
       expect(r.calls.slice(reads)).not.toContain('events.listAfter');
       expect(r.calls.slice(reads)).not.toContain('events.latest');
+    });
+
+    test('a run with an attempt that ended with an uncertain charge states that charge apart in its usage', async () => {
+      const attempts = new InMemoryProviderAttemptLedger();
+      const r = rig(CONFIGURATION, { usage: { summarize: async (id) => runUsageOf(await attempts.summarize(id)) } });
+      const { id } = await create(r);
+      const start = (reservationId: string) =>
+        attempts.startAttempt({
+          runId: id, taskId: 'task', traceId: 'trace', reservationId, provider: 'fixture', model: 'model',
+          operation: 'plan', startedAtMs: 1, deadlineMs: 100, timeoutMs: 99,
+          reservation: { costMicroUsd: 500, requests: 1 },
+        });
+      // This call ended before its request left the process. Its reservation is no charge.
+      const unsent = await start('unsent');
+      await attempts.finishAttempt(unsent.id, {
+        status: 'failed', endedAtMs: 2, charge: { kind: 'none', costMicroUsd: 0 },
+        error: { code: 'cancelled', message: 'The call was cancelled before its request.', sent: false, retryable: false },
+      });
+      // This call reached its provider, and the provider stated no charge. Its reservation is a charge that is not known.
+      const timeout = await start('timeout');
+      await attempts.finishAttempt(timeout.id, {
+        status: 'failed', endedAtMs: 3, charge: { kind: 'uncertain', costMicroUsd: 500 },
+        error: { code: 'timeout', message: 'The provider did not answer in time.', sent: true, retryable: true },
+      });
+
+      // The uncertain charge is in no other sum: the known charge and the pending reservations are zero.
+      expect((await r.service.getRun(OWNER, id)).usage).toEqual({
+        inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+        reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0.0005, pendingReservationCostUsd: 0,
+        sources: 0, models: { model: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } },
+      });
+      expect((await r.service.listRuns(OWNER)).runs[0]?.usage.uncertainCostUsd).toBe(0.0005);
     });
 
     test('a batch of events gives its last phase and its last stats to the snapshot, and two captures of one page count as one source', async () => {

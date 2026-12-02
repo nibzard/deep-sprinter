@@ -275,30 +275,40 @@ const RunTokenUsageSchema = z.strictObject({
   cacheReadTokens: CountSchema,
 });
 
+/** The elapsed time of each lifecycle stage of a run, in milliseconds (`RunTimings` in the `/v1` contract). A member is present after its stage starts. */
+export const RunTimingsSchema = z.strictObject({
+  queued: CountSchema.optional(),
+  researching: CountSchema.optional(),
+  synthesizing: CountSchema.optional(),
+  verifying: CountSchema.optional(),
+});
+
+/** The coverage of the required questions of the plan of a run (`RunCoverage` in the `/v1` contract). */
+export const RunCoverageSchema = z.strictObject({
+  requiredQuestions: CountSchema,
+  covered: CountSchema,
+  partial: CountSchema,
+  missing: CountSchema,
+});
+
+/** `RunUsage` in the `/v1` contract: the tokens, the charges and the reservations of a run. */
+export const RunUsageSchema = RunTokenUsageSchema.extend({
+  reportedCostUsd: z.number().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative(),
+  uncertainCostUsd: z.number().nonnegative(),
+  pendingReservationCostUsd: z.number().nonnegative(),
+  sources: CountSchema,
+  models: z.record(z.string(), RunTokenUsageSchema),
+});
+
 export const RunSnapshotSchema = z.strictObject({
   id: IdSchema,
   status: z.enum(RUN_LIFECYCLE_STATUSES),
   phase: z.enum(RUN_PHASES).optional(),
   stats: RunStatsSchema,
-  timings: z.strictObject({
-    queued: CountSchema.optional(),
-    researching: CountSchema.optional(),
-    synthesizing: CountSchema.optional(),
-    verifying: CountSchema.optional(),
-  }),
-  coverage: z.strictObject({
-    requiredQuestions: CountSchema,
-    covered: CountSchema,
-    partial: CountSchema,
-    missing: CountSchema,
-  }),
-  usage: RunTokenUsageSchema.extend({
-    reportedCostUsd: z.number().nonnegative(),
-    estimatedCostUsd: z.number().nonnegative(),
-    pendingReservationCostUsd: z.number().nonnegative(),
-    sources: CountSchema,
-    models: z.record(z.string(), RunTokenUsageSchema),
-  }),
+  timings: RunTimingsSchema,
+  coverage: RunCoverageSchema,
+  usage: RunUsageSchema,
   ...RunParamsSchema.shape,
   limits: RunLimitsSchema,
   deadlineAt: ISODateTimeSchema.nullable(),

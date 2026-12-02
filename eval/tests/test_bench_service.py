@@ -21,7 +21,17 @@ EVAL = batch.EVAL
 SERVICE = ["bun", "--no-env-file", "run", str(EVAL / "bench" / "service.ts")]
 READY_SECONDS = 200
 RETRIEVAL = "The fixture adapters of modegolden. No retrieval provider."
-CHARGED = {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35}
+# Each answer of a run states `usage` (T096). In the fixture mode each provider call states its charge, so the known
+# charge of a run at its end is `estimatedCostUsd` of its `usage`. No call is then in flight, and no charge is uncertain.
+KNOWN_USD = {"d-0": 0.004336, "d-1": 0.003237, "d-2": 0.002138}
+RESERVATION_USD = 0.35
+# The coverage of the plan of each run at its end, and the stages that each run entered.
+COVERAGE = {
+    "d-0": {"requiredQuestions": 2, "covered": 1, "partial": 0, "missing": 1},
+    "d-1": {"requiredQuestions": 1, "covered": 1, "partial": 0, "missing": 0},
+    "d-2": {"requiredQuestions": 1, "covered": 0, "partial": 0, "missing": 1},
+}
+STAGES = {"d-0": ["queued", "researching", "synthesizing", "verifying"], "d-1": ["queued", "researching", "synthesizing", "verifying"], "d-2": ["queued", "researching", "synthesizing"]}
 
 
 def postgres_available() -> bool:
@@ -122,9 +132,14 @@ class ServiceBatchTests(unittest.TestCase):
             self.assertEqual(sidecar["run_status"], result["run_status"])
             self.assertEqual(sidecar["limits"], {"maxBranches": 16, "maxSearchRequests": 24, "researchDeadlineMs": 8000, "maxCostUsd": 0.35, "maxWallClockMs": 60000})
             self.assertEqual(sidecar["stop"], None)
-            self.assertIsNone(sidecar["usage"])
-            # The API of this build states no `usage`, so the charge of each run is not known.
-            self.assertEqual(result["spend"], CHARGED)
+            # The answer states `usage`, `timings` and `coverage` of the run, and the sidecar keeps them.
+            usage = sidecar["usage"]
+            known = KNOWN_USD[result["id"]]
+            self.assertEqual((usage["estimatedCostUsd"], usage["pendingReservationCostUsd"], usage["uncertainCostUsd"]), (known, 0, 0))
+            self.assertEqual(sidecar["coverage"], COVERAGE[result["id"]])
+            self.assertEqual(list(sidecar["timings"]), STAGES[result["id"]])
+            # The runner reports the charge that `usage` states. The reservation is no longer a charge that is not known.
+            self.assertEqual(result["spend"], {"known_usd": known, "unknown_usd": 0.0, "reservation_usd": RESERVATION_USD})
             lines = [json.loads(line) for line in (output / batch.REPORTS / "draco" / f"{result['id']}.progress.jsonl").read_text(encoding="utf-8").splitlines()]
             types = [line["type"] for line in lines if "type" in line]
             self.assertEqual((types[0], types[-1]), ("run.started", "run.terminal"))
@@ -139,8 +154,9 @@ class ServiceBatchTests(unittest.TestCase):
             self.assertIn("report.completed", types)
         self.assertEqual((results[2]["report"], self.sidecar(output, results[2]["id"])["verification_status"]), (None, None))
         spend = summary["research"]["spend"]
-        self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"]), (0.0, 1.05, 3))
-        self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["ok"]), (1.05, 4.95, False))
+        # The charges of the three runs are known: 0.004336 + 0.003237 + 0.002138. The budget of 6.00 USD loses that sum.
+        self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"]), (0.009711, 0.0, 0))
+        self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["ok"]), (0.0, 5.990289, False))
         self.assertEqual([(entry["task"], entry["status"], entry["reason"] == result["reason"]) for entry, result in zip(summary["unfinished"], results)], [("draco:d-0", "partial", True), ("draco:d-1", "partial", True), ("draco:d-2", "failed", True)])
         run = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
         self.assertEqual((run["system"]["api_origin"], run["system"]["openapi_version"], run["writer_label"], run["writer_mode"]), (origin, "1.0.0", "operations", "default"))

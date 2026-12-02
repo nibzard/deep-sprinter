@@ -18,7 +18,7 @@ import {
 import type { FindingCard, SourceSnapshot, Visual } from '../src/research/evidence/index';
 import type { ReportArtifact } from '../src/research/reports/index';
 import type { RunCapabilities, RunLimits } from '../src/research/runs/index';
-import type { CreateRunInput, RunCursor, RunEvent, RunEventPayload, RunParams, RunSnapshot } from '../src/service/index';
+import type { CreateRunInput, RunCoverage, RunCursor, RunEvent, RunEventPayload, RunParams, RunSnapshot, RunTimings, RunUsage } from '../src/service/index';
 import {
   CONTRACT_ISSUE_REASONS,
   ContractValidationError,
@@ -51,7 +51,10 @@ import {
   RunEventSchema,
   RunLimitsSchema,
   RunParamsSchema,
+  RunCoverageSchema,
   RunSnapshotSchema,
+  RunTimingsSchema,
+  RunUsageSchema,
   SourceSnapshotSchema,
   VisualSchema,
 } from '../src/service/validation/schemas';
@@ -102,6 +105,10 @@ type ReportArtifactParity = ExpectTrue<Parity<z.output<typeof ReportArtifactSche
 type RunParamsParity = ExpectTrue<Parity<z.output<typeof RunParamsSchema>, RunParams>>;
 // The snapshot also returns the limits in force for the run (`limits` of `ResearchRun`).
 type RunLimitsParity = ExpectTrue<Parity<z.output<typeof RunLimitsSchema>, RunLimits>>;
+// The snapshot also returns the stage times, the coverage of the plan and the usage (`timings`, `coverage` and `usage` of `ResearchRun`).
+type RunTimingsParity = ExpectTrue<Parity<z.output<typeof RunTimingsSchema>, RunTimings>>;
+type RunCoverageParity = ExpectTrue<Parity<z.output<typeof RunCoverageSchema>, RunCoverage>>;
+type RunUsageParity = ExpectTrue<Parity<z.output<typeof RunUsageSchema>, RunUsage>>;
 type RunSnapshotParity = ExpectTrue<Parity<z.output<typeof RunSnapshotSchema>, RunSnapshot>>;
 type RunEventPayloadParity = ExpectTrue<Parity<z.output<typeof RunEventPayloadSchema>, RunEventPayload>>;
 type RunEventParity = ExpectTrue<Parity<z.output<typeof RunEventSchema>, RunEvent>>;
@@ -394,6 +401,7 @@ const REJECTIONS: Rejection[] = [
   { name: 'a snapshot with a negative elapsed time', schema: RunSnapshotSchema, input: snapshot({ timings: { queued: -1 } }), path: 'timings.queued', reason: 'too_small' },
   { name: 'a snapshot with a negative reported cost', schema: RunSnapshotSchema, input: snapshotUsage({ reportedCostUsd: -0.001 }), path: 'usage.reportedCostUsd', reason: 'too_small' },
   { name: 'a snapshot with a negative estimated cost', schema: RunSnapshotSchema, input: snapshotUsage({ estimatedCostUsd: -0.000_1 }), path: 'usage.estimatedCostUsd', reason: 'too_small' },
+  { name: 'a snapshot with a negative uncertain charge', schema: RunSnapshotSchema, input: snapshotUsage({ uncertainCostUsd: -0.000_5 }), path: 'usage.uncertainCostUsd', reason: 'too_small' },
   { name: 'a snapshot with a negative pending reservation', schema: RunSnapshotSchema, input: snapshotUsage({ pendingReservationCostUsd: -0.002 }), path: 'usage.pendingReservationCostUsd', reason: 'too_small' },
   { name: 'a snapshot with a negative count of the questions without an answer', schema: RunSnapshotSchema, input: snapshot({ coverage: { ...runSnapshotFixture.coverage, missing: -1 } }), path: 'coverage.missing', reason: 'too_small' },
   { name: 'a snapshot with a count of the questions without an answer that is not an integer', schema: RunSnapshotSchema, input: snapshot({ coverage: { ...runSnapshotFixture.coverage, missing: 0.5 } }), path: 'coverage.missing', reason: 'invalid_type' },
@@ -466,6 +474,14 @@ const REJECTIONS: Rejection[] = [
   { name: 'a public run without the member for its stop reason', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'stopReason'), path: 'stopReason', reason: 'invalid_value' },
   { name: 'a public run with a status of the lifecycle of the service', schema: ResearchRunSchema, input: apiRun({ status: 'researching' }), path: 'status', reason: 'invalid_value' },
   { name: 'a public run without the limits in force', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'limits'), path: 'limits', reason: 'invalid_type' },
+  // `deadlineAt`, `timings`, `coverage` and `usage` are required members of `ResearchRun`: each answer of a run states them.
+  { name: 'a public run without its deadline', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'deadlineAt'), path: 'deadlineAt', reason: 'invalid_type' },
+  { name: 'a public run without its stage times', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'timings'), path: 'timings', reason: 'invalid_type' },
+  { name: 'a public run with a stage time of an unknown stage', schema: ResearchRunSchema, input: apiRun({ timings: { queued: 0, waiting: 1 } }), path: 'timings', reason: 'unrecognized_keys' },
+  { name: 'a public run without its coverage', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'coverage'), path: 'coverage', reason: 'invalid_type' },
+  { name: 'a public run without its usage', schema: ResearchRunSchema, input: withoutKey(apiRunFixture, 'usage'), path: 'usage', reason: 'invalid_type' },
+  { name: 'a public run without the uncertain charge in its usage', schema: ResearchRunSchema, input: apiRunningRun({ usage: withoutKey(apiRunningRunFixture.usage, 'uncertainCostUsd') }), path: 'usage.uncertainCostUsd', reason: 'invalid_type' },
+  { name: 'a public run with a negative uncertain charge', schema: ResearchRunSchema, input: apiRunningRun({ usage: { ...apiRunningRunFixture.usage, uncertainCostUsd: -0.000_5 } }), path: 'usage.uncertainCostUsd', reason: 'too_small' },
   { name: 'a link of a public run that is not a path of the run', schema: ResearchRunSchema, input: apiRun({ links: { ...apiRunFixture.links, self: 'https://example.org/run' } }), path: 'links.self', reason: 'invalid_format' },
   { name: 'a public run list without the member for the next cursor', schema: ResearchRunListSchema, input: withoutKey(apiRunListFixture, 'nextCursor'), path: 'nextCursor', reason: 'invalid_type' },
   { name: 'a cursor of a page over the length limit', schema: ResearchRunListSchema, input: { data: [], nextCursor: 'x'.repeat(CURSOR_MAX_CHARS + 1) }, path: 'nextCursor', reason: 'too_big' },
@@ -670,7 +686,8 @@ describe('public contract schemas', () => {
           if (!isObject(member)) continue;
           const error = rejectionOf(schema, withMember({ ...member, unexpected: true }));
           const issues = error.issues.map(({ path, reason }) => [path, reason]);
-          const expected = path === 'usage.models' ? ['usage.models.unexpected', 'invalid_type'] : [path, 'unrecognized_keys'];
+          // `usage.models` is a record of the usage of a model. An unknown key there is a value of the wrong type.
+          const expected = path.endsWith('usage.models') ? [`${path}.unexpected`, 'invalid_type'] : [path, 'unrecognized_keys'];
           expect(issues, `key added at "${path || 'the root'}"`).toEqual([expected]);
         }
       });
@@ -1177,36 +1194,45 @@ describe('public contract schemas', () => {
     });
 
     test('the limits in force of a run snapshot agree with the document', () => {
-      // `ResearchRun.limits` is optional in the document until the service computes the limits. Admission computes them.
+      // Admission computes the limits of each run, so `limits` is a required member of `ResearchRun` and of each snapshot.
       expect(schemaMembers(RunLimitsSchema)).toEqual(membersOf(published.RunLimits));
-      expect(Object.keys(resolve(published.ResearchRun).properties)).toContain('limits');
+      expect(resolve(published.ResearchRun).required).toContain('limits');
       expect(RunSnapshotSchema.shape.limits.isOptional()).toBe(false);
     });
 
-    /** The members of `ResearchRun` in the document, as required members, without the members that the HTTP adapter does not send. */
-    function publicRunMembersOfDocument(): string[] {
-      // `deadlineAt`, `timings`, `coverage` and `usage` are optional in the document until the service returns their data.
-      // The adapter sends `limits`, because admission computes them.
-      const waiting = new Set(['coverage?', 'deadlineAt?', 'timings?', 'usage?']);
-      return membersOf(published.ResearchRun)
-        .filter((member) => !waiting.has(member))
-        .map((member) => member.replace(/\?$/, ''));
-    }
+    test('the stage times, the coverage and the usage of a run snapshot agree with the document', () => {
+      expect(schemaMembers(RunTimingsSchema)).toEqual(membersOf(published.RunTimings));
+      expect(schemaMembers(RunCoverageSchema)).toEqual(membersOf(published.RunCoverage));
+      // `uncertainCostUsd` states the charges that are not known, apart from the known charge.
+      expect(schemaMembers(RunUsageSchema)).toEqual(membersOf(published.RunUsage));
+      expect(membersOf(published.RunUsage)).toContain('uncertainCostUsd');
+    });
 
     test('the public run agrees with the document, and its objects are the schemas of the service', () => {
-      expect(schemaMembers(ResearchRunSchema)).toEqual(publicRunMembersOfDocument());
+      // Create, get, list and cancel answer each member of `ResearchRun` from the snapshot of the run. No member is optional.
+      expect(schemaMembers(ResearchRunSchema)).toEqual(membersOf(published.ResearchRun));
+      expect(membersOf(published.ResearchRun).filter((member) => member.endsWith('?'))).toEqual([]);
       expect(schemaMembers(RunStatsSchema)).toEqual(membersOf(published.RunStats));
       expect(schemaMembers(ResearchRunLinksSchema)).toEqual(membersOf(published.ResearchRunLinks));
       // The tests above compare each of these schemas with the document.
       expect(ResearchRunSchema.shape.params).toBe(RunParamsSchema);
       expect(ResearchRunSchema.shape.limits).toBe(RunLimitsSchema);
       expect(ResearchRunSchema.shape.findings.element).toBe(FindingCardSchema);
+      expect(ResearchRunSchema.shape.deadlineAt.unwrap()).toBe(RunSnapshotSchema.shape.deadlineAt.unwrap());
+      expect(ResearchRunSchema.shape.timings).toBe(RunTimingsSchema);
+      expect(ResearchRunSchema.shape.coverage).toBe(RunCoverageSchema);
+      expect(ResearchRunSchema.shape.usage).toBe(RunUsageSchema);
       expect(publicEventOf('run.stats').shape.payload).toBe(RunStatsSchema);
+    });
+
+    test('the example of a run in the document passes the schema of the public run', () => {
+      const example: unknown = openapiDocument.components.examples.ResearchRun.value;
+      expect<unknown>(parseContract(ResearchRunSchema, example)).toEqual(example);
     });
 
     test('the public list, report, source and event page agree with the document', () => {
       expect(schemaMembers(ResearchRunListSchema)).toEqual(membersOf(published.ResearchRunList));
-      expect(schemaMembers(innerOf(ResearchRunListSchema.shape.data))).toEqual(publicRunMembersOfDocument());
+      expect(innerOf(ResearchRunListSchema.shape.data)).toBe(ResearchRunSchema);
       expect(schemaMembers(ResearchRunReportSchema)).toEqual(membersOf(published.ResearchRunReport));
       expect(schemaMembers(SourceSchema)).toEqual(membersOf(published.Source));
       expect(schemaMembers(SourceListSchema)).toEqual(membersOf(published.SourceList));

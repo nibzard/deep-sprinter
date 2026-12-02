@@ -14,7 +14,7 @@ import {
   jsonBody,
   publicEvent,
   publicReport,
-  publicRunOf,
+  publicRun,
   publicSource,
 } from './responses';
 import type { RouteHandlers } from './router';
@@ -47,7 +47,7 @@ export function createRouteHandlers(capabilities: RunCapabilities, stream: Strea
     createRun: async ({ request, principal }) => {
       const input = await readCreateRunInput(request);
       return withService(service, async (research) => {
-        const run = await publicRunOf(research, principal.ownerId, await research.createRun(principal.ownerId, input));
+        const run = publicRun(await research.createRun(principal.ownerId, input));
         return jsonBody(ResearchRunSchema, run, { status: 202, headers: { Location: run.links.self, 'Retry-After': RETRY_AFTER_SECONDS } });
       });
     },
@@ -58,15 +58,14 @@ export function createRouteHandlers(capabilities: RunCapabilities, stream: Strea
       return withService(service, async (research) => {
         // The service checks the shape of the decoded cursor.
         const page = await research.listRuns(principal.ownerId, { limit, ...(cursor === undefined ? {} : { cursor: cursor as RunCursor }) });
-        const data = [];
-        for (const snapshot of page.runs) data.push(await publicRunOf(research, principal.ownerId, snapshot));
+        const data = page.runs.map(publicRun);
         return jsonBody(ResearchRunListSchema, { data, nextCursor: page.nextCursor === null ? null : encodeCursor(page.nextCursor) });
       });
     },
 
     getRun: ({ params, principal }) =>
       withService(service, async (research) =>
-        jsonBody(ResearchRunSchema, await publicRunOf(research, principal.ownerId, await research.getRun(principal.ownerId, params.id))),
+        jsonBody(ResearchRunSchema, publicRun(await research.getRun(principal.ownerId, params.id))),
       ),
 
     deleteRun: ({ params, principal }) =>
@@ -116,7 +115,7 @@ export function createRouteHandlers(capabilities: RunCapabilities, stream: Strea
 
     cancelRun: ({ params, principal }) =>
       withService(service, async (research) =>
-        jsonBody(ResearchRunSchema, await publicRunOf(research, principal.ownerId, await research.cancelRun(principal.ownerId, params.id))),
+        jsonBody(ResearchRunSchema, publicRun(await research.cancelRun(principal.ownerId, params.id))),
       ),
   };
 }

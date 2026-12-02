@@ -54,7 +54,10 @@ export interface RunTokenUsage {
 
 export interface RunUsage extends RunTokenUsage {
   reportedCostUsd: number;
+  /** The known charge of the run: `reportedCostUsd` and the charges that are only estimated. */
   estimatedCostUsd: number;
+  /** The reservation of the calls that reached a provider and stated no charge. The budget of the run counts it. */
+  uncertainCostUsd: number;
   pendingReservationCostUsd: number;
   sources: number;
   models: Record<string, RunTokenUsage>;
