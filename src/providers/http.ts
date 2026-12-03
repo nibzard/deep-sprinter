@@ -1,4 +1,20 @@
+import { text } from '../service/validation/primitives';
 import type { ProviderErrorCode } from './errors';
+
+// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a
+// space at an end, which would change the key.
+const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
+
+/** The key of a hosted provider: 1 to 4,096 visible ASCII characters. */
+export const ApiKeySchema = text(4_096).refine(
+  (value) => VISIBLE_ASCII.test(value),
+  'a value of visible ASCII characters',
+);
+
+/** Whether `value` is a key that `ApiKeySchema` accepts. */
+export function isProviderApiKey(value: string): boolean {
+  return ApiKeySchema.safeParse(value).success;
+}
 
 /**
  * The code for a status of the provider that is not a success (spec.md §7.2). A 429, a 5xx and a 408 can succeed on

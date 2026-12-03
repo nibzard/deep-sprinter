@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SourceSnapshot } from '../research/evidence/index';
+import { hasUnstorableText } from '../research/evidence/text';
 import type { Id } from '../research/runs/index';
 import { ContractValidationError, parseContract, safeParseContract } from '../service/validation/errors';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
@@ -49,14 +50,14 @@ const SOURCE_TITLE = text(CONTRACT_LIMITS.sourceTitleChars);
 const WHITESPACE_RUN = /\s+/gu;
 
 function cutTitle(value: string | null | undefined): string | undefined {
-  if (value === null || value === undefined) return undefined;
+  if (value === null || value === undefined || hasUnstorableText(value)) return undefined;
   const title = startOf(value.replace(WHITESPACE_RUN, ' ').trim(), CONTRACT_LIMITS.sourceTitleChars);
   return safeParseContract(SOURCE_TITLE, title).success ? title : undefined;
 }
 
 /**
  * The title of a page for a source snapshot: the title of the provider, or the host of its link when the provider
- * states none that the contract permits.
+ * states none that the contract permits and the store can keep.
  */
 export function pageTitleOf(
   page: { url: string; title?: string | null },
@@ -150,7 +151,8 @@ export interface SourceSnapshotInput {
 
 /**
  * Makes a source snapshot that passes `SourceSnapshotSchema`. Each link must be an absolute http or https link
- * without credentials. A snapshot is frozen. The content itself stays with the adapter. `contentRef` names where
+ * without credentials. A title with U+0000 or with a lone surrogate becomes the host of the link, because the store
+ * cannot keep that text. A snapshot is frozen. The content itself stays with the adapter. `contentRef` names where
  * the adapter keeps it.
  */
 export function createSourceSnapshot(input: SourceSnapshotInput, site: ProviderCallSite): SourceSnapshot {
@@ -167,7 +169,9 @@ export function createSourceSnapshot(input: SourceSnapshotInput, site: ProviderC
     runId: input.runId,
     url: input.url,
     canonicalUrl,
-    title: input.title,
+    // The store refuses a title with U+0000 or with a lone surrogate. The host of the link is the title then, as when
+    // the provider states no title.
+    title: hasUnstorableText(input.title) ? pageTitleOf({ url: input.url }, 'source.title', site) : input.title,
     retrievedAt: input.retrievedAt,
     ...(input.publishedAt === undefined ? {} : { publishedAt: input.publishedAt }),
     provider: input.provider,

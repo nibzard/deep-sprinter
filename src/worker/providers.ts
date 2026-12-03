@@ -24,6 +24,7 @@ import {
   type TextModel,
   reportWritersOf,
 } from '../providers/index';
+import { isProviderApiKey } from '../providers/http';
 import type { RunPolicy } from '../research/runs/index';
 import type { WorkerProviders } from './jobs';
 import { OPERATIONS_CONFIGURATION } from './settings';
@@ -47,18 +48,24 @@ export function providerModeOf(value: string | undefined): ProviderMode {
 }
 
 /**
- * The key of one adapter of the live mode. An empty key stops the start of the worker, and the error names the
- * variable of the deployment. The value of a key goes to no error.
+ * The key of one adapter of the live mode. A key that is absent, empty or malformed stops the start of the worker,
+ * and the error names the variable of the deployment. The value of a key goes to no error.
+ *
+ * The rule of the form is that of the adapters (`ApiKeySchema`). The worker checks the key before it makes an
+ * adapter, because the error of an adapter names its option and not the variable of the deployment.
  */
-function requiredKey(value: string | undefined, variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY', provider: 'cerebras' | 'parallel'): string {
+function requiredKey(
+  value: string | undefined,
+  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY',
+  provider: 'cerebras' | 'parallel' | 'exa',
+): string {
+  const refused = (message: string): ProviderError =>
+    new ProviderError('adapter_error', { provider, operation: 'configure', detail: variable, sent: false, message });
   if (value === undefined || value === '') {
-    throw new ProviderError('adapter_error', {
-      provider,
-      operation: 'configure',
-      detail: variable,
-      sent: false,
-      message: `${variable} is not set. The live mode of the worker needs the key of the ${provider} provider.`,
-    });
+    throw refused(`${variable} is not set. The live mode of the worker needs the key of the ${provider} provider.`);
+  }
+  if (!isProviderApiKey(value)) {
+    throw refused(`${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`);
   }
   return value;
 }
@@ -145,11 +152,13 @@ function writerPolicyOf(provider: string, model: string): RunPolicy {
  *
  * - The fixture mode makes the fixture adapters. It makes no adapter of a hosted provider. The environment
  *   `production` refuses the mode.
- * - The live mode makes the research model of Cerebras and the search adapter of Parallel. Without a key, the
- *   composition throws `ProviderError` with the code `adapter_error`, the operation `configure` and `sent: false`.
- *   The error names the variable of the key and no value. The caller reports that error when the worker starts.
+ * - The live mode makes the research model of Cerebras and the search adapter of Parallel. Without a key, or with
+ *   a key that has a space, a line end or another character that is not visible ASCII, the composition throws
+ *   `ProviderError` with the code `adapter_error`, the operation `configure` and `sent: false`. The error names the
+ *   variable of the key and no value. The caller reports that error when the worker starts.
  * - With `EXA_API_KEY`, the live mode makes the search adapter of Exa too. Exa is then the complementary provider
- *   of the retrieval policy. Without that key, the policy has one provider and no call switches.
+ *   of the retrieval policy. Without that key, the policy has one provider and no call switches. A key of Exa that
+ *   is present has the rule of the other keys: a malformed key stops the start and names `EXA_API_KEY`.
  * - The live mode makes its report writers with `reportWritersOf` (T024). Without `writerPolicy`, the process offers
  *   the `default` writer on the research model. A policy that names a writer without its adapter is a defect of the
  *   configuration: the function throws `adapter_error` with `sent: false`, as for a missing key.
@@ -204,11 +213,18 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     now,
     ...fetch,
   });
-  // The key of Exa is optional: a deployment can have the default provider only.
+  // The key of Exa is optional: a deployment can have the default provider only. A key that is present has the rule
+  // of the other keys.
   const exa =
     options.exaApiKey === undefined || options.exaApiKey === ''
       ? undefined
-      : createExaSearchProvider({ apiKey: options.exaApiKey, configuration: options.exaConfiguration ?? DOCUMENTED_EXA_CONFIGURATION, ledger, now, ...fetch });
+      : createExaSearchProvider({
+          apiKey: requiredKey(options.exaApiKey, 'EXA_API_KEY', 'exa'),
+          configuration: options.exaConfiguration ?? DOCUMENTED_EXA_CONFIGURATION,
+          ledger,
+          now,
+          ...fetch,
+        });
   // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
   // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
   const textModels = options.textModels ?? {};

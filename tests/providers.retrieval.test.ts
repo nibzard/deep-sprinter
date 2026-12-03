@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { appendBatch, createEvidenceLedger } from '../src/research/evidence/index';
 import { parseContract } from '../src/service/validation/errors';
 import { SourceSnapshotSchema } from '../src/service/validation/schemas';
 import {
@@ -73,6 +74,7 @@ const page = (url: string, snippet: string, extra: Partial<SearchResult> = {}): 
 });
 const PAGES = [page(A_URL, 'Example domains.'), page(B_URL, 'Logical replication restrictions.')];
 const EXA_PAGES = [page(C_URL, 'A highlight of a page.')];
+const SWITCH_ONLY_CODES = ['authentication_failed', 'provider_rejected', 'invalid_response'] as const;
 
 /** The error of a call that the adapter of a test states. */
 const failureOf = (code: ProviderErrorCode, extra: Partial<ProviderErrorOptions> = {}): ProviderError =>
@@ -680,14 +682,11 @@ describe('a new attempt after a failure', () => {
   });
 
   test.each([
-    'provider_rejected',
-    'authentication_failed',
     'invalid_input',
-    'invalid_response',
     'adapter_error',
     'ledger_unavailable',
     'invalid_context',
-  ] as const)('a failure with the code %s gets no new attempt', async (code) => {
+  ] as const)('a local failure with the code %s gets no new attempt', async (code) => {
     const failure = failureOf(code);
     const r = rig({ parallel: [{ error: failure }], exa: [{ results: EXA_PAGES }] });
     const error = await rejectionOf(() => r.policy.retrieve({ query: QUERY }, contextOf(r.clock)));
@@ -695,6 +694,98 @@ describe('a new attempt after a failure', () => {
     expect(r.exa.calls).toHaveLength(0);
     expect(r.budget.calls.map((call) => call.kind)).toEqual(['first']);
     expect(r.clock.waits).toEqual([]);
+  });
+
+  for (const [first, other, purpose] of [
+    ['parallel', 'exa', 'broad'],
+    ['exa', 'parallel', 'semantic'],
+  ] as const) {
+    test.each(SWITCH_ONLY_CODES)(`%s from ${first} switches once to ${other} without a delay`, async (code) => {
+      const failure = failureOf(code, { provider: first, retryAfterMs: 1_000 });
+      const failed = [{ error: failure }];
+      const succeeded = [{ results: EXA_PAGES }];
+      const r = rig(first === 'parallel' ? { parallel: failed, exa: succeeded } : { parallel: succeeded, exa: failed });
+      const outcome = await r.policy.retrieve({ query: QUERY, purpose }, contextOf(r.clock));
+      expect(classesOf(outcome.attempts)).toEqual([
+        [first, 'first', code, 0, undefined, undefined],
+        [other, 'switch', 'succeeded', 0, 1, undefined],
+      ]);
+      expect(r[first].calls).toHaveLength(1);
+      expect(r[other].calls).toEqual(r[first].calls);
+      expect(r.clock.waits).toEqual([]);
+    });
+  }
+
+  test.each(SWITCH_ONLY_CODES)('%s keeps the first error when a switch cannot start', async (code) => {
+    const failure = failureOf(code);
+    const parallel = [{ error: failure }];
+    const noProvider = rig({ parallel, single: true });
+    const noTime = rig({ parallel });
+    const noBudget = rig({ parallel, refused: [false, true] });
+    for (const r of [noProvider, noTime, noBudget]) {
+      const context = r === noTime ? { deadlineMs: r.clock.now() + LIMITS.minAttemptMs - 1 } : {};
+      const error = await rejectionOf(() => r.policy.retrieve({ query: QUERY }, contextOf(r.clock, context)));
+      expect(error).toBe(failure);
+      expect([r.parallel.calls.length, r.exa.calls.length, r.clock.waits.length]).toEqual([1, 0, 0]);
+      expect(r.budget.calls.map(({ kind }) => kind)).toEqual(r === noBudget ? ['first', 'switch'] : ['first']);
+    }
+  });
+
+  // The other provider gets the query one time: when its call fails too, the retrieval ends with the error of that
+  // call, and each provider got one call.
+  for (const [first, other, purpose] of [
+    ['parallel', 'exa', 'broad'],
+    ['exa', 'parallel', 'semantic'],
+  ] as const) {
+    test.each(SWITCH_ONLY_CODES)(`%s from ${first} and a failed switch to ${other} end the retrieval after two calls`, async (code) => {
+      for (const otherCode of ['provider_unavailable', code] as const) {
+        const failure = failureOf(code, { provider: first });
+        const otherFailure = failureOf(otherCode, { provider: other });
+        const failed = [{ error: failure }];
+        const failedToo = [{ error: otherFailure }];
+        const r = rig(first === 'parallel' ? { parallel: failed, exa: failedToo } : { parallel: failedToo, exa: failed });
+        const error = await rejectionOf(() => r.policy.retrieve({ query: QUERY, purpose }, contextOf(r.clock)));
+        expect([otherCode, error]).toEqual([otherCode, otherFailure]);
+        expect([otherCode, r.parallel.calls.length, r.exa.calls.length, r.clock.waits.length]).toEqual([otherCode, 1, 1, 0]);
+        // The budget paid for the first call and for one switch, and for no third call.
+        expect([otherCode, r.budget.calls.map(({ provider, kind }) => [provider, kind])]).toEqual([
+          otherCode,
+          [
+            [first, 'first'],
+            [other, 'switch'],
+          ],
+        ]);
+      }
+    });
+  }
+
+  test.each(SWITCH_ONLY_CODES)('%s at the moment of a cancellation of the caller gets no switch', async (code) => {
+    const clock = fakeClock();
+    const controller = new AbortController();
+    const failure = failureOf(code);
+    const requests: SearchRequest[] = [];
+    // The answer of the provider and the cancellation of the caller arrive together.
+    const racing: SearchProvider = {
+      search: async (request) => {
+        requests.push(request);
+        controller.abort();
+        throw failure;
+      },
+    };
+    const exa = fakeAdapter('exa', clock, [{ results: EXA_PAGES }]);
+    const budget = budgetOf();
+    const policy = createRetrievalPolicy({
+      default: { name: 'parallel', search: racing },
+      complementary: { name: 'exa', search: exa },
+      configuration: DOCUMENTED_RETRIEVAL_CONFIGURATION,
+      reserve: budget.reserve,
+      now: clock.now,
+      sleep: sleepOf(clock),
+    });
+    const error = await rejectionOf(() => policy.retrieve({ query: QUERY }, contextOf(clock, { signal: controller.signal })));
+    // The retrieval ends with the error of the call. The other provider gets no call, and the budget pays for one call.
+    expect(error).toBe(failure);
+    expect([requests.length, exa.calls.length, budget.calls.map(({ kind }) => kind)]).toEqual([1, 0, ['first']]);
   });
 
   test('a cancelled call gets no new attempt', async () => {
@@ -1771,11 +1862,91 @@ describe('the policy with the adapters of Parallel and of Exa', () => {
     ]);
   });
 
-  test('a request that Parallel refuses gets no call to Exa', async () => {
+  test('a request that Parallel refuses switches to Exa', async () => {
     const r = liveRig({ parallel: [recorded('parallel', 'search-422')], exa: [recorded('exa', 'search-success')] });
-    const error = await rejectionOf(() => r.policy.retrieve({ query: QUERY }, liveContext()));
-    expect([error.code, error.provider]).toEqual(['provider_rejected', 'parallel']);
-    expect(r.exaWire.requests).toHaveLength(0);
+    const outcome = await r.policy.retrieve({ query: QUERY }, liveContext());
+    expect(outcome.attempts.map(({ provider, kind, outcome }) => [provider, kind, outcome])).toEqual([
+      ['parallel', 'first', 'provider_rejected'],
+      ['exa', 'switch', 'succeeded'],
+    ]);
+    expect([r.parallelWire.requests.length, r.exaWire.requests.length]).toEqual([1, 1]);
+    expect(await ledgerClasses(r.ledger)).toEqual([
+      ['parallel', 'failed', 'provider_rejected', 'reservation_1'],
+      ['exa', 'succeeded', undefined, 'reservation_2'],
+    ]);
+  });
+
+  // [the answer of the first provider, the step that gives it, the code of the error of its adapter]
+  const REFUSED_ANSWERS: readonly [string, (provider: 'parallel' | 'exa') => WireStep, ProviderErrorCode][] = [
+    ['an answer with the status 401', (provider) => recorded(provider, 'search-401'), 'authentication_failed'],
+    ['an answer with the status 400 or 422', (provider) => recorded(provider, provider === 'parallel' ? 'search-422' : 'search-400'), 'provider_rejected'],
+    ['an answer with a status of success and a body of another form', () => json(200, { results: 'another form' }), 'invalid_response'],
+  ];
+  // Each code of the rule of the switch, through the adapters: the error of the adapter of the first provider has
+  // that code, and the policy sends the same query to the other provider one time.
+  for (const [first, other, purpose] of [
+    ['parallel', 'exa', 'broad'],
+    ['exa', 'parallel', 'semantic'],
+  ] as const) {
+    test.each(REFUSED_ANSWERS)(`with ${first} first, ${'%s'} makes the policy switch to ${other}`, async (_label, stepOf, code) => {
+      const success = recorded(other, 'search-success');
+      const r = liveRig(first === 'parallel' ? { parallel: [stepOf('parallel')], exa: [success] } : { parallel: [success], exa: [stepOf('exa')] });
+      const outcome = await r.policy.retrieve({ query: QUERY, purpose }, liveContext());
+      expect(outcome.attempts.map(({ provider, kind, outcome }) => [provider, kind, outcome])).toEqual([
+        [first, 'first', code],
+        [other, 'switch', 'succeeded'],
+      ]);
+      // Each result of the outcome comes from the other provider.
+      expect([...new Set(outcome.results.map((result) => result.provider))]).toEqual([other]);
+      expect([r.parallelWire.requests.length, r.exaWire.requests.length]).toEqual([1, 1]);
+      expect(await ledgerClasses(r.ledger)).toEqual([
+        [first, 'failed', code, 'reservation_1'],
+        [other, 'succeeded', undefined, 'reservation_2'],
+      ]);
+    });
+  }
+
+  test('the policy reports refusals from both hosted adapters', async () => {
+    const r = liveRig({
+      parallel: [recorded('parallel', 'search-refused-results')],
+      exa: [recorded('exa', 'search-refused-results')],
+    });
+    for (const purpose of ['broad', 'semantic'] as const) {
+      const outcome = await r.policy.retrieve({ query: QUERY, purpose }, liveContext());
+      expect([outcome.results.length, outcome.refused, outcome.duplicates]).toEqual([1, 2, 0]);
+    }
+    expect([r.parallelWire.requests.length, r.exaWire.requests.length]).toEqual([1, 1]);
+  });
+
+  test('both adapters use the host for an unstorable title and keep its passage', async () => {
+    const pages = ['\u0000', '\ud800'].map((character, index) => ({
+      url: `https://docs.example.org/source-${index}`,
+      title: `Title with ${character} inside`,
+      text: `Source passage ${index}.`,
+    }));
+    const r = liveRig({
+      parallel: [json(200, { results: pages.map(({ url, title, text }) => ({ url, title, excerpts: [text] })) })],
+      exa: [json(200, { results: pages.map(({ url, title, text }) => ({ url, title, highlights: [text] })) })],
+    });
+    for (const purpose of ['broad', 'semantic'] as const) {
+      const outcome = await r.policy.retrieve({ query: QUERY, purpose }, liveContext());
+      expect(outcome.results.map(({ title }) => title)).toEqual(['docs.example.org', 'docs.example.org']);
+      const sources = outcome.results.map((result) => ({
+        snapshot: excerptSnapshotOf(result, { runId: RUN_ID, retrievedAt: result.retrievedAt, provider: result.provider }, { provider: result.provider, operation: 'search' }),
+        content: result.snippet,
+      }));
+      const empty = createEvidenceLedger({ runId: RUN_ID, question: QUERY, referenceTime: T0_TEXT });
+      if (!empty.success) throw new Error(empty.error.message);
+      const appended = appendBatch(empty.ledger, {
+        id: 'batch_1',
+        runId: RUN_ID,
+        branchId: 'branch_1',
+        sources,
+        passages: sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content })),
+        candidates: [],
+      });
+      expect(appended).toMatchObject({ success: true, accepted: { sources: 2, passages: 2 }, rejected: [] });
+    }
   });
 
   test('a long query reaches Parallel cut at the limit of its adapter, and Exa with its full text', async () => {

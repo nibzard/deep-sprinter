@@ -3,7 +3,7 @@ import { safeParseContract } from '../../service/validation/errors';
 import { STORE_LIMITS } from '../../service/validation/limits';
 import { ruleIssue, SourceUrlSchema, text } from '../../service/validation/primitives';
 import { ProviderError, type ProviderCallSite } from '../errors';
-import type { SearchResult, UnreadLink } from '../index';
+import type { SearchOutcome, SearchResult, UnreadLink } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
 import { BLANK, canonicalizeUrl, isSourceUrl, pageTitleOf, snippetOfParts, startOf } from '../sources';
 
@@ -205,11 +205,11 @@ export function publicationDateOf(value: string | null | undefined): string | un
 /**
  * The results of a search answer as the port gives them, in the order of the provider. Two pages give no result:
  * one without excerpt text, because the adapter is for excerpts (spec.md §4.4), and one with a link that the contract
- * refuses, because the caller must get no such link. The other results of the answer stay. The provider billed the
- * request, and it gives the same links again for the same query, so a failure of the whole call would only lose the
- * answer.
+ * refuses, because the caller must get no such link. The other results of the answer stay. `refused` has the number
+ * of the pages that give no result. The provider billed the request, and it gives the same links again for the same
+ * query, so a failure of the whole call would only lose the answer.
  */
-export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCallSite): SearchResult[] {
+export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCallSite): SearchOutcome {
   const results: SearchResult[] = [];
   for (const [index, page] of answer.results.entries()) {
     if (!isSourceUrl(page.url)) continue;
@@ -223,7 +223,7 @@ export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCall
       ...(publishedAt === undefined ? {} : { publishedAt }),
     });
   }
-  return results;
+  return { results, refused: answer.results.length - results.length };
 }
 
 export interface PageContent {
@@ -231,18 +231,29 @@ export interface PageContent {
   readonly content: string;
 }
 
+// The markup of an image in an extraction answer of Parallel. The full content of a link of an image is a description
+// that the model of the provider wrote, between `<img>` and `</img>` (the live API on 2026-11-29:
+// `tests/fixtures/parallel/extract-success.json`). The pattern removes that pair, a tag `<img ...>` with no end, and a
+// closing tag with no start. The body of a pair stops at the next `<img`.
+const IMAGE_MARKUP = /<\/img\s*>|<img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>(?:(?:(?!<img(?=[\s/>])).)*?<\/img\s*>)?/gis;
+
 /**
  * The content of one page of an extraction answer: its full content, or its excerpts when it has no full content. Each
  * has at most `pageContentChars` code points: the request asks the provider for that bound, and the adapter cuts a
- * page that the provider states above it. `undefined` when the page has no text, for example because it is scanned.
- * Another source must then close the gap (spec.md §4.4).
+ * page that the provider states above it. The content has no markup of an image.
+ *
+ * `undefined` when the page has no source text, and a snapshot of another source must then close the gap (spec.md
+ * §4.4). A link of an image gives a page whose full content is only a description of the image. That page gives no
+ * snapshot of any type, and `unreadLinksOf` states `no_text` for it.
  */
 export function pageContentOf(page: ParallelExtractPage, pageContentChars: number): PageContent | undefined {
-  const full = page.full_content;
-  if (full !== null && full !== undefined && !BLANK.test(full)) {
-    return { captureType: 'full_content', content: startOf(full, pageContentChars) };
+  const full = page.full_content ?? '';
+  const text = full.replace(IMAGE_MARKUP, '');
+  if (!BLANK.test(text)) {
+    return { captureType: 'full_content', content: startOf(text, pageContentChars) };
   }
-  const snippet = snippetOfParts(page.excerpts);
+  if (text !== full) return undefined;
+  const snippet = snippetOfParts(page.excerpts.map((excerpt) => excerpt.replace(IMAGE_MARKUP, '')));
   return BLANK.test(snippet) ? undefined : { captureType: 'search_excerpt', content: startOf(snippet, pageContentChars) };
 }
 
@@ -296,7 +307,8 @@ export function jsonBodyOf(body: string, site: ProviderCallSite): unknown {
 
 /**
  * The typed status of each link of an extraction request that gave no snapshot (spec.md §4.4). The snapshots are
- * those of the same answer. Each link of the request is the link of a snapshot or is in the result, once.
+ * those of the same answer. Each link of the request is the link of a snapshot or is in the result, once. A page
+ * without source text has `no_text`, also a page whose full content is only a description of an image.
  */
 export function unreadLinksOf(
   answer: ParallelExtractAnswer,
@@ -329,7 +341,8 @@ export function unreadLinksOf(
       unread.push(Object.freeze({ url, status: 'repeated_link' }));
       continue;
     }
-    // The request admitted the link, and the answer states its page. Only a page without text gives no snapshot then.
+    // The request admitted the link, and the answer states its page. Only a page without source text gives no
+    // snapshot then.
     unread.push(Object.freeze({ url, status: pages.has(url) ? 'no_text' : 'missing' }));
   }
   return Object.freeze(unread);
