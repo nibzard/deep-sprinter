@@ -4430,12 +4430,12 @@ describe('the shared pools of the worker', () => {
     // The one wake event of the run names the task of the coordinator: `endTask` publishes that signal in the round
     // that fails the run.
     expect((await wakeEventsOf(run.id)).map((event) => event.payload)).toEqual([{ taskKey: coordinatorTaskKey(run.id, 1) }]);
-    // The dossier has no meaningful evidence, so the run fails before the coordinator admits a task of synthesis, and
-    // the reason is a text for a user.
+    // The deadline stopped the research before it had evidence. The dossier has no meaningful evidence, so the run
+    // fails before the coordinator admits a task of synthesis. The reason states the limit that stopped the research.
     expect((await eventsOf(run.id)).at(-1)).toMatchObject({
       type: 'run.terminal',
       status: 'failed',
-      reason: 'The research found no meaningful evidence, so there is no report.',
+      reason: 'The time limit of the research ended before it found meaningful evidence, so there is no report.',
     });
     expect(tasks.find((task) => task.taskType === 'research.synthesize')).toBeUndefined();
   }, SLOW);
