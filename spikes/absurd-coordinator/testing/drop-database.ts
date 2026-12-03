@@ -2,7 +2,7 @@
 // database of the spike when the owner comment of the database names the operation.
 // Usage: bun run drop-database.ts --server URL --database NAME --owner OWNER
 import pg from "pg";
-import { ADMIN_CONNECT_MS, dropPrivateDatabase, isServerGone } from "./pg";
+import { ADMIN_CONNECT_MS, clientWithErrorListener, dropPrivateDatabase, isServerGone } from "./pg";
 
 function argument(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -17,7 +17,7 @@ if (!server || !database || !owner) {
   process.exit(64);
 }
 
-const client = new pg.Client({ connectionString: server, connectionTimeoutMillis: ADMIN_CONNECT_MS });
+const client = clientWithErrorListener({ connectionString: server, connectionTimeoutMillis: ADMIN_CONNECT_MS });
 try {
   await client.connect();
   await dropPrivateDatabase(client, database, owner);
