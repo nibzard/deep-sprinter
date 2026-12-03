@@ -12,7 +12,9 @@ import {
   consolidate,
   createEvidenceLedger,
   freezeDossier,
+  normalizeClaimText,
   PASSAGE_TEXT_CHARS,
+  recordVerdicts,
   setPlan,
   type ClaimJudgment,
   type ClaimKind,
@@ -25,6 +27,7 @@ import {
   type Relation,
   type SourceCapture,
   type SourceTier,
+  type VerdictInput,
 } from '../src/research/evidence/index';
 import { sameContent } from '../src/research/evidence/internal';
 import {
@@ -111,7 +114,7 @@ const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot'];
+const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot', '0005_evidence_verdicts'];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -168,6 +171,7 @@ const JSON_COLUMNS = [
   'research_artifacts.content',
   'evidence_ledgers.plan',
   'evidence_ledgers.coverage',
+  'evidence_ledgers.verdicts',
   'candidate_evidence_links.judgment',
   'claim_evidence_links.judgment',
   'finding_cards.card',
@@ -376,7 +380,7 @@ async function tablesWith(runId: string, needle: string): Promise<string[]> {
     ['research_artifacts', "coalesce(markdown, '') || coalesce(content::text, '')"],
     [
       'evidence_ledgers',
-      "question || ranking::text || coalesce(plan::text, '') || contradiction_groups::text || coverage::text || unresolved::text || rankings::text",
+      "question || ranking::text || coalesce(plan::text, '') || contradiction_groups::text || coverage::text || unresolved::text || rankings::text || verdicts::text",
     ],
     ['evidence_batches', 'id'],
     [
@@ -888,7 +892,8 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
+    const [first, second, third, fourth, fifth] = readMigrations(MIGRATIONS);
+    expect([first, second, third, fourth, fifth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -897,6 +902,7 @@ describe('the migration runner', () => {
       { id: second.id, checksum: ABSURD_SHA256, execution_ms: expect.any(Number) },
       { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
       { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
+      { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -923,6 +929,7 @@ describe('the migration runner', () => {
       expect(first.stdout).toContain('applied 0001_initial_schema in');
       expect(first.stdout).toContain('applied 0002_absurd_0.5.1 in');
       expect(first.stdout).toContain('applied 0003_provider_attempts_synthesize in');
+      expect(first.stdout).toContain('applied 0005_evidence_verdicts in');
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
@@ -1042,8 +1049,9 @@ describe('the migration runner', () => {
   }, READY_MS + limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
-    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
-    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }, fourth]));
+    const [first, second, third, ...rest] = readMigrations(MIGRATIONS);
+    // The runner refuses a migration without a file before it compares a checksum, so the list names each migration.
+    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }, ...rest]));
     expect(changed.message).toContain('changed after the database applied it');
     // The fault is in the files and not in the database: the runner gives a plain error, and no code of the store.
     expect(changed).not.toBeInstanceOf(PersistenceError);
@@ -4473,5 +4481,79 @@ describe('the adapter of the service port', () => {
     } catch (error) {
       if (error !== ROLLBACK) throw error;
     }
+  });
+
+  it('the operation recordVerdicts stores a verdict of each kind with the ledger, a second delivery changes nothing, and the dossier keeps them', async () => {
+    const service = serviceOn(PostgresRunStore.open(pool));
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-verdicts' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    await service.recordEvidence(id, recordOf(sampleBatch(id)));
+    // The consolidation makes `claim-1` of the toll and `claim-2` of the revenue, with `passage-1` and `passage-2`.
+    let expected = (await service.consolidateEvidence(id)).ledger;
+    const judgment = (label: Relation | undefined, score: number, rest: Record<string, unknown> = {}): ClaimJudgment => ({
+      providerId: 'fixture',
+      modelId: 'judge-1',
+      calibrationVersion: '1',
+      score,
+      ...(label === undefined ? {} : { label }),
+      source: 'decision_provider',
+      ...rest,
+    });
+    const probabilities = { supports: 0.05, contradicts: 0.05, insufficient: 0.9 };
+    const verdicts: VerdictInput[] = [
+      // The relation of a passage to a claim, with the distribution that the judge stated.
+      { kind: 'relation', claim: normalizeClaimText(REVENUE), passageId: 'passage-2', relation: 'insufficient', judgment: judgment('insufficient', 0.9, { probabilities }) },
+      // The comparison of two statements: the two claims stay apart.
+      { kind: 'duplicate', claims: [normalizeClaimText(TOLL), normalizeClaimText(REVENUE)], label: 'distinct', judgment: judgment(undefined, 0.9) },
+      // The screening of a pivotal claim: the relevance and the correctness apart, and the escalation.
+      {
+        kind: 'answer',
+        claim: normalizeClaimText(TOLL),
+        questionId: 'q1',
+        relevance: { label: 'yes', score: 0.98 },
+        correctness: { label: 'no', score: 0.91 },
+        escalation: 'more_retrieval',
+        judgment: judgment(undefined, 0.91, { uncertain: false }),
+      },
+    ];
+    const input = {
+      taskKey: 'verification:1',
+      verdicts: [...verdicts, { kind: 'relation', claim: normalizeClaimText(TOLL), passageId: 'passage-9', relation: 'supports', judgment: judgment('supports', 0.9) }] satisfies VerdictInput[],
+    };
+    // The ledger refuses a verdict that names no stored passage. It stores the other verdicts.
+    const applied = await service.recordVerdicts(id, input);
+    expect([applied.outcome, applied.accepted]).toEqual(['applied', 3]);
+    expect(applied.rejected).toMatchObject([{ path: 'verdicts[3].passageId', code: 'unknown_passage' }]);
+    const recorded = recordVerdicts(expected, { id: input.taskKey, runId: id, verdicts: input.verdicts });
+    if (!recorded.success) throw new Error(recorded.error.message);
+    expected = recorded.ledger;
+    const stored = await loadedLedger(id);
+    expect(sameContent(stored, expected)).toBe(true);
+    expect(stored.verdicts.map(({ id: verdictId, batchId }) => [verdictId, batchId])).toEqual([
+      ['verdict-1', 'verification:1'],
+      ['verdict-2', 'verification:1'],
+      ['verdict-3', 'verification:1'],
+    ]);
+    // A second delivery of the task changes nothing.
+    expect(await service.recordVerdicts(id, input)).toEqual({ outcome: 'duplicate', accepted: 3, rejected: [] });
+
+    // The consolidation reads the verdicts: the claim of the revenue lost its support, and the unresolved list keeps the screening.
+    await service.consolidateEvidence(id);
+    expected = consolidate(expected).ledger;
+    const consolidated = await loadedLedger(id);
+    expect(sameContent(consolidated, expected)).toBe(true);
+    expect(consolidated.claims.find((claim) => claim.id === 'claim-2')?.status).not.toBe('supported');
+    expect(consolidated.unresolved.map(({ description }) => description)).toEqual([`The evidence does not establish that a pivotal claim is correct: "${TOLL}"`]);
+
+    // The frozen dossier keeps the verdicts, and the store refuses a batch after the freeze.
+    await service.stopResearch(id, { reason: 'sufficient' });
+    await service.freezeDossier(id, { stopReason: 'sufficient' });
+    const frozen = freezeDossier(expected, { frozenAt: AT, stopReason: 'sufficient' });
+    if (!frozen.success) throw new Error(frozen.error.message);
+    const dossier = (await loadedLedger(id)).dossier;
+    expect(sameContent(dossier?.verdicts, frozen.ledger.dossier?.verdicts)).toBe(true);
+    expect(dossier?.verdicts[0]?.judgment.probabilities).toEqual(probabilities);
+    expect((await refusal(() => service.recordVerdicts(id, { taskKey: 'verification:2', verdicts }))).code).toBe('dossier_frozen');
   });
 });

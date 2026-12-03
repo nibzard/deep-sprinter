@@ -199,11 +199,13 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   const coordinator: CoordinatorDependencies = {
     store,
     // The loop of the process: its decisions rate a gap when the providers of the process can, it admits as many
-    // branch tasks at one time as the pool of the worker runs, and it estimates a search with the adapter of its purpose.
+    // branch tasks at one time as the pool of the worker runs, it estimates a search with the adapter of its purpose,
+    // and it verifies the evidence when the decisions of the process can judge a claim and a passage.
     loop: options.loop ?? createResearchLoop({
       scoreGaps: providers.decisions?.scoreGap !== undefined || providers.decisions?.scoreGaps !== undefined,
       branchConcurrency: settings.concurrency['research.branch'],
       searchProviders: searchProvidersOf(providers, options.providers?.retrievalConfiguration),
+      verify: providers.decisions?.judgeClaims !== undefined,
     }),
     settings,
     log,

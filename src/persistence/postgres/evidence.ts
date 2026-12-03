@@ -20,6 +20,7 @@ import type {
   SourceSnapshot,
   SourceTier,
   UnresolvedItem,
+  Verdict,
 } from '../../research/evidence/index';
 import { sameContent } from '../../research/evidence/internal';
 import { hasUnstorableText, normalizeClaimText } from '../../research/evidence/text';
@@ -50,6 +51,7 @@ interface StateRow extends QueryResultRow {
   unresolved: readonly UnresolvedItem[];
   rankings: readonly CardRanking[];
   card_versions: Readonly<Record<string, number>>;
+  verdicts: readonly Verdict[];
   dossier: ResearchDossier | null;
 }
 
@@ -134,7 +136,7 @@ interface StoredPositions {
   readonly dossier: ResearchDossier | null;
 }
 
-const STATE_COLUMNS = `question, reference_time, ranking, plan, pending, contradiction_groups, coverage, unresolved, rankings, card_versions`;
+const STATE_COLUMNS = `question, reference_time, ranking, plan, pending, contradiction_groups, coverage, unresolved, rankings, card_versions, verdicts`;
 
 function snapshotOf(row: SourceRow, runId: string): SourceSnapshot {
   return {
@@ -316,6 +318,7 @@ export class EvidenceRepository {
         pending: state.pending,
         sources: records.sources.map((row) => snapshotOf(row, runId)),
         passages: records.passages.map(passageOf),
+        verdicts: state.verdicts,
         candidates: records.candidates.map((row) => ({
           id: row.id,
           batchId: row.batch_id,
@@ -597,9 +600,9 @@ export class EvidenceRepository {
       // 6. The state that has no table of its own.
       await tx.query(
         `insert into evidence_ledgers (run_id, owner_id, question, reference_time, ranking, plan, pending,
-           contradiction_groups, coverage, unresolved, rankings, card_versions, updated_at)
+           contradiction_groups, coverage, unresolved, rankings, card_versions, verdicts, updated_at)
          select r.id, r.owner_id, $3, $4, $5::jsonb, $6::jsonb, $7::boolean, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb,
-           $12::jsonb, clock_timestamp()
+           $12::jsonb, $13::jsonb, clock_timestamp()
          from research_runs r
          where r.id = $2 and ${OWNED_RUN}
          on conflict (run_id) do update set
@@ -613,6 +616,7 @@ export class EvidenceRepository {
            unresolved = excluded.unresolved,
            rankings = excluded.rankings,
            card_versions = excluded.card_versions,
+           verdicts = excluded.verdicts,
            updated_at = clock_timestamp()`,
         [
           tx.owner,
@@ -627,6 +631,7 @@ export class EvidenceRepository {
           JSON.stringify(ledger.unresolved),
           JSON.stringify(ledger.rankings),
           JSON.stringify(ledger.cardVersions),
+          JSON.stringify(ledger.verdicts),
         ],
       );
 

@@ -1650,9 +1650,12 @@ describe('provider adapters', () => {
         snippet:
           'Retrieval adds $0.200 to the shared research subtotal of $0.396, so search and extraction are nearly half of the research cost of an illustrative Deep run.',
         publishedAt: '2026-11-20T09:00:00.000Z',
+        independenceGroup: 'cost-model',
       });
-      // A document without a publication date has no `publishedAt` member.
+      // A document without a publication date has no `publishedAt` member, and one without a group has no `independenceGroup` member.
       expect(Object.keys(results[4]).sort()).toEqual(['snippet', 'title', 'url']);
+      // The roundup is derivative reporting of the cost model, so it shares the group of the cost model.
+      expect(results.map((result) => result.independenceGroup)).toEqual(['cost-model', undefined, 'cost-model', undefined, undefined]);
       expect(await providers.search.search({ query: answerable, maxResults: 2 }, context())).toEqual(results.slice(0, 2));
       // Capital letters and stop words do not change a search.
       expect(await providers.search.search({ query: `  HOW   do ${answerable.toUpperCase()}  ` }, context())).toEqual(results);

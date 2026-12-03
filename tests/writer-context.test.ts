@@ -171,6 +171,7 @@ function dossierOf(claims: readonly ClaimSpec[], patch: Partial<ResearchDossier>
     contradictionGroups: [],
     unresolved: [],
     coverage: [],
+    verdicts: [],
     citations: citationIndexFor(sources),
     stopReason: 'sufficient',
     ...patch,

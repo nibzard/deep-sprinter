@@ -3200,8 +3200,18 @@ describe('the research service', () => {
       // The status `synthesizing` is not in the input of `advanceRun`. The research starts from `researching`, the
       // request `to: 'researching'` selects that start, and the finalize action finds the runs that are in research.
       // The event `run.started` needs the status that the run has before its research starts.
+      // `recordEvidence`, `recordVerdicts` and `setPlan` wake the coordinator while the run is in research only.
       const statuses = [...useCases.matchAll(/'(queued|researching|synthesizing|verifying|completed|partial|failed|cancelled)'/g)].map((match) => match[1]);
-      expect(statuses).toEqual(['synthesizing', 'researching', 'researching', 'researching', 'researching', 'researching', 'queued']);
+      expect(statuses).toEqual([
+        'synthesizing',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'queued',
+      ]);
       // No table of the transitions.
       expect(useCases).not.toMatch(/\bNEXT_STATUSES\b|\bcanTransition\b/);
     });

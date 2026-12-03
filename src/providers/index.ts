@@ -37,6 +37,11 @@ export interface SearchResult {
   title: string;
   snippet: string;
   publishedAt?: string;
+  /**
+   * The independence group that the adapter states for the source (spec.md §4.5). Two sources of one group, for
+   * example a syndicated copy and the source that it copies, are not independent corroboration.
+   */
+  independenceGroup?: string;
 }
 
 /**

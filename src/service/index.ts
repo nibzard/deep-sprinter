@@ -9,6 +9,7 @@ import type {
   PassageInput,
   SourceCapture,
   SourceSnapshot,
+  VerdictInput,
 } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft, VerificationStatus } from '../research/reports/index';
 import type {
@@ -224,6 +225,25 @@ export interface RecordedEvidence {
   rejected: readonly EvidenceRejection[];
 }
 
+/** What one verification task sends: the verdicts that judges made on the claims of the run (spec.md §4.5). */
+export interface RecordVerdictsInput {
+  /**
+   * The key of the verification task that made the verdicts. It is unique in the run. It is the identifier of the
+   * batch of verdicts, so a second delivery of the task changes nothing.
+   */
+  taskKey: string;
+  verdicts: VerdictInput[];
+}
+
+export interface RecordedVerdicts {
+  /** `duplicate`: the ledger applied a batch of verdicts with the identifier before. The ledger does not change. */
+  outcome: 'applied' | 'duplicate';
+  /** The number of verdicts that the ledger accepted. */
+  accepted: number;
+  /** Each verdict that the ledger did not accept, with its location and its code. */
+  rejected: readonly EvidenceRejection[];
+}
+
 export interface SetPlanInput {
   plan: ResearchPlan;
   classification?: IntakeClassification;
@@ -300,6 +320,11 @@ export interface ResearchOperations {
   stopResearch(runId: Id, input: StopResearchInput): Promise<ResearchRun>;
   /** Records the evidence of one branch task. A rejection of one value does not reject the batch. */
   recordEvidence(runId: Id, input: RecordEvidenceInput): Promise<RecordedEvidence>;
+  /**
+   * Records the verdicts of one verification task: the relation of a passage to a claim, the comparison of two
+   * statements, and the screening of a pivotal claim. A rejection of one verdict does not reject the batch.
+   */
+  recordVerdicts(runId: Id, input: RecordVerdictsInput): Promise<RecordedVerdicts>;
   setPlan(runId: Id, input: SetPlanInput): Promise<PlanUpdate>;
   /** Consolidates the ledger and publishes the card events with the ledger in one transaction. */
   consolidateEvidence(runId: Id): Promise<ConsolidationResult>;

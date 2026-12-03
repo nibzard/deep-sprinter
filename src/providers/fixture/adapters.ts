@@ -176,6 +176,7 @@ function toSearchResult(document: FixtureDocumentEntry): SearchResult {
     title: document.title,
     snippet: document.snippet,
     ...(document.publishedAt === undefined ? {} : { publishedAt: document.publishedAt }),
+    ...(document.independenceGroup === undefined ? {} : { independenceGroup: document.independenceGroup }),
   };
 }
 

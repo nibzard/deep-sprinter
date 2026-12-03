@@ -43,3 +43,10 @@ function canonical(value: unknown): string {
 export function sameContent(left: unknown, right: unknown): boolean {
   return canonical(left) === canonical(right);
 }
+
+// The arrays that grow with a run are copies without a freeze. A frozen array costs much more time in the JavaScript
+// engine than a copy, and it iterates more slowly. The type makes the arrays read-only, and the frozen dossier freezes
+// each array.
+export function appended<T>(base: readonly T[], added: readonly T[]): readonly T[] {
+  return added.length === 0 ? base : [...base, ...added];
+}
