@@ -42,12 +42,14 @@ import {
   type RunCursor,
   type RunEventPayload,
   type RunParams,
+  type RunScheduling,
   type RunSnapshot,
   type RunStore,
   type RunUsageReader,
   type RunView,
   type ServiceErrorCode,
   type StoreErrorCode,
+  type StoredTask,
   type TaskState,
 } from '../src/service/index';
 import { parseContract, type ContractIssueReason } from '../src/service/validation/errors';
@@ -252,7 +254,10 @@ interface Rig {
   heal(method: string): void;
 }
 
-function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { cardLimit?: number; usage?: RunUsageReader } = {}): Rig {
+function rig(
+  configuration: DeploymentConfiguration = CONFIGURATION,
+  options: { cardLimit?: number; usage?: RunUsageReader; scheduling?: RunScheduling } = {},
+): Rig {
   let now = Date.parse(AT);
   let count = 0;
   const clock = (): string => new Date(now).toISOString();
@@ -279,6 +284,18 @@ function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { 
 }
 
 let keys = 0;
+
+/** A scheduling that states the first task of a coordinator, and the list of each task that it receives for dispatch. */
+function recordingScheduling(): { scheduling: RunScheduling; dispatched: StoredTask[] } {
+  const dispatched: StoredTask[] = [];
+  const scheduling: RunScheduling = {
+    firstTask: (run) => ({ runId: run.id, taskType: 'research.run', taskKey: `coordinator:${run.id}:1`, attempt: 1, input: { note: 'The first round.' } }),
+    dispatch: async (task) => {
+      dispatched.push(task);
+    },
+  };
+  return { scheduling, dispatched };
+}
 
 /** Creates a run of `OWNER` with the defaults of the request and the values of `patch`. */
 function create(r: Rig, patch: Record<string, unknown> = {}, ownerId: string = OWNER): Promise<RunSnapshot> {
@@ -618,6 +635,33 @@ describe('the research service', () => {
       expect([first.id, second.id]).toEqual(['run_001', 'run_002']);
       expect([first.createdAt, second.createdAt]).toEqual([AT, at(5)]);
     });
+
+    test('a snapshot of the new run that its schema refuses makes no run: the snapshot passes its schema before the commit', async () => {
+      // The cause is a ceiling of the deployment above the range of the integers of the contract. The admission of the
+      // run domain accepts the limit, and the schema of the snapshot refuses it.
+      const UNSAFE: DeploymentConfiguration = { ...CONFIGURATION, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } };
+      const { scheduling, dispatched } = recordingScheduling();
+      const cases: [name: string, options: { scheduling?: RunScheduling }][] = [
+        ['without scheduling', {}],
+        ['with scheduling', { scheduling }],
+      ];
+      for (const [name, options] of cases) {
+        const r = rig(UNSAFE, options);
+        const refusal = await refusalOf(() => create(r, { idempotencyKey: KEY }), name);
+        expect(refusal.code, name).toBe('internal_error');
+        expect(refusal.issues, name).toContainEqual(expect.objectContaining({ path: 'limits.maxWallClockMs', reason: 'too_big' }));
+        // The refusal leaves nothing in the store: no run, no first task of the coordinator, and no dispatch.
+        expect([await r.store.runs.find('run_001'), await r.store.tasks.listOpen(), dispatched], name).toEqual([null, [], []]);
+        // The key made no run. On a deployment with valid ceilings, the same request makes a new run on the same store.
+        const healthy = createResearchService({
+          store: r.store,
+          configuration: CONFIGURATION,
+          identity: { newRunId: () => 'run_healthy', now: () => AT },
+        });
+        const made = await healthy.createRun(OWNER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+        expect([made.id, made.status, made.limits.maxWallClockMs], name).toEqual(['run_healthy', 'queued', RESEARCH_MODE_PRESETS.fast.maxWallClockMs]);
+      }
+    });
   });
 
   describe('the idempotency key', () => {
@@ -641,6 +685,26 @@ describe('the research service', () => {
       r.tick();
       expect(await create(r, { idempotencyKey: KEY })).toEqual({ ...first, timings: { queued: 1_000 } });
       expect(idsOf(await r.service.listRuns(OWNER))).toEqual([first.id]);
+    });
+
+    test('with scheduling, a repeated request admits no task of the coordinator and dispatches nothing', async () => {
+      const input: CreateRunInput = { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY };
+      const { scheduling, dispatched } = recordingScheduling();
+      // The run of the first delivery has its task of the coordinator. The repeated request changes nothing.
+      const r = rig(CONFIGURATION, { scheduling });
+      const first = await r.service.createRun(OWNER, input);
+      r.tick();
+      expect(await r.service.createRun(OWNER, input)).toEqual({ ...first, timings: { queued: 1_000 } });
+      expect(r.calls.filter((call) => call === 'tasks.admit')).toHaveLength(1);
+      expect(dispatched.map((task) => task.runId)).toEqual([first.id]);
+      // The run of the first delivery has no task: a service without scheduling made it. The repeated request makes
+      // no task, and the reconciler of a worker gives the run its coordinator.
+      const alone = rig();
+      const withoutTask = await alone.service.createRun(OWNER, input);
+      alone.tick();
+      const later = createResearchService({ store: alone.store, configuration: CONFIGURATION, scheduling, identity: { newRunId: () => 'run_late', now: () => AT } });
+      expect(await later.createRun(OWNER, input)).toEqual({ ...withoutTask, timings: { queued: 1_000 } });
+      expect([await alone.store.tasks.listOpen(), dispatched.map((task) => task.runId)]).toEqual([[], [first.id]]);
     });
 
     test('a repeated request returns the run as it is now', async () => {

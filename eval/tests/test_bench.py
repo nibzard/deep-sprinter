@@ -21,7 +21,7 @@ import uuid
 from eval.harness import __main__ as cli, batch, grading, runner, scoring
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget
 from eval.harness.client import RUNS, ApiProblem, ApiTransportError, Client
-from eval.tests.api_stub import ApiStub, FAST, DEEP, TERMINAL
+from eval.tests.api_stub import ApiStub, CREATE_PROBLEMS, FAST, DEEP, TERMINAL
 from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, rows_of
 from eval.tests.judge_stub import JudgeStub
 
@@ -995,6 +995,46 @@ class HttpBatchTests(BenchCase):
         self.assertEqual(lost["spend"], {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35})
         self.assertEqual((other["status"], summary["budget"]["unknown_usd"]), ("completed", 0.3505))
         self.assertUnfinished(summary, [("draco:d-0", "research", "failed", "transport")])
+
+    def test_a_problem_of_500_or_above_on_a_create_request_leaves_the_reservation_charged_as_unknown(self):
+        # The service commits the run before it builds its answer. A problem of 500 or above can come after that
+        # commit, so the run of the key of the request can exist.
+        for topic, (code, status, detail) in sorted(CREATE_PROBLEMS.items()):
+            with self.subTest(topic=topic):
+                self.api(delay=0.05)
+                self.dataset([topic])
+                summary, results, output = self.run_batch(concurrency=1)
+                lost = results[0]
+                self.assertEqual((lost["status"], lost["reason"], lost["run_id"], lost["report"]), ("failed", code, None, None))
+                # The charge of the run is not known, so the whole reservation stays charged.
+                self.assertEqual(lost["spend"], {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35})
+                self.assertEqual(
+                    (summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["budget"]["reserved_usd"]),
+                    (0.0, 0.35, 5.65, 0.0),
+                )
+                # The result states that a run can exist with the key of the request.
+                self.assertEqual(
+                    lost["detail"],
+                    f"The API gave a problem of HTTP {status} to the create request. A run can exist with the idempotency key {lost['idempotency_key']}: {code}: {detail}",
+                )
+                # The run exists on the API with the key of the request. The runner does not know its identifier, so
+                # it reads nothing of that run.
+                self.assertEqual(self.stub.keys(), [lost["idempotency_key"]])
+                self.assertEqual(self.stub.run("run_0001")["status"], "queued")
+                self.assertEqual(sum(f"{RUNS}/run_" in path for _, path, *_ in self.stub.requests), 0)
+                self.assertFalse((output / "reports").exists())
+                self.assertUnfinished(summary, [("draco:d-0", "research", "failed", code)])
+
+    def test_a_problem_of_500_on_a_create_request_stops_the_batch_and_its_reservation_stays_charged(self):
+        self.dataset(["create-error", "first question"])
+        summary, results, _ = self.run_batch(concurrency=1)
+        lost, other = results
+        # `internal_error` is a problem of the deployment: the batch admits no other task. The reservation of the
+        # failed task stays charged, and the run that can exist ends at the limits of the service.
+        self.assertEqual((other["status"], other["reason"], other["spend"]), ("not_admitted", "api_error", None))
+        self.assertEqual(other["detail"], "internal_error: Unexpected error")
+        self.assertEqual((len(self.stub.creates()), summary["budget"]["unknown_usd"], summary["budget"]["available_usd"]), (1, 0.35, 5.65))
+        self.assertUnfinished(summary, [("draco:d-0", "research", "failed", "internal_error"), ("draco:d-1", "research", "not_admitted", "api_error")])
 
     def test_a_limit_above_the_reservation_stops_the_run_and_the_batch(self):
         self.stub.enforced_cost = 0.5

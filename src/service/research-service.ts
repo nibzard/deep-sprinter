@@ -311,20 +311,21 @@ class DefaultResearchService {
       const requestHash = requestHashOf(paramsOf(admitted.run));
       const record = { run: admitted.run, idempotencyKey, requestHash };
       const scheduling = this.scheduling;
-      const created =
-        scheduling === undefined
-          ? { ...(await store.runs.create(record)), firstTask: null }
-          : // The run and the record of its first task exist together or not at all (spec.md §4.1). The scheduler states
-            // the task, and the service knows no queue.
-            await store.transaction(async (tx) => {
-              const outcome = await tx.runs.create(record);
-              if (outcome.outcome !== 'created') return { ...outcome, firstTask: null };
-              const intent = scheduling.firstTask(outcome.stored.run);
-              const location = unstorableTextPath(intent.input, 'input');
-              if (location !== null) throw unstorableRefusal(`The input of the task "${intent.taskKey}"`, location);
-              const { task, created: admittedTask } = await tx.tasks.admit(intent);
-              return { ...outcome, firstTask: admittedTask ? task : null };
-            });
+      const created = await store.transaction(async (tx) => {
+        const outcome = await tx.runs.create(record);
+        if (outcome.outcome === 'conflict') return { ...outcome, snapshot: null, firstTask: null };
+        // The snapshot of the answer passes its schema before the commit. A 5xx of this use case then leaves no run
+        // behind that can spend without a client that knows its identifier.
+        const snapshot = this.snapshot(outcome.stored);
+        if (outcome.outcome !== 'created' || scheduling === undefined) return { ...outcome, snapshot, firstTask: null };
+        // The run and the record of its first task exist together or not at all (spec.md §4.1). The scheduler states
+        // the task, and the service knows no queue.
+        const intent = scheduling.firstTask(outcome.stored.run);
+        const location = unstorableTextPath(intent.input, 'input');
+        if (location !== null) throw unstorableRefusal(`The input of the task "${intent.taskKey}"`, location);
+        const { task, created: admittedTask } = await tx.tasks.admit(intent);
+        return { ...outcome, snapshot, firstTask: admittedTask ? task : null };
+      });
       if (created.outcome === 'conflict') {
         throw new ServiceError(
           'idempotency_conflict',
@@ -334,7 +335,7 @@ class DefaultResearchService {
       // The queue receives the task after the commit. The run exists, so a start that fails is no error of this use
       // case: the record of the task stays, and the reconciler of a worker sends it.
       if (created.firstTask !== null) await scheduling?.dispatch(created.firstTask).catch(() => undefined);
-      return this.snapshot(created.stored);
+      return created.snapshot;
     });
   }
 

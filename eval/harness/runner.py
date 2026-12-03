@@ -324,11 +324,18 @@ def _research(client: Client, entry, position: int, plan: Plan, *, batch_id: str
     try:
         created = client.create_run(request, key)
     except ApiProblem as problem:
-        # The service made no run, so nothing was spent.
-        admission.release()
+        detail = problem.detail
+        if problem.status >= 500:
+            # The service commits the run before it builds its answer, so a problem of 500 or above can come after the
+            # commit. The limits of that run bound its spend.
+            admission.settle()
+            detail = f"The API gave a problem of HTTP {problem.status} to the create request. A run can exist with the idempotency key {key}: {problem.code}: {problem.detail}"
+        else:
+            # The service made no run, so nothing was spent.
+            admission.release()
         if scope_of(problem) == "batch":
             stop.stop("api_error", f"{problem.code}: {problem.detail}")
-        return batch.result_of(entry, batch.FAILED, reason=problem.code, detail=problem.detail, spend=admission.spend(), **extra)
+        return batch.result_of(entry, batch.FAILED, reason=problem.code, detail=detail, spend=admission.spend(), **extra)
     except ApiTransportError as error:
         # The create request can have made a run before the answer was lost. The limits of that run bound its spend.
         admission.settle()

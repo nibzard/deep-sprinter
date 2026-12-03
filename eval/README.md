@@ -277,6 +277,14 @@ When the API states that it has no such run (`404 not_found`), the task is `canc
 the reason `deleted`. The runner asks for no report then, and the reservation of the run
 stays charged as not known.
 
+When the create request gets no answer, or a problem with a status of 500 or above, the
+task is `failed`. The service commits the run before it builds its answer, so a run can
+exist with the idempotency key of the request. The runner does not know the identifier of
+that run, so it cannot stop it. The limits of the run end it. For this reason, the
+reservation of the run stays charged as not known, and the detail of the result states the
+key. The reason is `transport` for a lost answer, and the code of the problem for a
+problem. A problem with a status below 500 made no run, so nothing is charged.
+
 `--concurrency` is the number of tasks that run at one time. The default is 4 for `bench`, and 6 for `bench-legacy`.
 
 ### Time limit and interrupt

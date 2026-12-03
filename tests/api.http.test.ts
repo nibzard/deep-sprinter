@@ -438,6 +438,34 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       expect((await r.service.listRuns(CALLER)).runs.map(({ id }) => id)).toEqual([first.id]);
     });
 
+    test('a new run whose snapshot the contract refuses gives 500 internal_error, and the store keeps no run and no key', async () => {
+      // The cause is a ceiling of the deployment above the range of the integers of the contract: the admission accepts
+      // the limit, and the schema of the snapshot refuses it. The service validates the snapshot before the commit, so
+      // the refusal leaves no run that can spend.
+      const r = rig({ ...CONFIGURATION, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } });
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const refused = await r.create(BODY, { 'Idempotency-Key': KEY });
+        expect([refused.status, await problem(refused)]).toEqual([
+          500,
+          { type: `${PROBLEM_TYPE}/internal_error`, title: 'Internal Error', status: 500, detail: 'Unexpected error', instance: RUNS_PATH },
+        ]);
+        expect(logged.mock.calls).toEqual([['API request failed', expect.any(ServiceError)]]);
+        // No run exists after the refusal: the list of the API is empty.
+        expect(await listPage(r)).toEqual({ data: [], nextCursor: null });
+        // The key made no run. A deployment with valid ceilings makes a new run with that key on the same store.
+        const healthy = createResearchService({
+          store: r.store,
+          configuration: CONFIGURATION,
+          identity: { newRunId: () => 'run_healthy', now: () => AT },
+        });
+        const made = await healthy.createRun(CALLER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+        expect([made.id, made.status]).toEqual(['run_healthy', 'queued']);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
     test('an unavailable report writer mode gives 400 harness_unavailable that names the harness that runs here', async () => {
       const r = rig(DEFAULT_ONLY);
       const response = await r.create({ ...BODY, harness: { type: 'massively_parallel', reportWriterMode: 'sota' } });
