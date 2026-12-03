@@ -1,0 +1,6296 @@
+{
+ "version": "calibration-results-v1",
+ "providerId": "jev",
+ "modelId": "jev-latest",
+ "model": "jev-1.14.0",
+ "set": {
+  "file": "eval/calibration/decision-set.v1.json",
+  "sha256": "918a7a6740d024363eabb5f44c382f54f87f379fa8f0a2dddba1a5be8dd76515",
+  "digest": "2a4ece2b80f3f6e147d0e38dcd620349c525f6b582357636abf9aa21452e1fbc",
+  "version": "decision-set-v1",
+  "labeled": 1082,
+  "excluded": 72,
+  "groups": 313
+ },
+ "preregistration": {
+  "file": "eval/calibration/preregistration.md",
+  "sha256": "94e6074e96a438a7556ddbdc6323dd2b2ea8cf4e1fa4ab5bba6e32ed2eedc7d9",
+  "analysis": {
+   "file": "eval/calibration/analysis.ts",
+   "sha256": "114a090810e94da8103299b878956eb4da17e8e6e47fb47e3b4e228e43177592"
+  }
+ },
+ "rule": {
+  "grid": [
+   0.5,
+   0.55,
+   0.6,
+   0.65,
+   0.7,
+   0.75,
+   0.8,
+   0.85,
+   0.9,
+   0.95
+  ],
+  "minCertain": 20,
+  "maxErrorPercent": 5,
+  "ratingErrorLevels": 1.5,
+  "baseline": 0.7,
+  "folds": 5,
+  "interval": "Clopper-Pearson, 95 percent"
+ },
+ "disclosure": "An unplanned live pass ran on 2026-12-03 before the pre-registration. The analysis does not read it. See eval/calibration/preregistration.md.",
+ "answers": [
+  {
+   "file": "eval/calibration/answers/jev-1.14.0.pass-1.json",
+   "form": "adapter",
+   "pass": 1,
+   "sha256": "702670f7466be60121d5d90f50fab12ec12e430da95ce990f7d48518bcecba50",
+   "startedAt": "2026-12-03T05:54:22.243Z",
+   "finishedAt": "2026-12-03T05:55:19.980Z",
+   "groups": 313,
+   "answers": 1154,
+   "latency": {
+    "calls": 305,
+    "items": 798,
+    "p50Ms": 181,
+    "p95Ms": 230,
+    "maxMs": 420,
+    "inputTokens": 399699,
+    "outputTokens": 33965,
+    "chargeMicroUsd": 16937
+   }
+  },
+  {
+   "file": "eval/calibration/answers/jev-1.14.0.pass-2.json",
+   "form": "adapter",
+   "pass": 2,
+   "sha256": "185d3e83d2fdf10a493c861d474a4e052ad3118fa62b06dd37d64233c5d24911",
+   "startedAt": "2026-12-03T05:55:48.136Z",
+   "finishedAt": "2026-12-03T05:56:44.812Z",
+   "groups": 313,
+   "answers": 1154,
+   "latency": {
+    "calls": 305,
+    "items": 798,
+    "p50Ms": 179,
+    "p95Ms": 240,
+    "maxMs": 352,
+    "inputTokens": 399699,
+    "outputTokens": 33963,
+    "chargeMicroUsd": 16937
+   }
+  },
+  {
+   "file": "eval/calibration/answers/jev-1.14.0.backticks.pass-1.json",
+   "form": "backticks",
+   "pass": 1,
+   "sha256": "bf56f0fb7e9db9e949f9275c5c504bea98b96aad72ef2fa1d3fd3d7b9434eb91",
+   "startedAt": "2026-12-03T05:56:44.889Z",
+   "finishedAt": "2026-12-03T05:56:59.652Z",
+   "groups": 75,
+   "answers": 688,
+   "latency": {
+    "calls": 75,
+    "items": 540,
+    "p50Ms": 186,
+    "p95Ms": 257,
+    "maxMs": 407,
+    "inputTokens": 266977,
+    "outputTokens": 19303,
+    "chargeMicroUsd": 11249
+   }
+  },
+  {
+   "file": "eval/calibration/answers/jev-1.14.0.backticks.pass-2.json",
+   "form": "backticks",
+   "pass": 2,
+   "sha256": "9442ae3151c1970694eccb3287ce441f75727a0470a0941d65927b5443c30646",
+   "startedAt": "2026-12-03T05:56:59.736Z",
+   "finishedAt": "2026-12-03T05:57:14.693Z",
+   "groups": 75,
+   "answers": 688,
+   "latency": {
+    "calls": 75,
+    "items": 540,
+    "p50Ms": 194,
+    "p95Ms": 264,
+    "maxMs": 317,
+    "inputTokens": 266977,
+    "outputTokens": 19304,
+    "chargeMicroUsd": 11249
+   }
+  }
+ ],
+ "types": {
+  "classification": {
+   "rows": 43,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 41,
+     "errors": 5
+    },
+    {
+     "threshold": 0.55,
+     "certain": 39,
+     "errors": 3
+    },
+    {
+     "threshold": 0.6,
+     "certain": 39,
+     "errors": 3
+    },
+    {
+     "threshold": 0.65,
+     "certain": 37,
+     "errors": 3
+    },
+    {
+     "threshold": 0.7,
+     "certain": 37,
+     "errors": 3
+    },
+    {
+     "threshold": 0.75,
+     "certain": 33,
+     "errors": 3
+    },
+    {
+     "threshold": 0.8,
+     "certain": 31,
+     "errors": 3
+    },
+    {
+     "threshold": 0.85,
+     "certain": 28,
+     "errors": 2
+    },
+    {
+     "threshold": 0.9,
+     "certain": 26,
+     "errors": 2
+    },
+    {
+     "threshold": 0.95,
+     "certain": 19,
+     "errors": 1
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     null,
+     null,
+     0.55,
+     null,
+     null
+    ],
+    "certain": 7,
+    "errors": 2
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 37,
+       "of": 43,
+       "share": 0.8605
+      },
+      "errorsAmongCertain": {
+       "errors": 3,
+       "certain": 37,
+       "share": 0.0811,
+       "interval": {
+        "low": 0.017,
+        "high": 0.2191
+       }
+      },
+      "errorsAmongAll": {
+       "count": 6,
+       "of": 43,
+       "share": 0.1395
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 5,
+        "of": 8,
+        "share": 0.625
+       },
+       "lookup": {
+        "count": 15,
+        "of": 18,
+        "share": 0.8333
+       },
+       "synthesis": {
+        "count": 8,
+        "of": 10,
+        "share": 0.8
+       }
+      },
+      "minRecall": 0.625,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 37,
+       "of": 43,
+       "share": 0.8605
+      },
+      "errorsAmongCertain": {
+       "errors": 3,
+       "certain": 37,
+       "share": 0.0811,
+       "interval": {
+        "low": 0.017,
+        "high": 0.2191
+       }
+      },
+      "errorsAmongAll": {
+       "count": 6,
+       "of": 43,
+       "share": 0.1395
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 5,
+        "of": 8,
+        "share": 0.625
+       },
+       "lookup": {
+        "count": 15,
+        "of": 18,
+        "share": 0.8333
+       },
+       "synthesis": {
+        "count": 8,
+        "of": 10,
+        "share": 0.8
+       }
+      },
+      "minRecall": 0.625,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 35,
+       "of": 43,
+       "share": 0.814
+      },
+      "errorsAmongCertain": {
+       "errors": 3,
+       "certain": 35,
+       "share": 0.0857,
+       "interval": {
+        "low": 0.018,
+        "high": 0.2306
+       }
+      },
+      "errorsAmongAll": {
+       "count": 5,
+       "of": 43,
+       "share": 0.1163
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 4,
+        "of": 8,
+        "share": 0.5
+       },
+       "lookup": {
+        "count": 15,
+        "of": 18,
+        "share": 0.8333
+       },
+       "synthesis": {
+        "count": 7,
+        "of": 10,
+        "share": 0.7
+       }
+      },
+      "minRecall": 0.5,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 35,
+       "of": 43,
+       "share": 0.814
+      },
+      "errorsAmongCertain": {
+       "errors": 3,
+       "certain": 35,
+       "share": 0.0857,
+       "interval": {
+        "low": 0.018,
+        "high": 0.2306
+       }
+      },
+      "errorsAmongAll": {
+       "count": 5,
+       "of": 43,
+       "share": 0.1163
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 4,
+        "of": 8,
+        "share": 0.5
+       },
+       "lookup": {
+        "count": 15,
+        "of": 18,
+        "share": 0.8333
+       },
+       "synthesis": {
+        "count": 7,
+        "of": 10,
+        "share": 0.7
+       }
+      },
+      "minRecall": 0.5,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "rating": {
+   "rows": 24,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 18,
+     "errors": 1
+    },
+    {
+     "threshold": 0.55,
+     "certain": 17,
+     "errors": 1
+    },
+    {
+     "threshold": 0.6,
+     "certain": 17,
+     "errors": 1
+    },
+    {
+     "threshold": 0.65,
+     "certain": 16,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 16,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 15,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 15,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 15,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 15,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 11,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "certain": 0,
+    "errors": 0
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 16,
+       "of": 24,
+       "share": 0.6667
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 16,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2059
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 24,
+       "share": 0.0417
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 2,
+        "of": 9,
+        "share": 0.2222
+       },
+       "3": {
+        "count": 3,
+        "of": 3,
+        "share": 1
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0.2222,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 16,
+       "of": 24,
+       "share": 0.6667
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 16,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2059
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 24,
+       "share": 0.0417
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 2,
+        "of": 9,
+        "share": 0.2222
+       },
+       "3": {
+        "count": 3,
+        "of": 3,
+        "share": 1
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0.2222,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 16,
+       "of": 24,
+       "share": 0.6667
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 16,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2059
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 24,
+       "share": 0
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 2,
+        "of": 9,
+        "share": 0.2222
+       },
+       "3": {
+        "count": 3,
+        "of": 3,
+        "share": 1
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0.2222,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 16,
+       "of": 24,
+       "share": 0.6667
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 16,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2059
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 24,
+       "share": 0
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 2,
+        "of": 9,
+        "share": 0.2222
+       },
+       "3": {
+        "count": 3,
+        "of": 3,
+        "share": 1
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0.2222,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "intent": {
+   "rows": 43,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 43,
+     "errors": 7
+    },
+    {
+     "threshold": 0.55,
+     "certain": 42,
+     "errors": 6
+    },
+    {
+     "threshold": 0.6,
+     "certain": 42,
+     "errors": 6
+    },
+    {
+     "threshold": 0.65,
+     "certain": 40,
+     "errors": 4
+    },
+    {
+     "threshold": 0.7,
+     "certain": 39,
+     "errors": 4
+    },
+    {
+     "threshold": 0.75,
+     "certain": 39,
+     "errors": 4
+    },
+    {
+     "threshold": 0.8,
+     "certain": 37,
+     "errors": 2
+    },
+    {
+     "threshold": 0.85,
+     "certain": 34,
+     "errors": 2
+    },
+    {
+     "threshold": 0.9,
+     "certain": 33,
+     "errors": 2
+    },
+    {
+     "threshold": 0.95,
+     "certain": 26,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.95,
+    "certain": 26,
+    "errors": 0
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.95,
+    "certain": 26,
+    "errors": 0
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.95,
+     0.95,
+     0.65,
+     0.95,
+     0.95
+    ],
+    "certain": 30,
+    "errors": 3
+   },
+   "threshold": 0.95,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.95,
+      "coverage": {
+       "count": 26,
+       "of": 43,
+       "share": 0.6047
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 43,
+       "share": 0.1628
+      },
+      "recall": {
+       "comparison": {
+        "count": 4,
+        "of": 7,
+        "share": 0.5714
+       },
+       "extraction": {
+        "count": 4,
+        "of": 8,
+        "share": 0.5
+       },
+       "lookup": {
+        "count": 11,
+        "of": 18,
+        "share": 0.6111
+       },
+       "synthesis": {
+        "count": 7,
+        "of": 10,
+        "share": 0.7
+       }
+      },
+      "minRecall": 0.5,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 39,
+       "of": 43,
+       "share": 0.907
+      },
+      "errorsAmongCertain": {
+       "errors": 4,
+       "certain": 39,
+       "share": 0.1026,
+       "interval": {
+        "low": 0.0287,
+        "high": 0.2422
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 43,
+       "share": 0.1628
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 5,
+        "of": 8,
+        "share": 0.625
+       },
+       "lookup": {
+        "count": 16,
+        "of": 18,
+        "share": 0.8889
+       },
+       "synthesis": {
+        "count": 8,
+        "of": 10,
+        "share": 0.8
+       }
+      },
+      "minRecall": 0.625,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.95,
+      "coverage": {
+       "count": 26,
+       "of": 43,
+       "share": 0.6047
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 43,
+       "share": 0.1628
+      },
+      "recall": {
+       "comparison": {
+        "count": 4,
+        "of": 7,
+        "share": 0.5714
+       },
+       "extraction": {
+        "count": 4,
+        "of": 8,
+        "share": 0.5
+       },
+       "lookup": {
+        "count": 11,
+        "of": 18,
+        "share": 0.6111
+       },
+       "synthesis": {
+        "count": 7,
+        "of": 10,
+        "share": 0.7
+       }
+      },
+      "minRecall": 0.5,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 40,
+       "of": 43,
+       "share": 0.9302
+      },
+      "errorsAmongCertain": {
+       "errors": 4,
+       "certain": 40,
+       "share": 0.1,
+       "interval": {
+        "low": 0.0279,
+        "high": 0.2366
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 43,
+       "share": 0.1628
+      },
+      "recall": {
+       "comparison": {
+        "count": 6,
+        "of": 7,
+        "share": 0.8571
+       },
+       "extraction": {
+        "count": 5,
+        "of": 8,
+        "share": 0.625
+       },
+       "lookup": {
+        "count": 17,
+        "of": 18,
+        "share": 0.9444
+       },
+       "synthesis": {
+        "count": 8,
+        "of": 10,
+        "share": 0.8
+       }
+      },
+      "minRecall": 0.625,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "complexity": {
+   "rows": 55,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 55,
+     "errors": 11
+    },
+    {
+     "threshold": 0.55,
+     "certain": 53,
+     "errors": 10
+    },
+    {
+     "threshold": 0.6,
+     "certain": 52,
+     "errors": 10
+    },
+    {
+     "threshold": 0.65,
+     "certain": 48,
+     "errors": 7
+    },
+    {
+     "threshold": 0.7,
+     "certain": 45,
+     "errors": 5
+    },
+    {
+     "threshold": 0.75,
+     "certain": 42,
+     "errors": 5
+    },
+    {
+     "threshold": 0.8,
+     "certain": 42,
+     "errors": 5
+    },
+    {
+     "threshold": 0.85,
+     "certain": 40,
+     "errors": 4
+    },
+    {
+     "threshold": 0.9,
+     "certain": 33,
+     "errors": 4
+    },
+    {
+     "threshold": 0.95,
+     "certain": 24,
+     "errors": 2
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.95,
+     null,
+     null,
+     null,
+     null
+    ],
+    "certain": 4,
+    "errors": 1
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 45,
+       "of": 55,
+       "share": 0.8182
+      },
+      "errorsAmongCertain": {
+       "errors": 5,
+       "certain": 45,
+       "share": 0.1111,
+       "interval": {
+        "low": 0.0371,
+        "high": 0.2405
+       }
+      },
+      "errorsAmongAll": {
+       "count": 11,
+       "of": 55,
+       "share": 0.2
+      },
+      "recall": {
+       "complex": {
+        "count": 11,
+        "of": 12,
+        "share": 0.9167
+       },
+       "moderate": {
+        "count": 13,
+        "of": 25,
+        "share": 0.52
+       },
+       "simple": {
+        "count": 16,
+        "of": 18,
+        "share": 0.8889
+       }
+      },
+      "minRecall": 0.52,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 45,
+       "of": 55,
+       "share": 0.8182
+      },
+      "errorsAmongCertain": {
+       "errors": 5,
+       "certain": 45,
+       "share": 0.1111,
+       "interval": {
+        "low": 0.0371,
+        "high": 0.2405
+       }
+      },
+      "errorsAmongAll": {
+       "count": 11,
+       "of": 55,
+       "share": 0.2
+      },
+      "recall": {
+       "complex": {
+        "count": 11,
+        "of": 12,
+        "share": 0.9167
+       },
+       "moderate": {
+        "count": 13,
+        "of": 25,
+        "share": 0.52
+       },
+       "simple": {
+        "count": 16,
+        "of": 18,
+        "share": 0.8889
+       }
+      },
+      "minRecall": 0.52,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 45,
+       "of": 55,
+       "share": 0.8182
+      },
+      "errorsAmongCertain": {
+       "errors": 5,
+       "certain": 45,
+       "share": 0.1111,
+       "interval": {
+        "low": 0.0371,
+        "high": 0.2405
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 55,
+       "share": 0.2182
+      },
+      "recall": {
+       "complex": {
+        "count": 11,
+        "of": 12,
+        "share": 0.9167
+       },
+       "moderate": {
+        "count": 13,
+        "of": 25,
+        "share": 0.52
+       },
+       "simple": {
+        "count": 16,
+        "of": 18,
+        "share": 0.8889
+       }
+      },
+      "minRecall": 0.52,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 45,
+       "of": 55,
+       "share": 0.8182
+      },
+      "errorsAmongCertain": {
+       "errors": 5,
+       "certain": 45,
+       "share": 0.1111,
+       "interval": {
+        "low": 0.0371,
+        "high": 0.2405
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 55,
+       "share": 0.2182
+      },
+      "recall": {
+       "complex": {
+        "count": 11,
+        "of": 12,
+        "share": 0.9167
+       },
+       "moderate": {
+        "count": 13,
+        "of": 25,
+        "share": 0.52
+       },
+       "simple": {
+        "count": 16,
+        "of": 18,
+        "share": 0.8889
+       }
+      },
+      "minRecall": 0.52,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "retrieval_route": {
+   "rows": 47,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 30,
+     "errors": 5
+    },
+    {
+     "threshold": 0.55,
+     "certain": 24,
+     "errors": 2
+    },
+    {
+     "threshold": 0.6,
+     "certain": 18,
+     "errors": 2
+    },
+    {
+     "threshold": 0.65,
+     "certain": 15,
+     "errors": 1
+    },
+    {
+     "threshold": 0.7,
+     "certain": 12,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 11,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 10,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 6,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 6,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 4,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.55,
+     null,
+     null,
+     null,
+     null
+    ],
+    "certain": 3,
+    "errors": 1
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 12,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2646
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "recall": {
+       "extract": {
+        "count": 4,
+        "of": 13,
+        "share": 0.3077
+       },
+       "search_deep": {
+        "count": 7,
+        "of": 11,
+        "share": 0.6364
+       },
+       "search_fast": {
+        "count": 1,
+        "of": 23,
+        "share": 0.0435
+       }
+      },
+      "minRecall": 0.0435,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 12,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2646
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "recall": {
+       "extract": {
+        "count": 4,
+        "of": 13,
+        "share": 0.3077
+       },
+       "search_deep": {
+        "count": 7,
+        "of": 11,
+        "share": 0.6364
+       },
+       "search_fast": {
+        "count": 1,
+        "of": 23,
+        "share": 0.0435
+       }
+      },
+      "minRecall": 0.0435,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 12,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2646
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "recall": {
+       "extract": {
+        "count": 4,
+        "of": 13,
+        "share": 0.3077
+       },
+       "search_deep": {
+        "count": 7,
+        "of": 11,
+        "share": 0.6364
+       },
+       "search_fast": {
+        "count": 1,
+        "of": 23,
+        "share": 0.0435
+       }
+      },
+      "minRecall": 0.0435,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 12,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2646
+       }
+      },
+      "errorsAmongAll": {
+       "count": 12,
+       "of": 47,
+       "share": 0.2553
+      },
+      "recall": {
+       "extract": {
+        "count": 4,
+        "of": 13,
+        "share": 0.3077
+       },
+       "search_deep": {
+        "count": 7,
+        "of": 11,
+        "share": 0.6364
+       },
+       "search_fast": {
+        "count": 1,
+        "of": 23,
+        "share": 0.0435
+       }
+      },
+      "minRecall": 0.0435,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "source_relevance": {
+   "rows": 136,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 136,
+     "errors": 10
+    },
+    {
+     "threshold": 0.55,
+     "certain": 130,
+     "errors": 8
+    },
+    {
+     "threshold": 0.6,
+     "certain": 125,
+     "errors": 6
+    },
+    {
+     "threshold": 0.65,
+     "certain": 120,
+     "errors": 4
+    },
+    {
+     "threshold": 0.7,
+     "certain": 113,
+     "errors": 3
+    },
+    {
+     "threshold": 0.75,
+     "certain": 108,
+     "errors": 3
+    },
+    {
+     "threshold": 0.8,
+     "certain": 100,
+     "errors": 3
+    },
+    {
+     "threshold": 0.85,
+     "certain": 94,
+     "errors": 2
+    },
+    {
+     "threshold": 0.9,
+     "certain": 75,
+     "errors": 1
+    },
+    {
+     "threshold": 0.95,
+     "certain": 56,
+     "errors": 1
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.6,
+    "certain": 125,
+    "errors": 6
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.6,
+    "certain": 124,
+    "errors": 4
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.65,
+     0.6,
+     0.6,
+     0.55,
+     0.65
+    ],
+    "certain": 125,
+    "errors": 6
+   },
+   "threshold": 0.6,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.6,
+      "coverage": {
+       "count": 125,
+       "of": 136,
+       "share": 0.9191
+      },
+      "errorsAmongCertain": {
+       "errors": 6,
+       "certain": 125,
+       "share": 0.048,
+       "interval": {
+        "low": 0.0178,
+        "high": 0.1015
+       }
+      },
+      "errorsAmongAll": {
+       "count": 10,
+       "of": 136,
+       "share": 0.0735
+      },
+      "recall": {
+       "no": {
+        "count": 38,
+        "of": 39,
+        "share": 0.9744
+       },
+       "yes": {
+        "count": 81,
+        "of": 97,
+        "share": 0.8351
+       }
+      },
+      "minRecall": 0.8351,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 113,
+       "of": 136,
+       "share": 0.8309
+      },
+      "errorsAmongCertain": {
+       "errors": 3,
+       "certain": 113,
+       "share": 0.0265,
+       "interval": {
+        "low": 0.0055,
+        "high": 0.0756
+       }
+      },
+      "errorsAmongAll": {
+       "count": 10,
+       "of": 136,
+       "share": 0.0735
+      },
+      "recall": {
+       "no": {
+        "count": 38,
+        "of": 39,
+        "share": 0.9744
+       },
+       "yes": {
+        "count": 72,
+        "of": 97,
+        "share": 0.7423
+       }
+      },
+      "minRecall": 0.7423,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.6,
+      "coverage": {
+       "count": 124,
+       "of": 136,
+       "share": 0.9118
+      },
+      "errorsAmongCertain": {
+       "errors": 4,
+       "certain": 124,
+       "share": 0.0323,
+       "interval": {
+        "low": 0.0089,
+        "high": 0.0805
+       }
+      },
+      "errorsAmongAll": {
+       "count": 11,
+       "of": 136,
+       "share": 0.0809
+      },
+      "recall": {
+       "no": {
+        "count": 38,
+        "of": 39,
+        "share": 0.9744
+       },
+       "yes": {
+        "count": 82,
+        "of": 97,
+        "share": 0.8454
+       }
+      },
+      "minRecall": 0.8454,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 113,
+       "of": 136,
+       "share": 0.8309
+      },
+      "errorsAmongCertain": {
+       "errors": 4,
+       "certain": 113,
+       "share": 0.0354,
+       "interval": {
+        "low": 0.0097,
+        "high": 0.0882
+       }
+      },
+      "errorsAmongAll": {
+       "count": 11,
+       "of": 136,
+       "share": 0.0809
+      },
+      "recall": {
+       "no": {
+        "count": 38,
+        "of": 39,
+        "share": 0.9744
+       },
+       "yes": {
+        "count": 71,
+        "of": 97,
+        "share": 0.732
+       }
+      },
+      "minRecall": 0.732,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "primary_source_likelihood": {
+   "rows": 142,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 142,
+     "errors": 29
+    },
+    {
+     "threshold": 0.55,
+     "certain": 124,
+     "errors": 20
+    },
+    {
+     "threshold": 0.6,
+     "certain": 104,
+     "errors": 14
+    },
+    {
+     "threshold": 0.65,
+     "certain": 92,
+     "errors": 11
+    },
+    {
+     "threshold": 0.7,
+     "certain": 77,
+     "errors": 7
+    },
+    {
+     "threshold": 0.75,
+     "certain": 65,
+     "errors": 4
+    },
+    {
+     "threshold": 0.8,
+     "certain": 54,
+     "errors": 3
+    },
+    {
+     "threshold": 0.85,
+     "certain": 34,
+     "errors": 2
+    },
+    {
+     "threshold": 0.9,
+     "certain": 15,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 3,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.8,
+     null,
+     null,
+     0.75,
+     null
+    ],
+    "certain": 26,
+    "errors": 3
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 77,
+       "of": 142,
+       "share": 0.5423
+      },
+      "errorsAmongCertain": {
+       "errors": 7,
+       "certain": 77,
+       "share": 0.0909,
+       "interval": {
+        "low": 0.0373,
+        "high": 0.1784
+       }
+      },
+      "errorsAmongAll": {
+       "count": 29,
+       "of": 142,
+       "share": 0.2042
+      },
+      "recall": {
+       "no": {
+        "count": 40,
+        "of": 54,
+        "share": 0.7407
+       },
+       "yes": {
+        "count": 30,
+        "of": 88,
+        "share": 0.3409
+       }
+      },
+      "minRecall": 0.3409,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 77,
+       "of": 142,
+       "share": 0.5423
+      },
+      "errorsAmongCertain": {
+       "errors": 7,
+       "certain": 77,
+       "share": 0.0909,
+       "interval": {
+        "low": 0.0373,
+        "high": 0.1784
+       }
+      },
+      "errorsAmongAll": {
+       "count": 29,
+       "of": 142,
+       "share": 0.2042
+      },
+      "recall": {
+       "no": {
+        "count": 40,
+        "of": 54,
+        "share": 0.7407
+       },
+       "yes": {
+        "count": 30,
+        "of": 88,
+        "share": 0.3409
+       }
+      },
+      "minRecall": 0.3409,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 82,
+       "of": 142,
+       "share": 0.5775
+      },
+      "errorsAmongCertain": {
+       "errors": 7,
+       "certain": 82,
+       "share": 0.0854,
+       "interval": {
+        "low": 0.035,
+        "high": 0.168
+       }
+      },
+      "errorsAmongAll": {
+       "count": 24,
+       "of": 142,
+       "share": 0.169
+      },
+      "recall": {
+       "no": {
+        "count": 42,
+        "of": 54,
+        "share": 0.7778
+       },
+       "yes": {
+        "count": 33,
+        "of": 88,
+        "share": 0.375
+       }
+      },
+      "minRecall": 0.375,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 82,
+       "of": 142,
+       "share": 0.5775
+      },
+      "errorsAmongCertain": {
+       "errors": 7,
+       "certain": 82,
+       "share": 0.0854,
+       "interval": {
+        "low": 0.035,
+        "high": 0.168
+       }
+      },
+      "errorsAmongAll": {
+       "count": 24,
+       "of": 142,
+       "share": 0.169
+      },
+      "recall": {
+       "no": {
+        "count": 42,
+        "of": 54,
+        "share": 0.7778
+       },
+       "yes": {
+        "count": 33,
+        "of": 88,
+        "share": 0.375
+       }
+      },
+      "minRecall": 0.375,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "claim_relation": {
+   "rows": 179,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 179,
+     "errors": 2
+    },
+    {
+     "threshold": 0.55,
+     "certain": 179,
+     "errors": 2
+    },
+    {
+     "threshold": 0.6,
+     "certain": 178,
+     "errors": 1
+    },
+    {
+     "threshold": 0.65,
+     "certain": 177,
+     "errors": 1
+    },
+    {
+     "threshold": 0.7,
+     "certain": 177,
+     "errors": 1
+    },
+    {
+     "threshold": 0.75,
+     "certain": 174,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 174,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 172,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 160,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 141,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.5,
+    "certain": 179,
+    "errors": 2
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.5,
+    "certain": 179,
+    "errors": 1
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "certain": 179,
+    "errors": 2
+   },
+   "threshold": 0.5,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 179,
+       "of": 179,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 2,
+       "certain": 179,
+       "share": 0.0112,
+       "interval": {
+        "low": 0.0014,
+        "high": 0.0398
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 179,
+       "share": 0.0112
+      },
+      "recall": {
+       "contradicts": {
+        "count": 73,
+        "of": 73,
+        "share": 1
+       },
+       "insufficient": {
+        "count": 22,
+        "of": 24,
+        "share": 0.9167
+       },
+       "supports": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       }
+      },
+      "minRecall": 0.9167,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 97,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 177,
+       "of": 179,
+       "share": 0.9888
+      },
+      "errorsAmongCertain": {
+       "errors": 1,
+       "certain": 177,
+       "share": 0.0056,
+       "interval": {
+        "low": 0.0001,
+        "high": 0.0311
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 179,
+       "share": 0.0112
+      },
+      "recall": {
+       "contradicts": {
+        "count": 72,
+        "of": 73,
+        "share": 0.9863
+       },
+       "insufficient": {
+        "count": 22,
+        "of": 24,
+        "share": 0.9167
+       },
+       "supports": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       }
+      },
+      "minRecall": 0.9167,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 97,
+       "share": 0
+      }
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 179,
+       "of": 179,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 1,
+       "certain": 179,
+       "share": 0.0056,
+       "interval": {
+        "low": 0.0001,
+        "high": 0.0307
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 179,
+       "share": 0.0056
+      },
+      "recall": {
+       "contradicts": {
+        "count": 73,
+        "of": 73,
+        "share": 1
+       },
+       "insufficient": {
+        "count": 23,
+        "of": 24,
+        "share": 0.9583
+       },
+       "supports": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       }
+      },
+      "minRecall": 0.9583,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 97,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 177,
+       "of": 179,
+       "share": 0.9888
+      },
+      "errorsAmongCertain": {
+       "errors": 1,
+       "certain": 177,
+       "share": 0.0056,
+       "interval": {
+        "low": 0.0001,
+        "high": 0.0311
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 179,
+       "share": 0.0056
+      },
+      "recall": {
+       "contradicts": {
+        "count": 72,
+        "of": 73,
+        "share": 0.9863
+       },
+       "insufficient": {
+        "count": 22,
+        "of": 24,
+        "share": 0.9167
+       },
+       "supports": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       }
+      },
+      "minRecall": 0.9167,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 97,
+       "share": 0
+      }
+     }
+    }
+   ]
+  },
+  "duplicate_finding": {
+   "rows": 33,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.55,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.6,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.65,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 33,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 31,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.5,
+    "certain": 33,
+    "errors": 0
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.5,
+    "certain": 33,
+    "errors": 0
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "certain": 33,
+    "errors": 0
+   },
+   "threshold": 0.5,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 33,
+       "of": 33,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 33,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1058
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 33,
+       "share": 0
+      },
+      "recall": {
+       "distinct": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "duplicate": {
+        "count": 15,
+        "of": 15,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 33,
+       "of": 33,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 33,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1058
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 33,
+       "share": 0
+      },
+      "recall": {
+       "distinct": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "duplicate": {
+        "count": 15,
+        "of": 15,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 33,
+       "of": 33,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 33,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1058
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 33,
+       "share": 0
+      },
+      "recall": {
+       "distinct": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "duplicate": {
+        "count": 15,
+        "of": 15,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 33,
+       "of": 33,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 33,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1058
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 33,
+       "share": 0
+      },
+      "recall": {
+       "distinct": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "duplicate": {
+        "count": 15,
+        "of": 15,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "gap_importance": {
+   "rows": 30,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 9,
+     "errors": 0
+    },
+    {
+     "threshold": 0.55,
+     "certain": 8,
+     "errors": 0
+    },
+    {
+     "threshold": 0.6,
+     "certain": 6,
+     "errors": 0
+    },
+    {
+     "threshold": 0.65,
+     "certain": 4,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 4,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 2,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 2,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 2,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 0,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 0,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "certain": 0,
+    "errors": 0
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 4,
+       "of": 30,
+       "share": 0.1333
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 4,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.6024
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 2,
+        "of": 12,
+        "share": 0.1667
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 4,
+       "of": 30,
+       "share": 0.1333
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 4,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.6024
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 2,
+        "of": 12,
+        "share": 0.1667
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 3,
+       "of": 30,
+       "share": 0.1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 3,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.7076
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 1,
+        "of": 12,
+        "share": 0.0833
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 3,
+       "of": 30,
+       "share": 0.1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 3,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.7076
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 1,
+        "of": 12,
+        "share": 0.0833
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "expected_novelty": {
+   "rows": 31,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 12,
+     "errors": 1
+    },
+    {
+     "threshold": 0.55,
+     "certain": 11,
+     "errors": 1
+    },
+    {
+     "threshold": 0.6,
+     "certain": 6,
+     "errors": 0
+    },
+    {
+     "threshold": 0.65,
+     "certain": 3,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 1,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 1,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 1,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 1,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 1,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 0,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "not_calibrated"
+   },
+   "confirmation": {
+    "status": "not_tested"
+   },
+   "crossValidation": {
+    "thresholds": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "certain": 0,
+    "errors": 0
+   },
+   "threshold": null,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 31,
+       "share": 0.0645
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 31,
+       "share": 0.0645
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "answer_relevance": {
+   "rows": 35,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 35,
+     "errors": 4
+    },
+    {
+     "threshold": 0.55,
+     "certain": 33,
+     "errors": 3
+    },
+    {
+     "threshold": 0.6,
+     "certain": 31,
+     "errors": 2
+    },
+    {
+     "threshold": 0.65,
+     "certain": 29,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 26,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 23,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 21,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 21,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 19,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 13,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.65,
+    "certain": 29,
+    "errors": 0
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.65,
+    "certain": 28,
+    "errors": 1
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.65,
+     0.6,
+     0.6,
+     0.65,
+     0.65
+    ],
+    "certain": 31,
+    "errors": 2
+   },
+   "threshold": 0.65,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.65,
+      "coverage": {
+       "count": 29,
+       "of": 35,
+       "share": 0.8286
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 29,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1194
+       }
+      },
+      "errorsAmongAll": {
+       "count": 4,
+       "of": 35,
+       "share": 0.1143
+      },
+      "recall": {
+       "no": {
+        "count": 9,
+        "of": 9,
+        "share": 1
+       },
+       "yes": {
+        "count": 20,
+        "of": 26,
+        "share": 0.7692
+       }
+      },
+      "minRecall": 0.7692,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 26,
+       "of": 35,
+       "share": 0.7429
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 4,
+       "of": 35,
+       "share": 0.1143
+      },
+      "recall": {
+       "no": {
+        "count": 9,
+        "of": 9,
+        "share": 1
+       },
+       "yes": {
+        "count": 17,
+        "of": 26,
+        "share": 0.6538
+       }
+      },
+      "minRecall": 0.6538,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.65,
+      "coverage": {
+       "count": 28,
+       "of": 35,
+       "share": 0.8
+      },
+      "errorsAmongCertain": {
+       "errors": 1,
+       "certain": 28,
+       "share": 0.0357,
+       "interval": {
+        "low": 0.0009,
+        "high": 0.1835
+       }
+      },
+      "errorsAmongAll": {
+       "count": 4,
+       "of": 35,
+       "share": 0.1143
+      },
+      "recall": {
+       "no": {
+        "count": 9,
+        "of": 9,
+        "share": 1
+       },
+       "yes": {
+        "count": 18,
+        "of": 26,
+        "share": 0.6923
+       }
+      },
+      "minRecall": 0.6923,
+      "unsupportedAccepted": null
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 26,
+       "of": 35,
+       "share": 0.7429
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 4,
+       "of": 35,
+       "share": 0.1143
+      },
+      "recall": {
+       "no": {
+        "count": 9,
+        "of": 9,
+        "share": 1
+       },
+       "yes": {
+        "count": 17,
+        "of": 26,
+        "share": 0.6538
+       }
+      },
+      "minRecall": 0.6538,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  "answer_correctness": {
+   "rows": 35,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 35,
+     "errors": 7
+    },
+    {
+     "threshold": 0.55,
+     "certain": 35,
+     "errors": 7
+    },
+    {
+     "threshold": 0.6,
+     "certain": 35,
+     "errors": 7
+    },
+    {
+     "threshold": 0.65,
+     "certain": 35,
+     "errors": 7
+    },
+    {
+     "threshold": 0.7,
+     "certain": 34,
+     "errors": 6
+    },
+    {
+     "threshold": 0.75,
+     "certain": 33,
+     "errors": 5
+    },
+    {
+     "threshold": 0.8,
+     "certain": 32,
+     "errors": 4
+    },
+    {
+     "threshold": 0.85,
+     "certain": 32,
+     "errors": 4
+    },
+    {
+     "threshold": 0.9,
+     "certain": 30,
+     "errors": 3
+    },
+    {
+     "threshold": 0.95,
+     "certain": 26,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.95,
+    "certain": 26,
+    "errors": 0
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.95,
+    "certain": 26,
+    "errors": 0
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.95,
+     0.9,
+     0.95,
+     0.95,
+     0.95
+    ],
+    "certain": 28,
+    "errors": 2
+   },
+   "threshold": 0.95,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.95,
+      "coverage": {
+       "count": 26,
+       "of": 35,
+       "share": 0.7429
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 35,
+       "share": 0.2
+      },
+      "recall": {
+       "no": {
+        "count": 17,
+        "of": 18,
+        "share": 0.9444
+       },
+       "yes": {
+        "count": 9,
+        "of": 17,
+        "share": 0.5294
+       }
+      },
+      "minRecall": 0.5294,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 18,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 34,
+       "of": 35,
+       "share": 0.9714
+      },
+      "errorsAmongCertain": {
+       "errors": 6,
+       "certain": 34,
+       "share": 0.1765,
+       "interval": {
+        "low": 0.0676,
+        "high": 0.3453
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 35,
+       "share": 0.2
+      },
+      "recall": {
+       "no": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "yes": {
+        "count": 10,
+        "of": 17,
+        "share": 0.5882
+       }
+      },
+      "minRecall": 0.5882,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 18,
+       "share": 0
+      }
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.95,
+      "coverage": {
+       "count": 26,
+       "of": 35,
+       "share": 0.7429
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 26,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.1323
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 35,
+       "share": 0.2
+      },
+      "recall": {
+       "no": {
+        "count": 17,
+        "of": 18,
+        "share": 0.9444
+       },
+       "yes": {
+        "count": 9,
+        "of": 17,
+        "share": 0.5294
+       }
+      },
+      "minRecall": 0.5294,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 18,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 34,
+       "of": 35,
+       "share": 0.9714
+      },
+      "errorsAmongCertain": {
+       "errors": 6,
+       "certain": 34,
+       "share": 0.1765,
+       "interval": {
+        "low": 0.0676,
+        "high": 0.3453
+       }
+      },
+      "errorsAmongAll": {
+       "count": 7,
+       "of": 35,
+       "share": 0.2
+      },
+      "recall": {
+       "no": {
+        "count": 18,
+        "of": 18,
+        "share": 1
+       },
+       "yes": {
+        "count": 10,
+        "of": 17,
+        "share": 0.5882
+       }
+      },
+      "minRecall": 0.5882,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 18,
+       "share": 0
+      }
+     }
+    }
+   ]
+  },
+  "citation_entailment": {
+   "rows": 180,
+   "grid": [
+    {
+     "threshold": 0.5,
+     "certain": 180,
+     "errors": 0
+    },
+    {
+     "threshold": 0.55,
+     "certain": 180,
+     "errors": 0
+    },
+    {
+     "threshold": 0.6,
+     "certain": 178,
+     "errors": 0
+    },
+    {
+     "threshold": 0.65,
+     "certain": 178,
+     "errors": 0
+    },
+    {
+     "threshold": 0.7,
+     "certain": 176,
+     "errors": 0
+    },
+    {
+     "threshold": 0.75,
+     "certain": 176,
+     "errors": 0
+    },
+    {
+     "threshold": 0.8,
+     "certain": 176,
+     "errors": 0
+    },
+    {
+     "threshold": 0.85,
+     "certain": 173,
+     "errors": 0
+    },
+    {
+     "threshold": 0.9,
+     "certain": 170,
+     "errors": 0
+    },
+    {
+     "threshold": 0.95,
+     "certain": 145,
+     "errors": 0
+    }
+   ],
+   "selection": {
+    "status": "selected",
+    "threshold": 0.5,
+    "certain": 180,
+    "errors": 0
+   },
+   "confirmation": {
+    "status": "confirmed",
+    "threshold": 0.5,
+    "certain": 180,
+    "errors": 0
+   },
+   "crossValidation": {
+    "thresholds": [
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "certain": 180,
+    "errors": 0
+   },
+   "threshold": 0.5,
+   "passes": [
+    {
+     "pass": 1,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 180,
+       "of": 180,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 180,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.0203
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 180,
+       "share": 0
+      },
+      "recall": {
+       "entailed": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       },
+       "not_entailed": {
+        "count": 98,
+        "of": 98,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 98,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 176,
+       "of": 180,
+       "share": 0.9778
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 176,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.0207
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 180,
+       "share": 0
+      },
+      "recall": {
+       "entailed": {
+        "count": 80,
+        "of": 82,
+        "share": 0.9756
+       },
+       "not_entailed": {
+        "count": 96,
+        "of": 98,
+        "share": 0.9796
+       }
+      },
+      "minRecall": 0.9756,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 98,
+       "share": 0
+      }
+     }
+    },
+    {
+     "pass": 2,
+     "atThreshold": {
+      "threshold": 0.5,
+      "coverage": {
+       "count": 180,
+       "of": 180,
+       "share": 1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 180,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.0203
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 180,
+       "share": 0
+      },
+      "recall": {
+       "entailed": {
+        "count": 82,
+        "of": 82,
+        "share": 1
+       },
+       "not_entailed": {
+        "count": 98,
+        "of": 98,
+        "share": 1
+       }
+      },
+      "minRecall": 1,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 98,
+       "share": 0
+      }
+     },
+     "atBaseline": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 177,
+       "of": 180,
+       "share": 0.9833
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 177,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.0206
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 180,
+       "share": 0
+      },
+      "recall": {
+       "entailed": {
+        "count": 81,
+        "of": 82,
+        "share": 0.9878
+       },
+       "not_entailed": {
+        "count": 96,
+        "of": 98,
+        "share": 0.9796
+       }
+      },
+      "minRecall": 0.9796,
+      "unsupportedAccepted": {
+       "count": 0,
+       "of": 98,
+       "share": 0
+      }
+     }
+    }
+   ]
+  }
+ },
+ "screening": [
+  {
+   "pass": 1,
+   "atThreshold": {
+    "none": 22,
+    "research_model": 1,
+    "more_retrieval": 6,
+    "both": 6
+   },
+   "atBaseline": {
+    "none": 23,
+    "research_model": 0,
+    "more_retrieval": 7,
+    "both": 5
+   }
+  },
+  {
+   "pass": 2,
+   "atThreshold": {
+    "none": 22,
+    "research_model": 1,
+    "more_retrieval": 5,
+    "both": 7
+   },
+   "atBaseline": {
+    "none": 23,
+    "research_model": 0,
+    "more_retrieval": 7,
+    "both": 5
+   }
+  }
+ ],
+ "latency": {
+  "adapter": [
+   {
+    "pass": 1,
+    "method": "classifyIntent",
+    "purpose": "calibration",
+    "calls": 59,
+    "items": 59,
+    "p50Ms": 179,
+    "p95Ms": 221,
+    "maxMs": 235,
+    "inputTokens": 36877,
+    "outputTokens": 7488,
+    "chargeMicroUsd": 1582
+   },
+   {
+    "pass": 1,
+    "method": "classifyIntent",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeSource",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeSource",
+    "purpose": "latency",
+    "calls": 11,
+    "items": 11,
+    "p50Ms": 174,
+    "p95Ms": 201,
+    "maxMs": 201,
+    "inputTokens": 7862,
+    "outputTokens": 429,
+    "chargeMicroUsd": 336
+   },
+   {
+    "pass": 1,
+    "method": "judgeSources",
+    "purpose": "calibration",
+    "calls": 11,
+    "items": 148,
+    "p50Ms": 248,
+    "p95Ms": 420,
+    "maxMs": 420,
+    "inputTokens": 82859,
+    "outputTokens": 6234,
+    "chargeMicroUsd": 3485
+   },
+   {
+    "pass": 1,
+    "method": "judgeSources",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeClaims",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 201,
+    "p95Ms": 289,
+    "maxMs": 289,
+    "inputTokens": 81712,
+    "outputTokens": 8034,
+    "chargeMicroUsd": 3439
+   },
+   {
+    "pass": 1,
+    "method": "judgeClaims",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 184,
+    "p95Ms": 230,
+    "maxMs": 230,
+    "inputTokens": 12253,
+    "outputTokens": 763,
+    "chargeMicroUsd": 524
+   },
+   {
+    "pass": 1,
+    "method": "judgeDuplicate",
+    "purpose": "calibration",
+    "calls": 34,
+    "items": 34,
+    "p50Ms": 179,
+    "p95Ms": 204,
+    "maxMs": 205,
+    "inputTokens": 13219,
+    "outputTokens": 680,
+    "chargeMicroUsd": 570
+   },
+   {
+    "pass": 1,
+    "method": "judgeDuplicate",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "scoreGaps",
+    "purpose": "calibration",
+    "calls": 4,
+    "items": 32,
+    "p50Ms": 171,
+    "p95Ms": 215,
+    "maxMs": 215,
+    "inputTokens": 10941,
+    "outputTokens": 1168,
+    "chargeMicroUsd": 461
+   },
+   {
+    "pass": 1,
+    "method": "scoreGaps",
+    "purpose": "latency",
+    "calls": 4,
+    "items": 4,
+    "p50Ms": 161,
+    "p95Ms": 172,
+    "maxMs": 172,
+    "inputTokens": 2253,
+    "outputTokens": 160,
+    "chargeMicroUsd": 97
+   },
+   {
+    "pass": 1,
+    "method": "screenAnswer",
+    "purpose": "calibration",
+    "calls": 35,
+    "items": 35,
+    "p50Ms": 178,
+    "p95Ms": 223,
+    "maxMs": 227,
+    "inputTokens": 34093,
+    "outputTokens": 1400,
+    "chargeMicroUsd": 1450
+   },
+   {
+    "pass": 1,
+    "method": "screenAnswer",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "checkCitations",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 206,
+    "p95Ms": 276,
+    "maxMs": 276,
+    "inputTokens": 75412,
+    "outputTokens": 3872,
+    "chargeMicroUsd": 3176
+   },
+   {
+    "pass": 1,
+    "method": "checkCitations",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 177,
+    "p95Ms": 195,
+    "maxMs": 195,
+    "inputTokens": 11693,
+    "outputTokens": 400,
+    "chargeMicroUsd": 499
+   },
+   {
+    "pass": 1,
+    "method": "classify",
+    "purpose": "calibration",
+    "calls": 59,
+    "items": 59,
+    "p50Ms": 181,
+    "p95Ms": 253,
+    "maxMs": 275,
+    "inputTokens": 20829,
+    "outputTokens": 2929,
+    "chargeMicroUsd": 901
+   },
+   {
+    "pass": 1,
+    "method": "classify",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "score",
+    "purpose": "calibration",
+    "calls": 24,
+    "items": 24,
+    "p50Ms": 182,
+    "p95Ms": 206,
+    "maxMs": 229,
+    "inputTokens": 9696,
+    "outputTokens": 408,
+    "chargeMicroUsd": 417
+   },
+   {
+    "pass": 1,
+    "method": "score",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "classifyIntent",
+    "purpose": "calibration",
+    "calls": 59,
+    "items": 59,
+    "p50Ms": 173,
+    "p95Ms": 205,
+    "maxMs": 244,
+    "inputTokens": 36877,
+    "outputTokens": 7489,
+    "chargeMicroUsd": 1582
+   },
+   {
+    "pass": 2,
+    "method": "classifyIntent",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeSource",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeSource",
+    "purpose": "latency",
+    "calls": 11,
+    "items": 11,
+    "p50Ms": 183,
+    "p95Ms": 207,
+    "maxMs": 207,
+    "inputTokens": 7862,
+    "outputTokens": 429,
+    "chargeMicroUsd": 336
+   },
+   {
+    "pass": 2,
+    "method": "judgeSources",
+    "purpose": "calibration",
+    "calls": 11,
+    "items": 148,
+    "p50Ms": 240,
+    "p95Ms": 352,
+    "maxMs": 352,
+    "inputTokens": 82859,
+    "outputTokens": 6234,
+    "chargeMicroUsd": 3485
+   },
+   {
+    "pass": 2,
+    "method": "judgeSources",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeClaims",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 207,
+    "p95Ms": 234,
+    "maxMs": 234,
+    "inputTokens": 81712,
+    "outputTokens": 8035,
+    "chargeMicroUsd": 3439
+   },
+   {
+    "pass": 2,
+    "method": "judgeClaims",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 179,
+    "p95Ms": 215,
+    "maxMs": 215,
+    "inputTokens": 12253,
+    "outputTokens": 763,
+    "chargeMicroUsd": 524
+   },
+   {
+    "pass": 2,
+    "method": "judgeDuplicate",
+    "purpose": "calibration",
+    "calls": 34,
+    "items": 34,
+    "p50Ms": 177,
+    "p95Ms": 248,
+    "maxMs": 258,
+    "inputTokens": 13219,
+    "outputTokens": 680,
+    "chargeMicroUsd": 570
+   },
+   {
+    "pass": 2,
+    "method": "judgeDuplicate",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "scoreGaps",
+    "purpose": "calibration",
+    "calls": 4,
+    "items": 32,
+    "p50Ms": 183,
+    "p95Ms": 199,
+    "maxMs": 199,
+    "inputTokens": 10941,
+    "outputTokens": 1168,
+    "chargeMicroUsd": 461
+   },
+   {
+    "pass": 2,
+    "method": "scoreGaps",
+    "purpose": "latency",
+    "calls": 4,
+    "items": 4,
+    "p50Ms": 157,
+    "p95Ms": 189,
+    "maxMs": 189,
+    "inputTokens": 2253,
+    "outputTokens": 160,
+    "chargeMicroUsd": 97
+   },
+   {
+    "pass": 2,
+    "method": "screenAnswer",
+    "purpose": "calibration",
+    "calls": 35,
+    "items": 35,
+    "p50Ms": 175,
+    "p95Ms": 243,
+    "maxMs": 261,
+    "inputTokens": 34093,
+    "outputTokens": 1400,
+    "chargeMicroUsd": 1450
+   },
+   {
+    "pass": 2,
+    "method": "screenAnswer",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "checkCitations",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 203,
+    "p95Ms": 253,
+    "maxMs": 253,
+    "inputTokens": 75412,
+    "outputTokens": 3872,
+    "chargeMicroUsd": 3176
+   },
+   {
+    "pass": 2,
+    "method": "checkCitations",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 171,
+    "p95Ms": 201,
+    "maxMs": 201,
+    "inputTokens": 11693,
+    "outputTokens": 400,
+    "chargeMicroUsd": 499
+   },
+   {
+    "pass": 2,
+    "method": "classify",
+    "purpose": "calibration",
+    "calls": 59,
+    "items": 59,
+    "p50Ms": 175,
+    "p95Ms": 222,
+    "maxMs": 303,
+    "inputTokens": 20829,
+    "outputTokens": 2925,
+    "chargeMicroUsd": 901
+   },
+   {
+    "pass": 2,
+    "method": "classify",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "score",
+    "purpose": "calibration",
+    "calls": 24,
+    "items": 24,
+    "p50Ms": 172,
+    "p95Ms": 203,
+    "maxMs": 209,
+    "inputTokens": 9696,
+    "outputTokens": 408,
+    "chargeMicroUsd": 417
+   },
+   {
+    "pass": 2,
+    "method": "score",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   }
+  ],
+  "backticks": [
+   {
+    "pass": 1,
+    "method": "classifyIntent",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "classifyIntent",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeSource",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeSource",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeSources",
+    "purpose": "calibration",
+    "calls": 11,
+    "items": 148,
+    "p50Ms": 217,
+    "p95Ms": 407,
+    "maxMs": 407,
+    "inputTokens": 84339,
+    "outputTokens": 6234,
+    "chargeMicroUsd": 3549
+   },
+   {
+    "pass": 1,
+    "method": "judgeSources",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeClaims",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 200,
+    "p95Ms": 248,
+    "maxMs": 248,
+    "inputTokens": 82432,
+    "outputTokens": 8034,
+    "chargeMicroUsd": 3469
+   },
+   {
+    "pass": 1,
+    "method": "judgeClaims",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 175,
+    "p95Ms": 248,
+    "maxMs": 248,
+    "inputTokens": 12317,
+    "outputTokens": 763,
+    "chargeMicroUsd": 525
+   },
+   {
+    "pass": 1,
+    "method": "judgeDuplicate",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "judgeDuplicate",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "scoreGaps",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "scoreGaps",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "screenAnswer",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "screenAnswer",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "checkCitations",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 197,
+    "p95Ms": 231,
+    "maxMs": 231,
+    "inputTokens": 76132,
+    "outputTokens": 3872,
+    "chargeMicroUsd": 3207
+   },
+   {
+    "pass": 1,
+    "method": "checkCitations",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 169,
+    "p95Ms": 221,
+    "maxMs": 221,
+    "inputTokens": 11757,
+    "outputTokens": 400,
+    "chargeMicroUsd": 499
+   },
+   {
+    "pass": 1,
+    "method": "classify",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "classify",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "score",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 1,
+    "method": "score",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "classifyIntent",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "classifyIntent",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeSource",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeSource",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeSources",
+    "purpose": "calibration",
+    "calls": 11,
+    "items": 148,
+    "p50Ms": 253,
+    "p95Ms": 317,
+    "maxMs": 317,
+    "inputTokens": 84339,
+    "outputTokens": 6234,
+    "chargeMicroUsd": 3549
+   },
+   {
+    "pass": 2,
+    "method": "judgeSources",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeClaims",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 201,
+    "p95Ms": 237,
+    "maxMs": 237,
+    "inputTokens": 82432,
+    "outputTokens": 8035,
+    "chargeMicroUsd": 3469
+   },
+   {
+    "pass": 2,
+    "method": "judgeClaims",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 174,
+    "p95Ms": 196,
+    "maxMs": 196,
+    "inputTokens": 12317,
+    "outputTokens": 763,
+    "chargeMicroUsd": 525
+   },
+   {
+    "pass": 2,
+    "method": "judgeDuplicate",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "judgeDuplicate",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "scoreGaps",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "scoreGaps",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "screenAnswer",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "screenAnswer",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "checkCitations",
+    "purpose": "calibration",
+    "calls": 16,
+    "items": 180,
+    "p50Ms": 202,
+    "p95Ms": 250,
+    "maxMs": 250,
+    "inputTokens": 76132,
+    "outputTokens": 3872,
+    "chargeMicroUsd": 3207
+   },
+   {
+    "pass": 2,
+    "method": "checkCitations",
+    "purpose": "latency",
+    "calls": 16,
+    "items": 16,
+    "p50Ms": 171,
+    "p95Ms": 208,
+    "maxMs": 208,
+    "inputTokens": 11757,
+    "outputTokens": 400,
+    "chargeMicroUsd": 499
+   },
+   {
+    "pass": 2,
+    "method": "classify",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "classify",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "score",
+    "purpose": "calibration",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   },
+   {
+    "pass": 2,
+    "method": "score",
+    "purpose": "latency",
+    "calls": 0,
+    "items": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "inputTokens": null,
+    "outputTokens": null,
+    "chargeMicroUsd": null
+   }
+  ]
+ },
+ "agreement": {
+  "adapter": [
+   {
+    "pass": 1,
+    "pairs": 62,
+    "sameLabel": {
+     "count": 57,
+     "of": 62,
+     "share": 0.9194
+    },
+    "meanStrengthDifference": 0.0519
+   },
+   {
+    "pass": 2,
+    "pairs": 62,
+    "sameLabel": {
+     "count": 60,
+     "of": 62,
+     "share": 0.9677
+    },
+    "meanStrengthDifference": 0.0613
+   }
+  ],
+  "backticks": [
+   {
+    "pass": 1,
+    "pairs": 32,
+    "sameLabel": {
+     "count": 32,
+     "of": 32,
+     "share": 1
+    },
+    "meanStrengthDifference": 0.0103
+   },
+   {
+    "pass": 2,
+    "pairs": 32,
+    "sameLabel": {
+     "count": 32,
+     "of": 32,
+     "share": 1
+    },
+    "meanStrengthDifference": 0.0113
+   }
+  ]
+ },
+ "duplicates": [
+  {
+   "pass": 1,
+   "decided": 8,
+   "right": 6
+  },
+  {
+   "pass": 2,
+   "decided": 8,
+   "right": 6
+  }
+ ],
+ "forms": [
+  {
+   "pass": 1,
+   "decisionType": "source_relevance",
+   "pairs": 136,
+   "sameLabel": 132,
+   "adapter": {
+    "threshold": 0.6,
+    "coverage": {
+     "count": 125,
+     "of": 136,
+     "share": 0.9191
+    },
+    "errorsAmongCertain": {
+     "errors": 6,
+     "certain": 125,
+     "share": 0.048,
+     "interval": {
+      "low": 0.0178,
+      "high": 0.1015
+     }
+    },
+    "errorsAmongAll": {
+     "count": 10,
+     "of": 136,
+     "share": 0.0735
+    },
+    "recall": {
+     "no": {
+      "count": 38,
+      "of": 39,
+      "share": 0.9744
+     },
+     "yes": {
+      "count": 81,
+      "of": 97,
+      "share": 0.8351
+     }
+    },
+    "minRecall": 0.8351,
+    "unsupportedAccepted": null
+   },
+   "backticks": {
+    "threshold": 0.6,
+    "coverage": {
+     "count": 124,
+     "of": 136,
+     "share": 0.9118
+    },
+    "errorsAmongCertain": {
+     "errors": 5,
+     "certain": 124,
+     "share": 0.0403,
+     "interval": {
+      "low": 0.0132,
+      "high": 0.0916
+     }
+    },
+    "errorsAmongAll": {
+     "count": 10,
+     "of": 136,
+     "share": 0.0735
+    },
+    "recall": {
+     "no": {
+      "count": 38,
+      "of": 39,
+      "share": 0.9744
+     },
+     "yes": {
+      "count": 81,
+      "of": 97,
+      "share": 0.8351
+     }
+    },
+    "minRecall": 0.8351,
+    "unsupportedAccepted": null
+   }
+  },
+  {
+   "pass": 1,
+   "decisionType": "primary_source_likelihood",
+   "pairs": 142,
+   "sameLabel": 134,
+   "adapter": {
+    "threshold": 0.7,
+    "coverage": {
+     "count": 77,
+     "of": 142,
+     "share": 0.5423
+    },
+    "errorsAmongCertain": {
+     "errors": 7,
+     "certain": 77,
+     "share": 0.0909,
+     "interval": {
+      "low": 0.0373,
+      "high": 0.1784
+     }
+    },
+    "errorsAmongAll": {
+     "count": 29,
+     "of": 142,
+     "share": 0.2042
+    },
+    "recall": {
+     "no": {
+      "count": 40,
+      "of": 54,
+      "share": 0.7407
+     },
+     "yes": {
+      "count": 30,
+      "of": 88,
+      "share": 0.3409
+     }
+    },
+    "minRecall": 0.3409,
+    "unsupportedAccepted": null
+   },
+   "backticks": {
+    "threshold": 0.7,
+    "coverage": {
+     "count": 79,
+     "of": 142,
+     "share": 0.5563
+    },
+    "errorsAmongCertain": {
+     "errors": 9,
+     "certain": 79,
+     "share": 0.1139,
+     "interval": {
+      "low": 0.0534,
+      "high": 0.2053
+     }
+    },
+    "errorsAmongAll": {
+     "count": 29,
+     "of": 142,
+     "share": 0.2042
+    },
+    "recall": {
+     "no": {
+      "count": 41,
+      "of": 54,
+      "share": 0.7593
+     },
+     "yes": {
+      "count": 29,
+      "of": 88,
+      "share": 0.3295
+     }
+    },
+    "minRecall": 0.3295,
+    "unsupportedAccepted": null
+   }
+  },
+  {
+   "pass": 1,
+   "decisionType": "citation_entailment",
+   "pairs": 196,
+   "sameLabel": 196,
+   "adapter": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 196,
+     "of": 196,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 0,
+     "certain": 196,
+     "share": 0,
+     "interval": {
+      "low": 0,
+      "high": 0.0186
+     }
+    },
+    "errorsAmongAll": {
+     "count": 0,
+     "of": 196,
+     "share": 0
+    },
+    "recall": {
+     "entailed": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     },
+     "not_entailed": {
+      "count": 109,
+      "of": 109,
+      "share": 1
+     }
+    },
+    "minRecall": 1,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 109,
+     "share": 0
+    }
+   },
+   "backticks": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 196,
+     "of": 196,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 0,
+     "certain": 196,
+     "share": 0,
+     "interval": {
+      "low": 0,
+      "high": 0.0186
+     }
+    },
+    "errorsAmongAll": {
+     "count": 0,
+     "of": 196,
+     "share": 0
+    },
+    "recall": {
+     "entailed": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     },
+     "not_entailed": {
+      "count": 109,
+      "of": 109,
+      "share": 1
+     }
+    },
+    "minRecall": 1,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 109,
+     "share": 0
+    }
+   }
+  },
+  {
+   "pass": 1,
+   "decisionType": "claim_relation",
+   "pairs": 195,
+   "sameLabel": 195,
+   "adapter": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 195,
+     "of": 195,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 2,
+     "certain": 195,
+     "share": 0.0103,
+     "interval": {
+      "low": 0.0012,
+      "high": 0.0366
+     }
+    },
+    "errorsAmongAll": {
+     "count": 2,
+     "of": 195,
+     "share": 0.0103
+    },
+    "recall": {
+     "contradicts": {
+      "count": 79,
+      "of": 79,
+      "share": 1
+     },
+     "insufficient": {
+      "count": 27,
+      "of": 29,
+      "share": 0.931
+     },
+     "supports": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     }
+    },
+    "minRecall": 0.931,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 108,
+     "share": 0
+    }
+   },
+   "backticks": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 195,
+     "of": 195,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 2,
+     "certain": 195,
+     "share": 0.0103,
+     "interval": {
+      "low": 0.0012,
+      "high": 0.0366
+     }
+    },
+    "errorsAmongAll": {
+     "count": 2,
+     "of": 195,
+     "share": 0.0103
+    },
+    "recall": {
+     "contradicts": {
+      "count": 79,
+      "of": 79,
+      "share": 1
+     },
+     "insufficient": {
+      "count": 27,
+      "of": 29,
+      "share": 0.931
+     },
+     "supports": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     }
+    },
+    "minRecall": 0.931,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 108,
+     "share": 0
+    }
+   }
+  },
+  {
+   "pass": 2,
+   "decisionType": "source_relevance",
+   "pairs": 136,
+   "sameLabel": 134,
+   "adapter": {
+    "threshold": 0.6,
+    "coverage": {
+     "count": 124,
+     "of": 136,
+     "share": 0.9118
+    },
+    "errorsAmongCertain": {
+     "errors": 4,
+     "certain": 124,
+     "share": 0.0323,
+     "interval": {
+      "low": 0.0089,
+      "high": 0.0805
+     }
+    },
+    "errorsAmongAll": {
+     "count": 11,
+     "of": 136,
+     "share": 0.0809
+    },
+    "recall": {
+     "no": {
+      "count": 38,
+      "of": 39,
+      "share": 0.9744
+     },
+     "yes": {
+      "count": 82,
+      "of": 97,
+      "share": 0.8454
+     }
+    },
+    "minRecall": 0.8454,
+    "unsupportedAccepted": null
+   },
+   "backticks": {
+    "threshold": 0.6,
+    "coverage": {
+     "count": 124,
+     "of": 136,
+     "share": 0.9118
+    },
+    "errorsAmongCertain": {
+     "errors": 6,
+     "certain": 124,
+     "share": 0.0484,
+     "interval": {
+      "low": 0.018,
+      "high": 0.1023
+     }
+    },
+    "errorsAmongAll": {
+     "count": 9,
+     "of": 136,
+     "share": 0.0662
+    },
+    "recall": {
+     "no": {
+      "count": 38,
+      "of": 39,
+      "share": 0.9744
+     },
+     "yes": {
+      "count": 80,
+      "of": 97,
+      "share": 0.8247
+     }
+    },
+    "minRecall": 0.8247,
+    "unsupportedAccepted": null
+   }
+  },
+  {
+   "pass": 2,
+   "decisionType": "primary_source_likelihood",
+   "pairs": 142,
+   "sameLabel": 135,
+   "adapter": {
+    "threshold": 0.7,
+    "coverage": {
+     "count": 82,
+     "of": 142,
+     "share": 0.5775
+    },
+    "errorsAmongCertain": {
+     "errors": 7,
+     "certain": 82,
+     "share": 0.0854,
+     "interval": {
+      "low": 0.035,
+      "high": 0.168
+     }
+    },
+    "errorsAmongAll": {
+     "count": 24,
+     "of": 142,
+     "share": 0.169
+    },
+    "recall": {
+     "no": {
+      "count": 42,
+      "of": 54,
+      "share": 0.7778
+     },
+     "yes": {
+      "count": 33,
+      "of": 88,
+      "share": 0.375
+     }
+    },
+    "minRecall": 0.375,
+    "unsupportedAccepted": null
+   },
+   "backticks": {
+    "threshold": 0.7,
+    "coverage": {
+     "count": 73,
+     "of": 142,
+     "share": 0.5141
+    },
+    "errorsAmongCertain": {
+     "errors": 6,
+     "certain": 73,
+     "share": 0.0822,
+     "interval": {
+      "low": 0.0308,
+      "high": 0.1704
+     }
+    },
+    "errorsAmongAll": {
+     "count": 27,
+     "of": 142,
+     "share": 0.1901
+    },
+    "recall": {
+     "no": {
+      "count": 41,
+      "of": 54,
+      "share": 0.7593
+     },
+     "yes": {
+      "count": 26,
+      "of": 88,
+      "share": 0.2955
+     }
+    },
+    "minRecall": 0.2955,
+    "unsupportedAccepted": null
+   }
+  },
+  {
+   "pass": 2,
+   "decisionType": "citation_entailment",
+   "pairs": 196,
+   "sameLabel": 196,
+   "adapter": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 196,
+     "of": 196,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 0,
+     "certain": 196,
+     "share": 0,
+     "interval": {
+      "low": 0,
+      "high": 0.0186
+     }
+    },
+    "errorsAmongAll": {
+     "count": 0,
+     "of": 196,
+     "share": 0
+    },
+    "recall": {
+     "entailed": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     },
+     "not_entailed": {
+      "count": 109,
+      "of": 109,
+      "share": 1
+     }
+    },
+    "minRecall": 1,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 109,
+     "share": 0
+    }
+   },
+   "backticks": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 196,
+     "of": 196,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 0,
+     "certain": 196,
+     "share": 0,
+     "interval": {
+      "low": 0,
+      "high": 0.0186
+     }
+    },
+    "errorsAmongAll": {
+     "count": 0,
+     "of": 196,
+     "share": 0
+    },
+    "recall": {
+     "entailed": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     },
+     "not_entailed": {
+      "count": 109,
+      "of": 109,
+      "share": 1
+     }
+    },
+    "minRecall": 1,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 109,
+     "share": 0
+    }
+   }
+  },
+  {
+   "pass": 2,
+   "decisionType": "claim_relation",
+   "pairs": 195,
+   "sameLabel": 195,
+   "adapter": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 195,
+     "of": 195,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 1,
+     "certain": 195,
+     "share": 0.0051,
+     "interval": {
+      "low": 0.0001,
+      "high": 0.0282
+     }
+    },
+    "errorsAmongAll": {
+     "count": 1,
+     "of": 195,
+     "share": 0.0051
+    },
+    "recall": {
+     "contradicts": {
+      "count": 79,
+      "of": 79,
+      "share": 1
+     },
+     "insufficient": {
+      "count": 28,
+      "of": 29,
+      "share": 0.9655
+     },
+     "supports": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     }
+    },
+    "minRecall": 0.9655,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 108,
+     "share": 0
+    }
+   },
+   "backticks": {
+    "threshold": 0.5,
+    "coverage": {
+     "count": 195,
+     "of": 195,
+     "share": 1
+    },
+    "errorsAmongCertain": {
+     "errors": 1,
+     "certain": 195,
+     "share": 0.0051,
+     "interval": {
+      "low": 0.0001,
+      "high": 0.0282
+     }
+    },
+    "errorsAmongAll": {
+     "count": 1,
+     "of": 195,
+     "share": 0.0051
+    },
+    "recall": {
+     "contradicts": {
+      "count": 79,
+      "of": 79,
+      "share": 1
+     },
+     "insufficient": {
+      "count": 28,
+      "of": 29,
+      "share": 0.9655
+     },
+     "supports": {
+      "count": 87,
+      "of": 87,
+      "share": 1
+     }
+    },
+    "minRecall": 0.9655,
+    "unsupportedAccepted": {
+     "count": 0,
+     "of": 108,
+     "share": 0
+    }
+   }
+  }
+ ],
+ "distance": [
+  {
+   "pass": 1,
+   "decisionType": "rating",
+   "near": {
+    "count": 0,
+    "of": 5,
+    "share": 0
+   },
+   "far": {
+    "count": 0,
+    "of": 11,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 11,
+       "of": 24,
+       "share": 0.4583
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 11,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2849
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 24,
+       "share": 0.0417
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 0,
+        "of": 9,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 9,
+       "of": 24,
+       "share": 0.375
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 9,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.3363
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 24,
+       "share": 0.0417
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 0,
+        "of": 2,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 9,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  {
+   "pass": 1,
+   "decisionType": "gap_importance",
+   "near": {
+    "count": 0,
+    "of": 0,
+    "share": null
+   },
+   "far": {
+    "count": 0,
+    "of": 4,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 4,
+       "of": 30,
+       "share": 0.1333
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 4,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.6024
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 2,
+        "of": 12,
+        "share": 0.1667
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 4,
+       "of": 30,
+       "share": 0.1333
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 4,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.6024
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 2,
+        "of": 12,
+        "share": 0.1667
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  {
+   "pass": 1,
+   "decisionType": "expected_novelty",
+   "near": {
+    "count": 0,
+    "of": 0,
+    "share": null
+   },
+   "far": {
+    "count": 0,
+    "of": 1,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  {
+   "pass": 2,
+   "decisionType": "rating",
+   "near": {
+    "count": 0,
+    "of": 5,
+    "share": 0
+   },
+   "far": {
+    "count": 0,
+    "of": 11,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 11,
+       "of": 24,
+       "share": 0.4583
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 11,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.2849
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 24,
+       "share": 0
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 2,
+        "of": 2,
+        "share": 1
+       },
+       "2": {
+        "count": 0,
+        "of": 9,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 9,
+       "of": 24,
+       "share": 0.375
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 9,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.3363
+       }
+      },
+      "errorsAmongAll": {
+       "count": 0,
+       "of": 24,
+       "share": 0
+      },
+      "recall": {
+       "0": {
+        "count": 3,
+        "of": 4,
+        "share": 0.75
+       },
+       "1": {
+        "count": 0,
+        "of": 2,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 9,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "4": {
+        "count": 6,
+        "of": 6,
+        "share": 1
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  {
+   "pass": 2,
+   "decisionType": "gap_importance",
+   "near": {
+    "count": 0,
+    "of": 0,
+    "share": null
+   },
+   "far": {
+    "count": 0,
+    "of": 3,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 3,
+       "of": 30,
+       "share": 0.1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 3,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.7076
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 1,
+        "of": 12,
+        "share": 0.0833
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 3,
+       "of": 30,
+       "share": 0.1
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 3,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.7076
+       }
+      },
+      "errorsAmongAll": {
+       "count": 1,
+       "of": 30,
+       "share": 0.0333
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 3,
+        "share": 0.3333
+       },
+       "1": {
+        "count": 0,
+        "of": 7,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "3": {
+        "count": 1,
+        "of": 12,
+        "share": 0.0833
+       },
+       "4": {
+        "count": 1,
+        "of": 5,
+        "share": 0.2
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  },
+  {
+   "pass": 2,
+   "decisionType": "expected_novelty",
+   "near": {
+    "count": 0,
+    "of": 0,
+    "share": null
+   },
+   "far": {
+    "count": 0,
+    "of": 1,
+    "share": 0
+   },
+   "rules": [
+    {
+     "minDistance": 1,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 31,
+       "share": 0.0645
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    },
+    {
+     "minDistance": 1.5,
+     "at": {
+      "threshold": 0.7,
+      "coverage": {
+       "count": 1,
+       "of": 31,
+       "share": 0.0323
+      },
+      "errorsAmongCertain": {
+       "errors": 0,
+       "certain": 1,
+       "share": 0,
+       "interval": {
+        "low": 0,
+        "high": 0.975
+       }
+      },
+      "errorsAmongAll": {
+       "count": 2,
+       "of": 31,
+       "share": 0.0645
+      },
+      "recall": {
+       "0": {
+        "count": 1,
+        "of": 1,
+        "share": 1
+       },
+       "1": {
+        "count": 0,
+        "of": 3,
+        "share": 0
+       },
+       "2": {
+        "count": 0,
+        "of": 5,
+        "share": 0
+       },
+       "3": {
+        "count": 0,
+        "of": 4,
+        "share": 0
+       },
+       "4": {
+        "count": 0,
+        "of": 18,
+        "share": 0
+       }
+      },
+      "minRecall": 0,
+      "unsupportedAccepted": null
+     }
+    }
+   ]
+  }
+ ],
+ "gapWeight": [
+  {
+   "pass": 1,
+   "tuples": 37,
+   "certain": {
+    "tuples": 4,
+    "influential": 1,
+    "proposed": 0.25,
+    "fitted": 1,
+    "mseProposed": 0.073683,
+    "mseFitted": 0.019286,
+    "replace": false
+   },
+   "uncertain": {
+    "tuples": 33,
+    "influential": 0,
+    "proposed": 0.1,
+    "fitted": 1,
+    "mseProposed": 0.068807,
+    "mseFitted": 0.047567,
+    "replace": false
+   },
+   "decision": "keep"
+  },
+  {
+   "pass": 2,
+   "tuples": 37,
+   "certain": {
+    "tuples": 3,
+    "influential": 1,
+    "proposed": 0.25,
+    "fitted": 1,
+    "mseProposed": 0.078192,
+    "mseFitted": 0.01327,
+    "replace": false
+   },
+   "uncertain": {
+    "tuples": 34,
+    "influential": 0,
+    "proposed": 0.1,
+    "fitted": 1,
+    "mseProposed": 0.068721,
+    "mseFitted": 0.048887,
+    "replace": false
+   },
+   "decision": "keep"
+  }
+ ]
+}

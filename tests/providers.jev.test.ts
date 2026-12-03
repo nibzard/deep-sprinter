@@ -17,6 +17,7 @@ import {
   INTENTS,
   InMemoryProviderAttemptLedger,
   MEASURED_CEREBRAS_CONFIGURATION,
+  CALIBRATED_JEV_CALIBRATION,
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
   PROVIDER_LIMITS,
@@ -529,13 +530,13 @@ function jev(
     configuration: { ...MEASURED_JEV_CONFIGURATION, endpoint: `${origin}${PATH}`, ...options.configuration },
     ledger,
     now: options.now ?? ((): number => NOW_MS),
-    ...(options.calibration === undefined ? {} : { calibration: options.calibration }),
+    calibration: options.calibration ?? MEASURED_JEV_CALIBRATION,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   });
   return { provider, ledger };
 }
 
-/** A calibration of Jev for the alias of a test: its version and the thresholds of a test over the thresholds that are not calibrated. */
+/** A calibration of Jev for the alias of a test: its version and the thresholds of a test over the thresholds that are not calibrated. A test that states no calibration gets the baseline, so that the default of the adapter changes no test of a mechanism. */
 function calibration(thresholds: DecisionThresholds, rest: Partial<CalibrationSettings> = {}): CalibrationSettings {
   return { ...MEASURED_JEV_CALIBRATION, ...rest, thresholds: { ...UNCALIBRATED_JEV_THRESHOLDS, ...thresholds } };
 }
@@ -832,7 +833,7 @@ describe('configuration', () => {
     }
   });
 
-  test('a configuration or a calibration of another type gives adapter_error, and only an absent one gives the measured value', () => {
+  test('a configuration or a calibration of another type gives adapter_error, and only an absent one gives the default of the adapter', () => {
     // An empty text, zero and `false` are values of another type. The adapter must not replace them by a measured
     // value, so a defect of the composition root cannot select a model or a price list without a word.
     const values: readonly [unknown, string][] = [['', 'string'], [0, 'number'], [false, 'boolean'], [[], 'array'], ['jev', 'string']];
@@ -848,14 +849,14 @@ describe('configuration', () => {
         `The calibration of the Jev adapter is not valid: Invalid input: expected object, received ${kind}`,
       ]);
     }
-    // Only an absent option, also one that states `null`, gives the measured configuration and the calibration of the measurement.
+    // Only an absent option, also one that states `null`, gives the measured configuration and the calibrated default.
     for (const absent of [undefined, null]) {
       const provider = createJevDecisionProvider({
         apiKey: API_KEY,
         configuration: absent as unknown as JevConfiguration,
         calibration: absent as unknown as CalibrationSettings,
       });
-      expect([provider.model, provider.calibration]).toEqual([MEASURED_JEV_CONFIGURATION.model, MEASURED_JEV_CALIBRATION]);
+      expect([provider.model, provider.calibration]).toEqual([MEASURED_JEV_CONFIGURATION.model, CALIBRATED_JEV_CALIBRATION]);
     }
     expect(sent).toHaveLength(0);
   });
@@ -906,10 +907,16 @@ describe('configuration', () => {
     );
   });
 
-  test('without a calibration, the adapter uses the calibration that matches the measurement, as a copy', () => {
-    const { provider } = jev();
-    expect([provider.calibration, provider.calibration === MEASURED_JEV_CALIBRATION]).toEqual([MEASURED_JEV_CALIBRATION, false]);
-    expect(provider.calibration.thresholds).not.toBe(MEASURED_JEV_CALIBRATION.thresholds);
+  test('without a calibration, the adapter uses the calibration of T035, as a copy', () => {
+    const provider = createJevDecisionProvider({ apiKey: API_KEY });
+    expect([provider.calibration, provider.calibration === CALIBRATED_JEV_CALIBRATION]).toEqual([CALIBRATED_JEV_CALIBRATION, false]);
+    expect(provider.calibration.thresholds).not.toBe(CALIBRATED_JEV_CALIBRATION.thresholds);
+    // The calibration of T035 states a threshold for the seven types that the two passes confirm, and none for the others.
+    expect(Object.keys(CALIBRATED_JEV_CALIBRATION.thresholds).sort()).toEqual(
+      ['answer_correctness', 'answer_relevance', 'citation_entailment', 'claim_relation', 'duplicate_finding', 'intent', 'source_relevance'],
+    );
+    expect([CALIBRATED_JEV_CALIBRATION.providerId, CALIBRATED_JEV_CALIBRATION.modelId, CALIBRATED_JEV_CALIBRATION.version]).toEqual([PROVIDER, MODEL, VERSION]);
+    expect(Object.isFrozen(CALIBRATED_JEV_CALIBRATION.thresholds)).toBe(true);
   });
 
   test('the measured configuration states the endpoint, the alias, the price list, the limit of T004 and the context of the model', () => {

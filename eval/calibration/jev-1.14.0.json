@@ -1,0 +1,14 @@
+{
+  "providerId": "jev",
+  "modelId": "jev-latest",
+  "version": "jev-1.14.0",
+  "thresholds": {
+    "intent": 0.95,
+    "source_relevance": 0.6,
+    "claim_relation": 0.5,
+    "duplicate_finding": 0.5,
+    "answer_relevance": 0.65,
+    "answer_correctness": 0.95,
+    "citation_entailment": 0.5
+  }
+}

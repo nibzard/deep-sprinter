@@ -111,6 +111,28 @@ export const MEASURED_JEV_CALIBRATION: CalibrationSettings = Object.freeze({
 });
 
 /**
+ * The calibration of T035 on the labeled decision set (spec.md §5.2), measured on 2026-12-03 in two passes with the
+ * model `jev-1.14.0`. A decision type has a threshold only when the two passes confirm it: at least 20 certain answers,
+ * and at most 5 percent of errors among them. The other seven types have no threshold, so each of their judgments is
+ * uncertain. The set, the rule and the results are in `eval/calibration`. `tests/calibration.test.ts` checks that this
+ * value is the value of `eval/calibration/jev-1.14.0.json`.
+ */
+export const CALIBRATED_JEV_CALIBRATION: CalibrationSettings = Object.freeze({
+  providerId: JEV_PROVIDER,
+  modelId: MEASURED_JEV_CONFIGURATION.model,
+  version: 'jev-1.14.0',
+  thresholds: Object.freeze({
+    intent: 0.95,
+    source_relevance: 0.6,
+    claim_relation: 0.5,
+    duplicate_finding: 0.5,
+    answer_relevance: 0.65,
+    answer_correctness: 0.95,
+    citation_entailment: 0.5,
+  }),
+});
+
+/**
  * The calibration of the adapter from its option. A calibration of another provider or of another model than the model
  * of the request is a configuration error: a threshold belongs to one adapter and to one model.
  */

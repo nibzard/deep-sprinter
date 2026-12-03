@@ -1,0 +1,7312 @@
+{
+ "version": "answers-v1",
+ "form": "backticks",
+ "pass": 1,
+ "set": {
+  "file": "eval/calibration/decision-set.v1.json",
+  "sha256": "918a7a6740d024363eabb5f44c382f54f87f379fa8f0a2dddba1a5be8dd76515",
+  "digest": "2a4ece2b80f3f6e147d0e38dcd620349c525f6b582357636abf9aa21452e1fbc"
+ },
+ "configuration": {
+  "endpoint": "https://api.typesafe.ai/v1/systemone",
+  "model": "jev-latest",
+  "answerTimeoutMs": 4000
+ },
+ "calibration": {
+  "version": "jev-1.14.0",
+  "thresholds": {
+   "classification": 0.7,
+   "rating": 0.7,
+   "intent": 0.7,
+   "complexity": 0.7,
+   "retrieval_route": 0.7,
+   "source_relevance": 0.7,
+   "primary_source_likelihood": 0.7,
+   "claim_relation": 0.7,
+   "duplicate_finding": 0.7,
+   "gap_importance": 0.7,
+   "expected_novelty": 0.7,
+   "answer_relevance": 0.7,
+   "answer_correctness": 0.7,
+   "citation_entailment": 0.7
+  }
+ },
+ "startedAt": "2026-12-03T05:56:44.889Z",
+ "finishedAt": "2026-12-03T05:56:59.652Z",
+ "groups": [
+  {
+   "id": "sources-q1",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 29,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 407,
+   "inputTokens": 14606,
+   "outputTokens": 1231,
+   "chargeMicroUsd": 614,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q1:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "source_relevance:sources-q1:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.83,
+     "probability": 0.17
+    },
+    {
+     "id": "source_relevance:sources-q1:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q1:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.91,
+     "probability": 0.09
+    },
+    {
+     "id": "source_relevance:sources-q1:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q1:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.84,
+     "probability": 0.84
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.69,
+     "probability": 0.69
+    },
+    {
+     "id": "source_relevance:sources-q1:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q1:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 7,
+     "label": "no",
+     "strength": 0.77,
+     "probability": 0.23
+    },
+    {
+     "id": "source_relevance:sources-q1:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 8,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "source_relevance:sources-q1:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 9,
+     "label": "no",
+     "strength": 0.78,
+     "probability": 0.22
+    },
+    {
+     "id": "source_relevance:sources-q1:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 10,
+     "label": "yes",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q1:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.82,
+     "probability": 0.82
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.75,
+     "probability": 0.25
+    },
+    {
+     "id": "source_relevance:sources-q1:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.62,
+     "probability": 0.62
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.55,
+     "probability": 0.45
+    },
+    {
+     "id": "source_relevance:sources-q1:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.52,
+     "probability": 0.52
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.56,
+     "probability": 0.56
+    },
+    {
+     "id": "source_relevance:sources-q1:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.71,
+     "probability": 0.71
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.6599999999999999,
+     "probability": 0.34
+    },
+    {
+     "id": "source_relevance:sources-q1:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 15,
+     "label": "yes",
+     "strength": 0.71,
+     "probability": 0.71
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.61,
+     "probability": 0.39
+    },
+    {
+     "id": "source_relevance:sources-q1:16",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 16,
+     "label": "yes",
+     "strength": 0.58,
+     "probability": 0.58
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:16",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 16,
+     "label": "yes",
+     "strength": 0.59,
+     "probability": 0.59
+    },
+    {
+     "id": "source_relevance:sources-q1:17",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 17,
+     "label": "yes",
+     "strength": 0.61,
+     "probability": 0.61
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:17",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 17,
+     "label": "yes",
+     "strength": 0.64,
+     "probability": 0.64
+    },
+    {
+     "id": "source_relevance:sources-q1:18",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 18,
+     "label": "yes",
+     "strength": 0.64,
+     "probability": 0.64
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:18",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 18,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    },
+    {
+     "id": "source_relevance:sources-q1:19",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 19,
+     "label": "yes",
+     "strength": 0.55,
+     "probability": 0.55
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:19",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 19,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    },
+    {
+     "id": "source_relevance:sources-q1:20",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 20,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:20",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 20,
+     "label": "no",
+     "strength": 0.5800000000000001,
+     "probability": 0.42
+    },
+    {
+     "id": "source_relevance:sources-q1:21",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 21,
+     "label": "no",
+     "strength": 0.52,
+     "probability": 0.48
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:21",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 21,
+     "label": "no",
+     "strength": 0.71,
+     "probability": 0.29
+    },
+    {
+     "id": "source_relevance:sources-q1:22",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 22,
+     "label": "no",
+     "strength": 0.6,
+     "probability": 0.4
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:22",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 22,
+     "label": "no",
+     "strength": 0.6799999999999999,
+     "probability": 0.32
+    },
+    {
+     "id": "source_relevance:sources-q1:23",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 23,
+     "label": "no",
+     "strength": 0.5700000000000001,
+     "probability": 0.43
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:23",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 23,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q1:24",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 24,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:24",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 24,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q1:25",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 25,
+     "label": "no",
+     "strength": 0.7,
+     "probability": 0.3
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:25",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 25,
+     "label": "no",
+     "strength": 0.73,
+     "probability": 0.27
+    },
+    {
+     "id": "source_relevance:sources-q1:26",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 26,
+     "label": "no",
+     "strength": 0.77,
+     "probability": 0.23
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:26",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 26,
+     "label": "no",
+     "strength": 0.7,
+     "probability": 0.3
+    },
+    {
+     "id": "source_relevance:sources-q1:27",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 27,
+     "label": "no",
+     "strength": 0.8,
+     "probability": 0.2
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:27",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 27,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q1:28",
+     "decisionType": "source_relevance",
+     "group": "sources-q1",
+     "slot": 28,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "primary_source_likelihood:sources-q1:28",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q1",
+     "slot": 28,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    }
+   ]
+  },
+  {
+   "id": "sources-q2",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 18,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 236,
+   "inputTokens": 10887,
+   "outputTokens": 758,
+   "chargeMicroUsd": 458,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q2:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "source_relevance:sources-q2:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.91,
+     "probability": 0.09
+    },
+    {
+     "id": "source_relevance:sources-q2:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q2:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.92,
+     "probability": 0.92
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.9,
+     "probability": 0.9
+    },
+    {
+     "id": "source_relevance:sources-q2:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    },
+    {
+     "id": "source_relevance:sources-q2:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 5,
+     "label": "no",
+     "strength": 0.92,
+     "probability": 0.08
+    },
+    {
+     "id": "source_relevance:sources-q2:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "source_relevance:sources-q2:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 7,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "source_relevance:sources-q2:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 8,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q2:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 9,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q2:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 10,
+     "label": "yes",
+     "strength": 0.73,
+     "probability": 0.73
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.84,
+     "probability": 0.16
+    },
+    {
+     "id": "source_relevance:sources-q2:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.65,
+     "probability": 0.65
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q2:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.82,
+     "probability": 0.82
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q2:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.83,
+     "probability": 0.83
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 13,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q2:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.71,
+     "probability": 0.71
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q2:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q2:16",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 16,
+     "label": "no",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:16",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 16,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q2:17",
+     "decisionType": "source_relevance",
+     "group": "sources-q2",
+     "slot": 17,
+     "label": "no",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "primary_source_likelihood:sources-q2:17",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q2",
+     "slot": 17,
+     "label": "no",
+     "strength": 0.5700000000000001,
+     "probability": 0.43
+    }
+   ]
+  },
+  {
+   "id": "sources-q3",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 16,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 217,
+   "inputTokens": 12755,
+   "outputTokens": 672,
+   "chargeMicroUsd": 536,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q3:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "source_relevance:sources-q3:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.85,
+     "probability": 0.85
+    },
+    {
+     "id": "source_relevance:sources-q3:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.57,
+     "probability": 0.57
+    },
+    {
+     "id": "source_relevance:sources-q3:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.65,
+     "probability": 0.65
+    },
+    {
+     "id": "source_relevance:sources-q3:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.9,
+     "probability": 0.9
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.75,
+     "probability": 0.75
+    },
+    {
+     "id": "source_relevance:sources-q3:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.68,
+     "probability": 0.68
+    },
+    {
+     "id": "source_relevance:sources-q3:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    },
+    {
+     "id": "source_relevance:sources-q3:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.89,
+     "probability": 0.89
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 7,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q3:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.6,
+     "probability": 0.6
+    },
+    {
+     "id": "source_relevance:sources-q3:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.92,
+     "probability": 0.92
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 9,
+     "label": "no",
+     "strength": 0.88,
+     "probability": 0.12
+    },
+    {
+     "id": "source_relevance:sources-q3:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 10,
+     "label": "yes",
+     "strength": 0.88,
+     "probability": 0.88
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "source_relevance:sources-q3:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.79,
+     "probability": 0.79
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.56,
+     "probability": 0.56
+    },
+    {
+     "id": "source_relevance:sources-q3:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.69,
+     "probability": 0.31
+    },
+    {
+     "id": "source_relevance:sources-q3:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 13,
+     "label": "no",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.62,
+     "probability": 0.62
+    },
+    {
+     "id": "source_relevance:sources-q3:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.5800000000000001,
+     "probability": 0.42
+    },
+    {
+     "id": "source_relevance:sources-q3:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q3",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "primary_source_likelihood:sources-q3:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q3",
+     "slot": 15,
+     "label": "yes",
+     "strength": 0.55,
+     "probability": 0.55
+    }
+   ]
+  },
+  {
+   "id": "sources-q4",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 19,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 257,
+   "inputTokens": 13243,
+   "outputTokens": 801,
+   "chargeMicroUsd": 557,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q4:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 0,
+     "label": "no",
+     "strength": 0.55,
+     "probability": 0.45
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 0,
+     "label": "no",
+     "strength": 0.56,
+     "probability": 0.44
+    },
+    {
+     "id": "source_relevance:sources-q4:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.8,
+     "probability": 0.8
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "source_relevance:sources-q4:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.55,
+     "probability": 0.45
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.5700000000000001,
+     "probability": 0.43
+    },
+    {
+     "id": "source_relevance:sources-q4:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.84,
+     "probability": 0.84
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.8,
+     "probability": 0.2
+    },
+    {
+     "id": "source_relevance:sources-q4:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.51,
+     "probability": 0.49
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.76,
+     "probability": 0.24
+    },
+    {
+     "id": "source_relevance:sources-q4:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.79,
+     "probability": 0.79
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.77,
+     "probability": 0.77
+    },
+    {
+     "id": "source_relevance:sources-q4:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.64,
+     "probability": 0.64
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.57,
+     "probability": 0.57
+    },
+    {
+     "id": "source_relevance:sources-q4:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.55,
+     "probability": 0.55
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 7,
+     "label": "no",
+     "strength": 0.6699999999999999,
+     "probability": 0.33
+    },
+    {
+     "id": "source_relevance:sources-q4:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 8,
+     "label": "no",
+     "strength": 0.6699999999999999,
+     "probability": 0.33
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 8,
+     "label": "no",
+     "strength": 0.63,
+     "probability": 0.37
+    },
+    {
+     "id": "source_relevance:sources-q4:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "source_relevance:sources-q4:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.6,
+     "probability": 0.4
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q4:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.74,
+     "probability": 0.26
+    },
+    {
+     "id": "source_relevance:sources-q4:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.73,
+     "probability": 0.73
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.69,
+     "probability": 0.31
+    },
+    {
+     "id": "source_relevance:sources-q4:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.51,
+     "probability": 0.51
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 13,
+     "label": "no",
+     "strength": 0.52,
+     "probability": 0.48
+    },
+    {
+     "id": "source_relevance:sources-q4:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.51,
+     "probability": 0.49
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 14,
+     "label": "no",
+     "strength": 0.5800000000000001,
+     "probability": 0.42
+    },
+    {
+     "id": "source_relevance:sources-q4:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.6799999999999999,
+     "probability": 0.32
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 15,
+     "label": "yes",
+     "strength": 0.61,
+     "probability": 0.61
+    },
+    {
+     "id": "source_relevance:sources-q4:16",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 16,
+     "label": "no",
+     "strength": 0.92,
+     "probability": 0.08
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:16",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 16,
+     "label": "yes",
+     "strength": 0.76,
+     "probability": 0.76
+    },
+    {
+     "id": "source_relevance:sources-q4:17",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 17,
+     "label": "no",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:17",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 17,
+     "label": "yes",
+     "strength": 0.62,
+     "probability": 0.62
+    },
+    {
+     "id": "source_relevance:sources-q4:18",
+     "decisionType": "source_relevance",
+     "group": "sources-q4",
+     "slot": 18,
+     "label": "no",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "primary_source_likelihood:sources-q4:18",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q4",
+     "slot": 18,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    }
+   ]
+  },
+  {
+   "id": "sources-q5",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 20,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 397,
+   "inputTokens": 12286,
+   "outputTokens": 844,
+   "chargeMicroUsd": 517,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q5:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.8,
+     "probability": 0.8
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.63,
+     "probability": 0.63
+    },
+    {
+     "id": "source_relevance:sources-q5:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.92,
+     "probability": 0.92
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.91,
+     "probability": 0.91
+    },
+    {
+     "id": "source_relevance:sources-q5:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.72,
+     "probability": 0.28
+    },
+    {
+     "id": "source_relevance:sources-q5:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.91,
+     "probability": 0.91
+    },
+    {
+     "id": "source_relevance:sources-q5:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.81,
+     "probability": 0.81
+    },
+    {
+     "id": "source_relevance:sources-q5:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.88,
+     "probability": 0.88
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.89,
+     "probability": 0.89
+    },
+    {
+     "id": "source_relevance:sources-q5:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.85,
+     "probability": 0.85
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.83,
+     "probability": 0.83
+    },
+    {
+     "id": "source_relevance:sources-q5:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.81,
+     "probability": 0.81
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.8,
+     "probability": 0.8
+    },
+    {
+     "id": "source_relevance:sources-q5:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.76,
+     "probability": 0.76
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.52,
+     "probability": 0.52
+    },
+    {
+     "id": "source_relevance:sources-q5:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.88,
+     "probability": 0.88
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 9,
+     "label": "no",
+     "strength": 0.77,
+     "probability": 0.23
+    },
+    {
+     "id": "source_relevance:sources-q5:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 10,
+     "label": "yes",
+     "strength": 0.84,
+     "probability": 0.84
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 10,
+     "label": "yes",
+     "strength": 0.73,
+     "probability": 0.73
+    },
+    {
+     "id": "source_relevance:sources-q5:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.79,
+     "probability": 0.79
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.61,
+     "probability": 0.39
+    },
+    {
+     "id": "source_relevance:sources-q5:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.76,
+     "probability": 0.76
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "source_relevance:sources-q5:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.76,
+     "probability": 0.76
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 13,
+     "label": "no",
+     "strength": 0.52,
+     "probability": 0.48
+    },
+    {
+     "id": "source_relevance:sources-q5:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.74,
+     "probability": 0.74
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.54,
+     "probability": 0.54
+    },
+    {
+     "id": "source_relevance:sources-q5:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 15,
+     "label": "yes",
+     "strength": 0.72,
+     "probability": 0.72
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 15,
+     "label": "yes",
+     "strength": 0.7,
+     "probability": 0.7
+    },
+    {
+     "id": "source_relevance:sources-q5:16",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 16,
+     "label": "yes",
+     "strength": 0.62,
+     "probability": 0.62
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:16",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 16,
+     "label": "yes",
+     "strength": 0.62,
+     "probability": 0.62
+    },
+    {
+     "id": "source_relevance:sources-q5:17",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 17,
+     "label": "no",
+     "strength": 0.86,
+     "probability": 0.14
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:17",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 17,
+     "label": "yes",
+     "strength": 0.54,
+     "probability": 0.54
+    },
+    {
+     "id": "source_relevance:sources-q5:18",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 18,
+     "label": "no",
+     "strength": 0.92,
+     "probability": 0.08
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:18",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 18,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    },
+    {
+     "id": "source_relevance:sources-q5:19",
+     "decisionType": "source_relevance",
+     "group": "sources-q5",
+     "slot": 19,
+     "label": "no",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "primary_source_likelihood:sources-q5:19",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q5",
+     "slot": 19,
+     "label": "yes",
+     "strength": 0.7,
+     "probability": 0.7
+    }
+   ]
+  },
+  {
+   "id": "sources-q6",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 19,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 260,
+   "inputTokens": 12562,
+   "outputTokens": 801,
+   "chargeMicroUsd": 528,
+   "answers": [
+    {
+     "id": "source_relevance:sources-q6:0",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "source_relevance:sources-q6:1",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.88,
+     "probability": 0.12
+    },
+    {
+     "id": "source_relevance:sources-q6:2",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.83,
+     "probability": 0.83
+    },
+    {
+     "id": "source_relevance:sources-q6:3",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "source_relevance:sources-q6:4",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.87,
+     "probability": 0.13
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.83,
+     "probability": 0.83
+    },
+    {
+     "id": "source_relevance:sources-q6:5",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 5,
+     "label": "no",
+     "strength": 0.64,
+     "probability": 0.36
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.71,
+     "probability": 0.71
+    },
+    {
+     "id": "source_relevance:sources-q6:6",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 6,
+     "label": "yes",
+     "strength": 0.78,
+     "probability": 0.78
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.51,
+     "probability": 0.49
+    },
+    {
+     "id": "source_relevance:sources-q6:7",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 7,
+     "label": "yes",
+     "strength": 0.86,
+     "probability": 0.86
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:7",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 7,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-q6:8",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 8,
+     "label": "yes",
+     "strength": 0.86,
+     "probability": 0.86
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:8",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 8,
+     "label": "no",
+     "strength": 0.84,
+     "probability": 0.16
+    },
+    {
+     "id": "source_relevance:sources-q6:9",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 9,
+     "label": "yes",
+     "strength": 0.5,
+     "probability": 0.5
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:9",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 9,
+     "label": "no",
+     "strength": 0.62,
+     "probability": 0.38
+    },
+    {
+     "id": "source_relevance:sources-q6:10",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.52,
+     "probability": 0.48
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:10",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 10,
+     "label": "no",
+     "strength": 0.64,
+     "probability": 0.36
+    },
+    {
+     "id": "source_relevance:sources-q6:11",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 11,
+     "label": "yes",
+     "strength": 0.57,
+     "probability": 0.57
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:11",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 11,
+     "label": "no",
+     "strength": 0.8,
+     "probability": 0.2
+    },
+    {
+     "id": "source_relevance:sources-q6:12",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 12,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:12",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 12,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "source_relevance:sources-q6:13",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 13,
+     "label": "yes",
+     "strength": 0.6,
+     "probability": 0.6
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:13",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 13,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "source_relevance:sources-q6:14",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.78,
+     "probability": 0.78
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:14",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 14,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    },
+    {
+     "id": "source_relevance:sources-q6:15",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:15",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 15,
+     "label": "no",
+     "strength": 0.5700000000000001,
+     "probability": 0.43
+    },
+    {
+     "id": "source_relevance:sources-q6:16",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 16,
+     "label": "no",
+     "strength": 0.89,
+     "probability": 0.11
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:16",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 16,
+     "label": "no",
+     "strength": 0.6599999999999999,
+     "probability": 0.34
+    },
+    {
+     "id": "source_relevance:sources-q6:17",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 17,
+     "label": "no",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:17",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 17,
+     "label": "yes",
+     "strength": 0.55,
+     "probability": 0.55
+    },
+    {
+     "id": "source_relevance:sources-q6:18",
+     "decisionType": "source_relevance",
+     "group": "sources-q6",
+     "slot": 18,
+     "label": "no",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "primary_source_likelihood:sources-q6:18",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-q6",
+     "slot": 18,
+     "label": "yes",
+     "strength": 0.56,
+     "probability": 0.56
+    }
+   ]
+  },
+  {
+   "id": "sources-fixture-harbour-tide",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 5,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 203,
+   "inputTokens": 1554,
+   "outputTokens": 209,
+   "chargeMicroUsd": 66,
+   "answers": [
+    {
+     "id": "source_relevance:sources-fixture-harbour-tide:0",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-harbour-tide:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.56,
+     "probability": 0.56
+    },
+    {
+     "id": "source_relevance:sources-fixture-harbour-tide:1",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-harbour-tide:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.53,
+     "probability": 0.47
+    },
+    {
+     "id": "source_relevance:sources-fixture-harbour-tide:2",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-harbour-tide:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.74,
+     "probability": 0.74
+    },
+    {
+     "id": "source_relevance:sources-fixture-harbour-tide:3",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-harbour-tide:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.51,
+     "probability": 0.49
+    },
+    {
+     "id": "source_relevance:sources-fixture-harbour-tide:4",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-harbour-tide:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-harbour-tide",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.55,
+     "probability": 0.55
+    }
+   ]
+  },
+  {
+   "id": "sources-fixture-alder-road-bridge",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 6,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 205,
+   "inputTokens": 1769,
+   "outputTokens": 250,
+   "chargeMicroUsd": 75,
+   "answers": [
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:0",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.9,
+     "probability": 0.9
+    },
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:1",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.72,
+     "probability": 0.72
+    },
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:2",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.66,
+     "probability": 0.66
+    },
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:3",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.74,
+     "probability": 0.74
+    },
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:4",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "source_relevance:sources-fixture-alder-road-bridge:5",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 5,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-alder-road-bridge:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-alder-road-bridge",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.52,
+     "probability": 0.52
+    }
+   ]
+  },
+  {
+   "id": "sources-fixture-northport-ferry-fares",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 6,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 175,
+   "inputTokens": 1733,
+   "outputTokens": 250,
+   "chargeMicroUsd": 73,
+   "answers": [
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:0",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:1",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.53,
+     "probability": 0.53
+    },
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:2",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.94,
+     "probability": 0.06
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.88,
+     "probability": 0.12
+    },
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:3",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 3,
+     "label": "yes",
+     "strength": 0.58,
+     "probability": 0.58
+    },
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:4",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.8,
+     "probability": 0.8
+    },
+    {
+     "id": "source_relevance:sources-fixture-northport-ferry-fares:5",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 5,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-northport-ferry-fares:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-northport-ferry-fares",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.67,
+     "probability": 0.67
+    }
+   ]
+  },
+  {
+   "id": "sources-fixture-riverside-market",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 7,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 181,
+   "inputTokens": 2038,
+   "outputTokens": 291,
+   "chargeMicroUsd": 86,
+   "answers": [
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:0",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.69,
+     "probability": 0.69
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:1",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 1,
+     "label": "yes",
+     "strength": 0.65,
+     "probability": 0.65
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:2",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 2,
+     "label": "yes",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:3",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:3",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 3,
+     "label": "no",
+     "strength": 0.75,
+     "probability": 0.25
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:4",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 4,
+     "label": "no",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:4",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 4,
+     "label": "yes",
+     "strength": 0.82,
+     "probability": 0.82
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:5",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 5,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:5",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 5,
+     "label": "yes",
+     "strength": 0.74,
+     "probability": 0.74
+    },
+    {
+     "id": "source_relevance:sources-fixture-riverside-market:6",
+     "decisionType": "source_relevance",
+     "group": "sources-fixture-riverside-market",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-fixture-riverside-market:6",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-fixture-riverside-market",
+     "slot": 6,
+     "label": "no",
+     "strength": 0.9,
+     "probability": 0.1
+    }
+   ]
+  },
+  {
+   "id": "sources-smoke",
+   "method": "judgeSources",
+   "purpose": "calibration",
+   "items": 3,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 172,
+   "inputTokens": 906,
+   "outputTokens": 127,
+   "chargeMicroUsd": 39,
+   "answers": [
+    {
+     "id": "source_relevance:sources-smoke:0",
+     "decisionType": "source_relevance",
+     "group": "sources-smoke",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "primary_source_likelihood:sources-smoke:0",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-smoke",
+     "slot": 0,
+     "label": "yes",
+     "strength": 0.59,
+     "probability": 0.59
+    },
+    {
+     "id": "source_relevance:sources-smoke:1",
+     "decisionType": "source_relevance",
+     "group": "sources-smoke",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "primary_source_likelihood:sources-smoke:1",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-smoke",
+     "slot": 1,
+     "label": "no",
+     "strength": 0.85,
+     "probability": 0.15
+    },
+    {
+     "id": "source_relevance:sources-smoke:2",
+     "decisionType": "source_relevance",
+     "group": "sources-smoke",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.91,
+     "probability": 0.09
+    },
+    {
+     "id": "primary_source_likelihood:sources-smoke:2",
+     "decisionType": "primary_source_likelihood",
+     "group": "sources-smoke",
+     "slot": 2,
+     "label": "no",
+     "strength": 0.89,
+     "probability": 0.11
+    }
+   ]
+  },
+  {
+   "id": "citations-0",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 175,
+   "inputTokens": 2881,
+   "outputTokens": 258,
+   "chargeMicroUsd": 122,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-0:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 1,
+     "probability": 1
+    },
+    {
+     "id": "citation_entailment:citations-0:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 1,
+     "probability": 1
+    },
+    {
+     "id": "citation_entailment:citations-0:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-0:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-0:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-0:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-0:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-0",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "claims-0",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 180,
+   "inputTokens": 3301,
+   "outputTokens": 541,
+   "chargeMicroUsd": 139,
+   "answers": [
+    {
+     "id": "claim_relation:claims-0:0",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:1",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:2",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:3",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-0:4",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:5",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 5,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:6",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:7",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 7,
+     "label": "insufficient",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-0:8",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 8,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-0:9",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 0.97,
+     "concentration": 0.96
+    },
+    {
+     "id": "claim_relation:claims-0:10",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 10,
+     "label": "insufficient",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-0:11",
+     "decisionType": "claim_relation",
+     "group": "claims-0",
+     "slot": 11,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    }
+   ]
+  },
+  {
+   "id": "claim-single-0",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-0",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 165,
+   "inputTokens": 555,
+   "outputTokens": 46,
+   "chargeMicroUsd": 24,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-0:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-0",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-0",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-0",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 160,
+   "inputTokens": 520,
+   "outputTokens": 25,
+   "chargeMicroUsd": 22,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-0:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-0",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    }
+   ]
+  },
+  {
+   "id": "citations-1",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 187,
+   "inputTokens": 2627,
+   "outputTokens": 258,
+   "chargeMicroUsd": 111,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-1:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-1:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 1,
+     "probability": 1
+    },
+    {
+     "id": "citation_entailment:citations-1:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 2,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-1:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 1,
+     "probability": 1
+    },
+    {
+     "id": "citation_entailment:citations-1:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-1:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-1:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-1:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-1:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-1:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-1:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-1:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-1",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    }
+   ]
+  },
+  {
+   "id": "claims-1",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 169,
+   "inputTokens": 3047,
+   "outputTokens": 536,
+   "chargeMicroUsd": 128,
+   "answers": [
+    {
+     "id": "claim_relation:claims-1:0",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:1",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:2",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 2,
+     "label": "insufficient",
+     "strength": 0.71,
+     "concentration": 0.56
+    },
+    {
+     "id": "claim_relation:claims-1:3",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 3,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:4",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:5",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 5,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:6",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:7",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:8",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:9",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 9,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-1:10",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-1:11",
+     "decisionType": "claim_relation",
+     "group": "claims-1",
+     "slot": 11,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-1",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-1",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 218,
+   "inputTokens": 486,
+   "outputTokens": 48,
+   "chargeMicroUsd": 21,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-1:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-1",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-1",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-1",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 192,
+   "inputTokens": 451,
+   "outputTokens": 25,
+   "chargeMicroUsd": 19,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-1:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-1",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-2",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 210,
+   "inputTokens": 2941,
+   "outputTokens": 258,
+   "chargeMicroUsd": 124,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-2:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-2:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 1,
+     "probability": 1
+    },
+    {
+     "id": "citation_entailment:citations-2:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-2:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-2:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.88,
+     "probability": 0.12
+    },
+    {
+     "id": "citation_entailment:citations-2:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-2:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-2:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-2:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-2:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-2:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-2:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-2",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    }
+   ]
+  },
+  {
+   "id": "claims-2",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 195,
+   "inputTokens": 3361,
+   "outputTokens": 540,
+   "chargeMicroUsd": 142,
+   "answers": [
+    {
+     "id": "claim_relation:claims-2:0",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:1",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:2",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:3",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:4",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 4,
+     "label": "insufficient",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-2:5",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:6",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 6,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:7",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:8",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 8,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:9",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 9,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:10",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-2:11",
+     "decisionType": "claim_relation",
+     "group": "claims-2",
+     "slot": 11,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-2",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-2",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 154,
+   "inputTokens": 487,
+   "outputTokens": 49,
+   "chargeMicroUsd": 21,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-2:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-2",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-2",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-2",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 183,
+   "inputTokens": 452,
+   "outputTokens": 25,
+   "chargeMicroUsd": 19,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-2:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-2",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-3",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 200,
+   "inputTokens": 6173,
+   "outputTokens": 258,
+   "chargeMicroUsd": 260,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-3:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-3:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-3:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.69,
+     "probability": 0.69
+    },
+    {
+     "id": "citation_entailment:citations-3:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-3:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-3:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.94,
+     "probability": 0.06
+    },
+    {
+     "id": "citation_entailment:citations-3:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-3:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "citation_entailment:citations-3:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-3:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-3:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 10,
+     "label": "entailed",
+     "strength": 0.9,
+     "probability": 0.9
+    },
+    {
+     "id": "citation_entailment:citations-3:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-3",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.81,
+     "probability": 0.81
+    }
+   ]
+  },
+  {
+   "id": "claims-3",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 221,
+   "inputTokens": 6593,
+   "outputTokens": 537,
+   "chargeMicroUsd": 277,
+   "answers": [
+    {
+     "id": "claim_relation:claims-3:0",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:1",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:2",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.74,
+     "concentration": 0.61
+    },
+    {
+     "id": "claim_relation:claims-3:3",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:4",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:5",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 0.92,
+     "concentration": 0.88
+    },
+    {
+     "id": "claim_relation:claims-3:6",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 6,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:7",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-3:8",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 8,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-3:9",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 9,
+     "label": "supports",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-3:10",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 10,
+     "label": "supports",
+     "strength": 0.89,
+     "concentration": 0.83
+    },
+    {
+     "id": "claim_relation:claims-3:11",
+     "decisionType": "claim_relation",
+     "group": "claims-3",
+     "slot": 11,
+     "label": "supports",
+     "strength": 0.88,
+     "concentration": 0.82
+    }
+   ]
+  },
+  {
+   "id": "claim-single-3",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-3",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 192,
+   "inputTokens": 523,
+   "outputTokens": 49,
+   "chargeMicroUsd": 22,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-3:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-3",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-3",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-3",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 164,
+   "inputTokens": 488,
+   "outputTokens": 25,
+   "chargeMicroUsd": 21,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-3:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-3",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-4",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 179,
+   "inputTokens": 2877,
+   "outputTokens": 258,
+   "chargeMicroUsd": 121,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-4:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-4:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-4:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-4:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-4:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-4:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.95,
+     "probability": 0.95
+    },
+    {
+     "id": "citation_entailment:citations-4:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-4:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-4:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-4:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-4:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 10,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-4:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-4",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "claims-4",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 172,
+   "inputTokens": 3297,
+   "outputTokens": 536,
+   "chargeMicroUsd": 139,
+   "answers": [
+    {
+     "id": "claim_relation:claims-4:0",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-4:1",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 1,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:2",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-4:3",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 3,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:4",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 4,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:5",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 5,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-4:6",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:7",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-4:8",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 8,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:9",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-4:10",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 10,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-4:11",
+     "decisionType": "claim_relation",
+     "group": "claims-4",
+     "slot": 11,
+     "label": "contradicts",
+     "strength": 0.98,
+     "concentration": 0.97
+    }
+   ]
+  },
+  {
+   "id": "claim-single-4",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-4",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 248,
+   "inputTokens": 421,
+   "outputTokens": 48,
+   "chargeMicroUsd": 18,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-4:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-4",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 0.97,
+     "concentration": 0.96
+    }
+   ]
+  },
+  {
+   "id": "citation-single-4",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-4",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 172,
+   "inputTokens": 386,
+   "outputTokens": 25,
+   "chargeMicroUsd": 17,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-4:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-4",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-5",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 192,
+   "inputTokens": 4338,
+   "outputTokens": 258,
+   "chargeMicroUsd": 183,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-5:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-5:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-5:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-5:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-5:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-5:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.89,
+     "probability": 0.89
+    },
+    {
+     "id": "citation_entailment:citations-5:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.94,
+     "probability": 0.06
+    },
+    {
+     "id": "citation_entailment:citations-5:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 7,
+     "label": "entailed",
+     "strength": 0.87,
+     "probability": 0.87
+    },
+    {
+     "id": "citation_entailment:citations-5:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "citation_entailment:citations-5:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-5:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 10,
+     "label": "entailed",
+     "strength": 0.89,
+     "probability": 0.89
+    },
+    {
+     "id": "citation_entailment:citations-5:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-5",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    }
+   ]
+  },
+  {
+   "id": "claims-5",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 189,
+   "inputTokens": 4758,
+   "outputTokens": 533,
+   "chargeMicroUsd": 200,
+   "answers": [
+    {
+     "id": "claim_relation:claims-5:0",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:1",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:2",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:3",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:4",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:5",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 5,
+     "label": "supports",
+     "strength": 0.92,
+     "concentration": 0.88
+    },
+    {
+     "id": "claim_relation:claims-5:6",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-5:7",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 7,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-5:8",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-5:9",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-5:10",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 10,
+     "label": "supports",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-5:11",
+     "decisionType": "claim_relation",
+     "group": "claims-5",
+     "slot": 11,
+     "label": "contradicts",
+     "strength": 0.93,
+     "concentration": 0.89
+    }
+   ]
+  },
+  {
+   "id": "claim-single-5",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-5",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 178,
+   "inputTokens": 590,
+   "outputTokens": 46,
+   "chargeMicroUsd": 25,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-5:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-5",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-5",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-5",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 147,
+   "inputTokens": 555,
+   "outputTokens": 25,
+   "chargeMicroUsd": 24,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-5:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-5",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    }
+   ]
+  },
+  {
+   "id": "citations-6",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 231,
+   "inputTokens": 3931,
+   "outputTokens": 258,
+   "chargeMicroUsd": 166,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-6:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-6:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-6:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.91,
+     "probability": 0.91
+    },
+    {
+     "id": "citation_entailment:citations-6:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-6:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-6:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.88,
+     "probability": 0.88
+    },
+    {
+     "id": "citation_entailment:citations-6:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-6:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-6:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.92,
+     "probability": 0.92
+    },
+    {
+     "id": "citation_entailment:citations-6:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-6:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-6:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-6",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.9,
+     "probability": 0.9
+    }
+   ]
+  },
+  {
+   "id": "claims-6",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 195,
+   "inputTokens": 4351,
+   "outputTokens": 533,
+   "chargeMicroUsd": 183,
+   "answers": [
+    {
+     "id": "claim_relation:claims-6:0",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:1",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:2",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-6:3",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 3,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:4",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-6:5",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 5,
+     "label": "supports",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-6:6",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 6,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:7",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:8",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 8,
+     "label": "supports",
+     "strength": 0.97,
+     "concentration": 0.96
+    },
+    {
+     "id": "claim_relation:claims-6:9",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-6:10",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 10,
+     "label": "insufficient",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-6:11",
+     "decisionType": "claim_relation",
+     "group": "claims-6",
+     "slot": 11,
+     "label": "supports",
+     "strength": 0.95,
+     "concentration": 0.92
+    }
+   ]
+  },
+  {
+   "id": "claim-single-6",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-6",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 175,
+   "inputTokens": 606,
+   "outputTokens": 49,
+   "chargeMicroUsd": 26,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-6:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-6",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 0.99,
+     "concentration": 0.98
+    }
+   ]
+  },
+  {
+   "id": "citation-single-6",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-6",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 152,
+   "inputTokens": 571,
+   "outputTokens": 25,
+   "chargeMicroUsd": 24,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-6:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-6",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-7",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 165,
+   "inputTokens": 3707,
+   "outputTokens": 258,
+   "chargeMicroUsd": 156,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-7:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    },
+    {
+     "id": "citation_entailment:citations-7:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-7:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 2,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-7:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-7:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-7:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-7:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    },
+    {
+     "id": "citation_entailment:citations-7:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "citation_entailment:citations-7:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.91,
+     "probability": 0.09
+    },
+    {
+     "id": "citation_entailment:citations-7:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-7:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-7:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-7",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    }
+   ]
+  },
+  {
+   "id": "claims-7",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 248,
+   "inputTokens": 4127,
+   "outputTokens": 541,
+   "chargeMicroUsd": 174,
+   "answers": [
+    {
+     "id": "claim_relation:claims-7:0",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 0.87,
+     "concentration": 0.8
+    },
+    {
+     "id": "claim_relation:claims-7:1",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-7:2",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 2,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-7:3",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 3,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-7:4",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 0.94,
+     "concentration": 0.91
+    },
+    {
+     "id": "claim_relation:claims-7:5",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 5,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-7:6",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 6,
+     "label": "insufficient",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-7:7",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 7,
+     "label": "insufficient",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-7:8",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 8,
+     "label": "insufficient",
+     "strength": 0.92,
+     "concentration": 0.88
+    },
+    {
+     "id": "claim_relation:claims-7:9",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 9,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-7:10",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-7:11",
+     "decisionType": "claim_relation",
+     "group": "claims-7",
+     "slot": 11,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-7",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-7",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 175,
+   "inputTokens": 509,
+   "outputTokens": 48,
+   "chargeMicroUsd": 22,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-7:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-7",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 0.98,
+     "concentration": 0.97
+    }
+   ]
+  },
+  {
+   "id": "citation-single-7",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-7",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 169,
+   "inputTokens": 474,
+   "outputTokens": 25,
+   "chargeMicroUsd": 20,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-7:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-7",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    }
+   ]
+  },
+  {
+   "id": "citations-8",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 197,
+   "inputTokens": 4798,
+   "outputTokens": 258,
+   "chargeMicroUsd": 202,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-8:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-8:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-8:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-8:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-8:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-8:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-8:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-8:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-8:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "citation_entailment:citations-8:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-8:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-8:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-8",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    }
+   ]
+  },
+  {
+   "id": "claims-8",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 200,
+   "inputTokens": 5218,
+   "outputTokens": 536,
+   "chargeMicroUsd": 220,
+   "answers": [
+    {
+     "id": "claim_relation:claims-8:0",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-8:1",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-8:2",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.94,
+     "concentration": 0.91
+    },
+    {
+     "id": "claim_relation:claims-8:3",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 3,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-8:4",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 4,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-8:5",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 0.51,
+     "concentration": 0.26
+    },
+    {
+     "id": "claim_relation:claims-8:6",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 6,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-8:7",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-8:8",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-8:9",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 0.94,
+     "concentration": 0.91
+    },
+    {
+     "id": "claim_relation:claims-8:10",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-8:11",
+     "decisionType": "claim_relation",
+     "group": "claims-8",
+     "slot": 11,
+     "label": "contradicts",
+     "strength": 0.95,
+     "concentration": 0.92
+    }
+   ]
+  },
+  {
+   "id": "claim-single-8",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-8",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 172,
+   "inputTokens": 471,
+   "outputTokens": 46,
+   "chargeMicroUsd": 20,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-8:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-8",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-8",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-8",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 152,
+   "inputTokens": 436,
+   "outputTokens": 25,
+   "chargeMicroUsd": 19,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-8:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-8",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    }
+   ]
+  },
+  {
+   "id": "citations-9",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 213,
+   "inputTokens": 6591,
+   "outputTokens": 258,
+   "chargeMicroUsd": 277,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-9:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-9:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-9:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-9:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-9:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-9:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-9:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-9:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-9:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-9:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "citation_entailment:citations-9:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-9:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-9",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    }
+   ]
+  },
+  {
+   "id": "claims-9",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 224,
+   "inputTokens": 7011,
+   "outputTokens": 531,
+   "chargeMicroUsd": 295,
+   "answers": [
+    {
+     "id": "claim_relation:claims-9:0",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:1",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:2",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:3",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:4",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 4,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:5",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:6",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 6,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-9:7",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:8",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:9",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 9,
+     "label": "supports",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-9:10",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-9:11",
+     "decisionType": "claim_relation",
+     "group": "claims-9",
+     "slot": 11,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-9",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-9",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 166,
+   "inputTokens": 1035,
+   "outputTokens": 46,
+   "chargeMicroUsd": 44,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-9:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-9",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-9",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-9",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 221,
+   "inputTokens": 1000,
+   "outputTokens": 25,
+   "chargeMicroUsd": 42,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-9:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-9",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    }
+   ]
+  },
+  {
+   "id": "citations-10",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 8,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 201,
+   "inputTokens": 5678,
+   "outputTokens": 172,
+   "chargeMicroUsd": 239,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-10:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-10:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-10:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-10:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-10:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 4,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-10:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-10:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-10:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-10",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "claims-10",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 8,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 200,
+   "inputTokens": 5958,
+   "outputTokens": 355,
+   "chargeMicroUsd": 251,
+   "answers": [
+    {
+     "id": "claim_relation:claims-10:0",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:1",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 1,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:2",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:3",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 3,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-10:4",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 4,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:5",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 5,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:6",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-10:7",
+     "decisionType": "claim_relation",
+     "group": "claims-10",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-10",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-10",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 163,
+   "inputTokens": 961,
+   "outputTokens": 46,
+   "chargeMicroUsd": 41,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-10:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-10",
+     "slot": 0,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-10",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-10",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 174,
+   "inputTokens": 926,
+   "outputTokens": 25,
+   "chargeMicroUsd": 39,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-10:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-10",
+     "slot": 0,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    }
+   ]
+  },
+  {
+   "id": "citations-11",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 197,
+   "inputTokens": 5847,
+   "outputTokens": 258,
+   "chargeMicroUsd": 246,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-11:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.92,
+     "probability": 0.08
+    },
+    {
+     "id": "citation_entailment:citations-11:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-11:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 2,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-11:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-11:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-11:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-11:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-11:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 7,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-11:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.98,
+     "probability": 0.98
+    },
+    {
+     "id": "citation_entailment:citations-11:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.85,
+     "probability": 0.85
+    },
+    {
+     "id": "citation_entailment:citations-11:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "citation_entailment:citations-11:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-11",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    }
+   ]
+  },
+  {
+   "id": "claims-11",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 214,
+   "inputTokens": 6267,
+   "outputTokens": 534,
+   "chargeMicroUsd": 264,
+   "answers": [
+    {
+     "id": "claim_relation:claims-11:0",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-11:1",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:2",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 2,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:3",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:4",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 4,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:5",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:6",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 6,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-11:7",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 7,
+     "label": "contradicts",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-11:8",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-11:9",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 9,
+     "label": "supports",
+     "strength": 0.88,
+     "concentration": 0.82
+    },
+    {
+     "id": "claim_relation:claims-11:10",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-11:11",
+     "decisionType": "claim_relation",
+     "group": "claims-11",
+     "slot": 11,
+     "label": "supports",
+     "strength": 0.95,
+     "concentration": 0.92
+    }
+   ]
+  },
+  {
+   "id": "claim-single-11",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-11",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 178,
+   "inputTokens": 986,
+   "outputTokens": 49,
+   "chargeMicroUsd": 42,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-11:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-11",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 0.98,
+     "concentration": 0.97
+    }
+   ]
+  },
+  {
+   "id": "citation-single-11",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-11",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 158,
+   "inputTokens": 951,
+   "outputTokens": 25,
+   "chargeMicroUsd": 40,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-11:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-11",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.9299999999999999,
+     "probability": 0.07
+    }
+   ]
+  },
+  {
+   "id": "citations-12",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 207,
+   "inputTokens": 6913,
+   "outputTokens": 258,
+   "chargeMicroUsd": 291,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-12:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-12:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-12:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.86,
+     "probability": 0.86
+    },
+    {
+     "id": "citation_entailment:citations-12:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-12:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-12:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-12:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 6,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-12:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 7,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-12:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.9,
+     "probability": 0.9
+    },
+    {
+     "id": "citation_entailment:citations-12:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-12:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 10,
+     "label": "entailed",
+     "strength": 0.7,
+     "probability": 0.7
+    },
+    {
+     "id": "citation_entailment:citations-12:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-12",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.9,
+     "probability": 0.9
+    }
+   ]
+  },
+  {
+   "id": "claims-12",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 207,
+   "inputTokens": 7333,
+   "outputTokens": 529,
+   "chargeMicroUsd": 308,
+   "answers": [
+    {
+     "id": "claim_relation:claims-12:0",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-12:1",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-12:2",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-12:3",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-12:4",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 4,
+     "label": "supports",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-12:5",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-12:6",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 6,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-12:7",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 7,
+     "label": "supports",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-12:8",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 8,
+     "label": "supports",
+     "strength": 0.93,
+     "concentration": 0.89
+    },
+    {
+     "id": "claim_relation:claims-12:9",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 9,
+     "label": "contradicts",
+     "strength": 0.91,
+     "concentration": 0.86
+    },
+    {
+     "id": "claim_relation:claims-12:10",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 10,
+     "label": "supports",
+     "strength": 0.89,
+     "concentration": 0.83
+    },
+    {
+     "id": "claim_relation:claims-12:11",
+     "decisionType": "claim_relation",
+     "group": "claims-12",
+     "slot": 11,
+     "label": "supports",
+     "strength": 0.95,
+     "concentration": 0.92
+    }
+   ]
+  },
+  {
+   "id": "claim-single-12",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-12",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 176,
+   "inputTokens": 1219,
+   "outputTokens": 48,
+   "chargeMicroUsd": 52,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-12:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-12",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-12",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-12",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 186,
+   "inputTokens": 1184,
+   "outputTokens": 25,
+   "chargeMicroUsd": 50,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-12:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-12",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-13",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 180,
+   "inputTokens": 5231,
+   "outputTokens": 258,
+   "chargeMicroUsd": 220,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-13:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.99,
+     "probability": 0.01
+    },
+    {
+     "id": "citation_entailment:citations-13:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-13:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-13:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-13:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-13:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 5,
+     "label": "entailed",
+     "strength": 0.93,
+     "probability": 0.93
+    },
+    {
+     "id": "citation_entailment:citations-13:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-13:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 7,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-13:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 8,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-13:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 9,
+     "label": "entailed",
+     "strength": 0.94,
+     "probability": 0.94
+    },
+    {
+     "id": "citation_entailment:citations-13:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-13:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-13",
+     "slot": 11,
+     "label": "entailed",
+     "strength": 0.89,
+     "probability": 0.89
+    }
+   ]
+  },
+  {
+   "id": "claims-13",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 186,
+   "inputTokens": 5651,
+   "outputTokens": 529,
+   "chargeMicroUsd": 238,
+   "answers": [
+    {
+     "id": "claim_relation:claims-13:0",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:1",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:2",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 2,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:3",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:4",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 4,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:5",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 5,
+     "label": "supports",
+     "strength": 0.9,
+     "concentration": 0.85
+    },
+    {
+     "id": "claim_relation:claims-13:6",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-13:7",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 7,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-13:8",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 8,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-13:9",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 9,
+     "label": "supports",
+     "strength": 0.97,
+     "concentration": 0.96
+    },
+    {
+     "id": "claim_relation:claims-13:10",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 10,
+     "label": "contradicts",
+     "strength": 0.96,
+     "concentration": 0.94
+    },
+    {
+     "id": "claim_relation:claims-13:11",
+     "decisionType": "claim_relation",
+     "group": "claims-13",
+     "slot": 11,
+     "label": "supports",
+     "strength": 0.93,
+     "concentration": 0.89
+    }
+   ]
+  },
+  {
+   "id": "claim-single-13",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-13",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 174,
+   "inputTokens": 1090,
+   "outputTokens": 48,
+   "chargeMicroUsd": 46,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-13:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-13",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-13",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-13",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 177,
+   "inputTokens": 1055,
+   "outputTokens": 25,
+   "chargeMicroUsd": 45,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-13:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-13",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-14",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 214,
+   "inputTokens": 7121,
+   "outputTokens": 258,
+   "chargeMicroUsd": 300,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-14:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-14:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 1,
+     "label": "entailed",
+     "strength": 0.99,
+     "probability": 0.99
+    },
+    {
+     "id": "citation_entailment:citations-14:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 2,
+     "label": "entailed",
+     "strength": 0.84,
+     "probability": 0.84
+    },
+    {
+     "id": "citation_entailment:citations-14:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 3,
+     "label": "entailed",
+     "strength": 0.97,
+     "probability": 0.97
+    },
+    {
+     "id": "citation_entailment:citations-14:4",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 4,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "citation_entailment:citations-14:5",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 5,
+     "label": "not_entailed",
+     "strength": 0.77,
+     "probability": 0.23
+    },
+    {
+     "id": "citation_entailment:citations-14:6",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 6,
+     "label": "not_entailed",
+     "strength": 0.96,
+     "probability": 0.04
+    },
+    {
+     "id": "citation_entailment:citations-14:7",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 7,
+     "label": "entailed",
+     "strength": 0.96,
+     "probability": 0.96
+    },
+    {
+     "id": "citation_entailment:citations-14:8",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 8,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    },
+    {
+     "id": "citation_entailment:citations-14:9",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 9,
+     "label": "not_entailed",
+     "strength": 0.88,
+     "probability": 0.12
+    },
+    {
+     "id": "citation_entailment:citations-14:10",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 10,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "citation_entailment:citations-14:11",
+     "decisionType": "citation_entailment",
+     "group": "citations-14",
+     "slot": 11,
+     "label": "not_entailed",
+     "strength": 0.97,
+     "probability": 0.03
+    }
+   ]
+  },
+  {
+   "id": "claims-14",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 12,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 208,
+   "inputTokens": 7541,
+   "outputTokens": 538,
+   "chargeMicroUsd": 317,
+   "answers": [
+    {
+     "id": "claim_relation:claims-14:0",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-14:1",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 1,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-14:2",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 2,
+     "label": "supports",
+     "strength": 0.87,
+     "concentration": 0.8
+    },
+    {
+     "id": "claim_relation:claims-14:3",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 3,
+     "label": "supports",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-14:4",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 4,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-14:5",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 5,
+     "label": "contradicts",
+     "strength": 0.88,
+     "concentration": 0.82
+    },
+    {
+     "id": "claim_relation:claims-14:6",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 6,
+     "label": "contradicts",
+     "strength": 0.98,
+     "concentration": 0.97
+    },
+    {
+     "id": "claim_relation:claims-14:7",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 7,
+     "label": "supports",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-14:8",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 8,
+     "label": "contradicts",
+     "strength": 0.99,
+     "concentration": 0.98
+    },
+    {
+     "id": "claim_relation:claims-14:9",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 9,
+     "label": "insufficient",
+     "strength": 0.92,
+     "concentration": 0.88
+    },
+    {
+     "id": "claim_relation:claims-14:10",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 10,
+     "label": "insufficient",
+     "strength": 0.95,
+     "concentration": 0.92
+    },
+    {
+     "id": "claim_relation:claims-14:11",
+     "decisionType": "claim_relation",
+     "group": "claims-14",
+     "slot": 11,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "claim-single-14",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-14",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 184,
+   "inputTokens": 1384,
+   "outputTokens": 48,
+   "chargeMicroUsd": 59,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-14:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-14",
+     "slot": 0,
+     "label": "contradicts",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-14",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-14",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 160,
+   "inputTokens": 1349,
+   "outputTokens": 25,
+   "chargeMicroUsd": 57,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-14:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-14",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    }
+   ]
+  },
+  {
+   "id": "citations-15",
+   "method": "checkCitations",
+   "purpose": "calibration",
+   "items": 4,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 181,
+   "inputTokens": 4478,
+   "outputTokens": 88,
+   "chargeMicroUsd": 189,
+   "answers": [
+    {
+     "id": "citation_entailment:citations-15:0",
+     "decisionType": "citation_entailment",
+     "group": "citations-15",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    },
+    {
+     "id": "citation_entailment:citations-15:1",
+     "decisionType": "citation_entailment",
+     "group": "citations-15",
+     "slot": 1,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-15:2",
+     "decisionType": "citation_entailment",
+     "group": "citations-15",
+     "slot": 2,
+     "label": "not_entailed",
+     "strength": 0.98,
+     "probability": 0.02
+    },
+    {
+     "id": "citation_entailment:citations-15:3",
+     "decisionType": "citation_entailment",
+     "group": "citations-15",
+     "slot": 3,
+     "label": "not_entailed",
+     "strength": 0.53,
+     "probability": 0.47
+    }
+   ]
+  },
+  {
+   "id": "claims-15",
+   "method": "judgeClaims",
+   "purpose": "calibration",
+   "items": 4,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 208,
+   "inputTokens": 4618,
+   "outputTokens": 185,
+   "chargeMicroUsd": 194,
+   "answers": [
+    {
+     "id": "claim_relation:claims-15:0",
+     "decisionType": "claim_relation",
+     "group": "claims-15",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-15:1",
+     "decisionType": "claim_relation",
+     "group": "claims-15",
+     "slot": 1,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    },
+    {
+     "id": "claim_relation:claims-15:2",
+     "decisionType": "claim_relation",
+     "group": "claims-15",
+     "slot": 2,
+     "label": "contradicts",
+     "strength": 0.72,
+     "concentration": 0.58
+    },
+    {
+     "id": "claim_relation:claims-15:3",
+     "decisionType": "claim_relation",
+     "group": "claims-15",
+     "slot": 3,
+     "label": "contradicts",
+     "strength": 0.54,
+     "concentration": 0.31
+    }
+   ]
+  },
+  {
+   "id": "claim-single-15",
+   "method": "judgeClaims",
+   "purpose": "latency",
+   "batch": "claims-15",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 155,
+   "inputTokens": 994,
+   "outputTokens": 49,
+   "chargeMicroUsd": 42,
+   "answers": [
+    {
+     "id": "claim_relation:claim-single-15:0",
+     "decisionType": "claim_relation",
+     "group": "claim-single-15",
+     "slot": 0,
+     "label": "insufficient",
+     "strength": 1,
+     "concentration": 1
+    }
+   ]
+  },
+  {
+   "id": "citation-single-15",
+   "method": "checkCitations",
+   "purpose": "latency",
+   "batch": "citations-15",
+   "items": 1,
+   "model": "jev-1.14.0",
+   "attempts": 1,
+   "latencyMs": 184,
+   "inputTokens": 959,
+   "outputTokens": 25,
+   "chargeMicroUsd": 41,
+   "answers": [
+    {
+     "id": "citation_entailment:citation-single-15:0",
+     "decisionType": "citation_entailment",
+     "group": "citation-single-15",
+     "slot": 0,
+     "label": "not_entailed",
+     "strength": 0.95,
+     "probability": 0.05
+    }
+   ]
+  }
+ ]
+}

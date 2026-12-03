@@ -43,9 +43,9 @@ import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
 import { parseClassificationInput, parseJudgmentInput, parseScoreInput } from '../requests';
 import type { TokenUsage } from '../usage';
 import {
+  CALIBRATED_JEV_CALIBRATION,
   JEV_PROVIDER,
   JevConfigurationSchema,
-  MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
   checkedCalibrationOf,
   costOf,
@@ -85,6 +85,7 @@ import {
 } from './questions';
 
 export {
+  CALIBRATED_JEV_CALIBRATION,
   JevCalibrationSchema,
   JevConfigurationSchema,
   MEASURED_JEV_CALIBRATION,
@@ -105,8 +106,8 @@ export interface JevOptions {
   readonly configuration?: JevConfiguration;
   /**
    * The calibration of the run: the model version whose thresholds apply, and the thresholds by decision type. The
-   * run configuration seals it (spec.md §5.4). Without it, the adapter uses `MEASURED_JEV_CALIBRATION`, whose
-   * thresholds are not calibrated.
+   * run configuration seals it (spec.md §5.4). Without it, the adapter uses `CALIBRATED_JEV_CALIBRATION`, the
+   * calibration of T035.
    */
   readonly calibration?: CalibrationSettings;
   /** The attempt ledger. Without it, the adapter has its own ledger, which a restart loses. */
@@ -233,7 +234,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     });
   }
   const configuration = checked.data;
-  const calibration = checkedCalibrationOf(options.calibration ?? MEASURED_JEV_CALIBRATION, configuration, CONFIGURE_SITE);
+  const calibration = checkedCalibrationOf(options.calibration ?? CALIBRATED_JEV_CALIBRATION, configuration, CONFIGURE_SITE);
   const apiKey = key.data;
   const { prices } = configuration;
   const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
