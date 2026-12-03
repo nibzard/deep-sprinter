@@ -48,8 +48,12 @@ export const TERMINAL_REASONS = Object.freeze({
   noReport: 'The report writer could not write the report.',
   /** The reason states the limit, because the stop reason of the run is its only other statement (spec.md §8.3). */
   writerBudget: 'The spend limit of the run refused the call of its report writer, so there is no report.',
+  /** A limit stopped the checks of the claims of the report. The reason states the limit, as for the writer. */
+  verifyBudget: 'The spend limit of the run stopped the checks of the report, so there is no verified report.',
   wallClock: 'The time limit of the run ended before its report was ready.',
   notVerified: 'The report of the run did not pass its verification.',
+  /** The report exists and is partial, because its checks hedged or removed a statement of the executive summary, or because they left material statements that no judgment settled. */
+  claimsUnverified: 'the checks of the claims in its verification changed a statement of the executive summary, or could not settle a material statement',
 });
 
 type JobType = 'research.plan' | 'research.branch' | 'research.synthesize' | 'research.verify';
@@ -117,6 +121,12 @@ export interface ResearchLoopOptions {
    * verification states (spec.md §4.3, §4.5).
    */
   verify?: boolean;
+  /**
+   * `true` when the decisions of the worker can screen the entailment of a citation. The job `research.verify` then
+   * checks the claims of the draft, and the run ends only when that pass stored its result. Without it, the citation
+   * checks of the report domain are the whole verification.
+   */
+  checkClaims?: boolean;
 }
 
 /** The time at which the research of the run ends, in UTC milliseconds. */
@@ -159,13 +169,19 @@ const LIMIT_CAUSES: Readonly<Partial<Record<RunStopReason, string>>> = {
 
 /**
  * How a run ends, and the text of its terminal event. The status agrees with the report (spec.md §5.3, §7.3): a run
- * is `completed` only when a writer wrote the report and its artifact is `verified`. The report is `partial` when the
- * fallback built it, when its artifact is `partial`, or when a limit stopped the research with a material gap.
+ * is `completed` only when a writer wrote the report, the pass of its verification ended, and its artifact is
+ * `verified`. The report is `partial` when the checks of the claims found material statements that stayed unsupported
+ * or unsettled, when the fallback built it, when its artifact is `partial`, or when a limit stopped the research with
+ * a material gap.
  */
 export function terminalOf(run: ResearchRun, draft: ReportDraft, report: ReportArtifact, ledger: EvidenceLedger): { status: TerminalRunStatus; reason?: string } {
   const cause = run.stopReason !== undefined && run.stopReason in LIMIT_CAUSES && hasMaterialGap(ledger) ? LIMIT_CAUSES[run.stopReason] : undefined;
   if (draft.origin === 'writer' && report.verificationStatus === 'verified' && cause === undefined) return { status: 'completed' };
-  const why = cause === undefined ? (draft.origin === 'writer' ? 'the writer stopped before the end of the draft' : 'a report writer did not write it') : `the research stopped at ${cause} with a gap in the coverage`;
+  const checksFailed = draft.origin === 'writer' && draft.completion === 'complete' && report.verificationStatus === 'partial' &&
+    draft.verification?.status === 'finished' && draft.verification.claims !== undefined;
+  const why = cause !== undefined ? `the research stopped at ${cause} with a gap in the coverage`
+    : checksFailed ? TERMINAL_REASONS.claimsUnverified
+    : draft.origin === 'writer' ? 'the writer stopped before the end of the draft' : 'a report writer did not write it';
   return { status: 'partial', reason: `The report is partial, because ${why}.` };
 }
 
@@ -649,18 +665,30 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     const { run, operations } = context;
     const { ledger, draft, report, synthesisStartedAt } = await operations.loadRun(run.id);
     if (draft === null || ledger === null) return { action: 'fail', reason: 'The run is in verification and has no draft of the report.' };
-    if (report !== null && report.version >= draft.version) {
-      // `report.completed` went out when the report was stored. The terminal event follows it, and both agree.
-      const terminal = terminalOf(run, draft, report, ledger);
+    const stored = report !== null && report.version >= draft.version ? report : null;
+    /** Ends the run with the report of its draft. `report.completed` went out when the report was stored, and the terminal event agrees with it. */
+    const finish = async (final: ReportArtifact): Promise<RoundDecision> => {
+      const terminal = terminalOf(run, draft, final, ledger);
       await operations.advanceRun(run.id, terminal.reason === undefined ? { to: terminal.status } : { to: terminal.status, reason: terminal.reason });
       return { action: 'finish' };
-    }
+    };
+    // A writer stores the report of its draft with the draft. When the worker checks the claims, the run waits for that
+    // pass: the report of a complete draft is `verified` after the citation checks alone.
+    const checked = draft.verification?.status === 'finished' && draft.verification.claims !== undefined;
+    if (stored !== null && (checked || options.checkClaims !== true)) return finish(stored);
     const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
     if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
     const checking = await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
-    return checking.state === 'gave_up'
-      ? { action: 'fail', reason: TERMINAL_REASONS.notVerified }
-      : { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
+    // The record of the verification ended with no result of the pass of the claims, and the report of the draft exists.
+    // A process without the screening made the citation checks of the report domain only. That report is final, and
+    // the run does not wait for a pass that cannot come.
+    if (checking.state === 'ended' && stored !== null) return finish(stored);
+    if (checking.state !== 'gave_up') return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
+    // The record of the task states the refusal of the budget: its error is not one that a new attempt repairs. A
+    // limit stopped the checks, so the run fails with the stop reason of that limit. Each other cause is no limit.
+    return checking.task.error?.code === 'budget'
+      ? { action: 'fail', reason: TERMINAL_REASONS.verifyBudget, stopReason: 'budget' }
+      : { action: 'fail', reason: TERMINAL_REASONS.notVerified };
   };
 
   return {

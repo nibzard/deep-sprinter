@@ -206,6 +206,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       branchConcurrency: settings.concurrency['research.branch'],
       searchProviders: searchProvidersOf(providers, options.providers?.retrievalConfiguration),
       verify: providers.decisions?.judgeClaims !== undefined,
+      // ...and the job of the verification checks the claims of the report when the decisions can screen a citation.
+      checkClaims: providers.decisions?.checkCitations !== undefined || providers.decisions?.checkCitation !== undefined,
     }),
     settings,
     log,

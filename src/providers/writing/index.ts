@@ -14,7 +14,7 @@ export {
   type WriterTable,
 } from './context';
 export { WRITER_RANK_FACTORS, WRITER_RANK_WEIGHTS, type WriterRank, type WriterRankFactor } from './rank';
-export { WRITER_RULES, WRITER_SYSTEM, writerMessages, writerTask } from './prompts';
+export { WRITER_RULES, WRITER_SYSTEM, repairTask, writerMessages, writerTask } from './prompts';
 export { WRITER_OPERATION, createModelReportWriter, reportChunksOf } from './writer';
 export { writeReport, type WriteReportInput, type WriteReportResult } from './report';
 export { reportWritersOf, selectReportWriter, type ConfiguredWriter, type ReportWriters } from './selection';

@@ -20,12 +20,14 @@ import {
   setPlan,
   unstorableTextPath,
 } from '../research/evidence/index';
+import type { ResearchDossier } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import {
   buildFallbackDraft,
   buildReportArtifact,
   citationVerification,
   frameFromDossier,
+  reportText,
   sourcesFromDossier,
   withVerification,
 } from '../research/reports/index';
@@ -74,6 +76,7 @@ import {
 } from './errors';
 import type {
   AdvanceRunInput,
+  ClaimPassInput,
   ConsolidationResult,
   CreateRunInput,
   DossierFreeze,
@@ -155,6 +158,16 @@ const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({
 const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
 const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
 const ReportDraftInputSchema: z.ZodType<ReportDraftInput> = z.strictObject({ version: z.int().min(1), taskKey: TaskKeySchema });
+// The report domain validates the result of the checks of the claims. This schema checks that the use case received an input of the right shape.
+const ClaimPassInputSchema: z.ZodType<ClaimPassInput> = z.strictObject({
+  version: z.int().min(1),
+  text: z.custom<string>(),
+  unsupported: z.custom<ClaimPassInput['unsupported']>(),
+  claims: z.custom<ClaimPassInput['claims']>(),
+  taskKey: TaskKeySchema,
+});
+// A chunk of the text of a new version of the report has at most this many code points, as a batch of the chunks of a writer.
+const REVISION_CHUNK_POINTS = 16_000;
 const TaskDispatchSchema = z.strictObject({ queueName: z.string().min(1), absurdTaskId: z.string().min(1) });
 
 const systemIdentity: RunIdentity = {
@@ -635,25 +648,33 @@ class DefaultResearchService {
   startReportDraft(runId: Id, input: ReportDraftInput): Promise<number> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
-        const { version: minimum, taskKey } = this.parse(ReportDraftInputSchema, input);
+        const started = this.parse(ReportDraftInputSchema, input);
         const { run } = await tx.runs.lock(runId);
         this.refuseTerminal(run);
-        const task = await tx.tasks.get(runId, taskKey);
-        if (task === null) throw runNotFound(runId);
-        const stored = await tx.reports.findLatestDraft(runId);
-        // Two deliveries of one record can run at the same time. The record ended, or a draft of the report is stored
-        // at or above the minimum of the record: this delivery comes late and starts no new version. That draft came
-        // from another delivery of the record or from a later attempt: each of them starts a version at or above it.
-        if (task.completedAt !== null || (stored !== null && stored.version >= minimum)) {
-          throw new ServiceError('conflict', `The task "${taskKey}" of run "${runId}" ended, or another delivery stored a draft of the report. This delivery starts no new draft.`, {
-            path: LATE_DELIVERY,
-          });
-        }
-        const version = await this.nextReportVersion(tx, runId, minimum);
-        await tx.events.append(runId, [{ type: 'report.started', version }], { at: this.identity.now() });
-        return version;
+        return this.startDraft(tx, runId, started);
       }),
     );
+  }
+
+  /**
+   * Starts a new version of the draft of a report and publishes `report.started` for it (spec.md §8.2). The version is
+   * above each version that the run committed.
+   */
+  private async startDraft(tx: RunStore, runId: Id, { version: minimum, taskKey }: ReportDraftInput): Promise<number> {
+    const task = await tx.tasks.get(runId, taskKey);
+    if (task === null) throw runNotFound(runId);
+    const stored = await tx.reports.findLatestDraft(runId);
+    // Two deliveries of one record can run at the same time. The record ended, or a draft of the report is stored
+    // at or above the minimum of the record: this delivery comes late and starts no new version. That draft came
+    // from another delivery of the record or from a later attempt: each of them starts a version at or above it.
+    if (task.completedAt !== null || (stored !== null && stored.version >= minimum)) {
+      throw new ServiceError('conflict', `The task "${taskKey}" of run "${runId}" ended, or another delivery stored a draft of the report. This delivery starts no new draft.`, {
+        path: LATE_DELIVERY,
+      });
+    }
+    const version = await this.nextReportVersion(tx, runId, minimum);
+    await tx.events.append(runId, [{ type: 'report.started', version }], { at: this.identity.now() });
+    return version;
   }
 
   writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft> {
@@ -679,32 +700,97 @@ class DefaultResearchService {
     return Math.max(minimum, (started?.type === 'report.started' ? started.version : 0) + 1, (draft?.version ?? 0) + 1);
   }
 
-  verifyReport(runId: Id): Promise<ReportArtifact> {
+  /**
+   * Makes the report of the latest draft of a run (spec.md §5.3, §7.3), in one transaction.
+   *
+   * Without `input`, the operation checks the citations of the draft against the frozen dossier. It is the whole
+   * verification of a draft of the fallback report.
+   *
+   * With `input`, the pass of the claims of `research.verify` ended for the draft of `input.version`, and its result
+   * goes with the draft. A draft that has no report gets the artifact of its version. The report of the draft of a
+   * writer exists since its citation checks: when the pass changes the text or the verification status, the report
+   * gets a new version. A version does not change, and a client applies one completion event for each version
+   * (spec.md §8.2). The new version is above each version that the run committed.
+   */
+  verifyReport(runId: Id, input?: ClaimPassInput): Promise<ReportArtifact> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
         const { run, ledger } = await this.ledgerOf(tx, runId);
         this.refuseTerminal(run);
         const draft = await tx.reports.findLatestDraft(runId);
         const previous = await tx.reports.findLatestReport(runId);
-        // The report of the version exists: a second verification gives it and publishes no event again.
-        if (previous !== null && draft !== null && previous.version === draft.version) return previous;
-        if (draft === null || ledger.dossier === undefined) {
-          throw new ServiceError('conflict', `Run "${runId}" has no draft of the report, so there is nothing to verify.`);
+        if (input === undefined) {
+          // The report of the version exists: a second verification gives it and publishes no event again.
+          if (previous !== null && draft !== null && previous.version === draft.version) return previous;
+          if (draft === null || ledger.dossier === undefined) {
+            throw new ServiceError('conflict', `Run "${runId}" has no draft of the report, so there is nothing to verify.`);
+          }
+          // The citation checks of the report domain are the verification of this revision (spec.md §7.3). A draft that
+          // carries a finished result keeps it.
+          const checked = draft.verification === undefined ? withVerification(draft, citationVerification(draft, sourcesFromDossier(ledger.dossier))) : draft;
+          return this.storeCheckedReport(tx, ledger.dossier, checked);
         }
-        // The citation checks of the report domain are the verification of this revision (spec.md §7.3). A draft that
-        // carries a finished result keeps it.
-        const checked = draft.verification === undefined ? withVerification(draft, citationVerification(draft, sourcesFromDossier(ledger.dossier))) : draft;
-        const built = buildReportArtifact(checked, frameFromDossier(ledger.dossier), {
-          id: `report_${randomUUID()}`,
-          createdAt: this.identity.now(),
-        });
-        if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
-        const stored = await tx.reports.saveReport(built.value);
-        // The event of the report comes before the terminal status of the run: the coordinator ends the run after this call.
-        await this.publishReport(tx, stored);
-        return stored;
+        const result = this.parse(ClaimPassInputSchema, input);
+        const location = unstorableTextPath(result, 'input');
+        if (location !== null) throw unstorableRefusal('The result of the checks of the claims', location);
+        // The pass read the latest draft of the run. A draft of another version is stored when a delivery of the task
+        // ended while this one ran: the result of that delivery stands.
+        if (draft === null || ledger.dossier === undefined || draft.version !== result.version) {
+          throw new ServiceError('conflict', `The latest draft of run "${runId}" is not the draft of version ${result.version} that the checks of the claims read, so their result is not stored.`);
+        }
+        const dossier = ledger.dossier;
+        // The pass starts from the result of the citation checks of the draft.
+        const citations = draft.verification?.status === 'finished' ? draft.verification : citationVerification(draft, sourcesFromDossier(dossier));
+        const checked = withVerification(draft, { ...citations, text: result.text, unsupported: result.unsupported, claims: result.claims });
+        const built = this.artifactOf(checked, dossier);
+        // The draft has no report. This is the report of its version.
+        if (previous === null || previous.version < draft.version) {
+          await tx.reports.saveReportDraft(checked);
+          return this.storeCheckedReport(tx, dossier, checked);
+        }
+        // The writer stored the report of this version after the citation checks. The pass adds its result to the
+        // draft. The report stays as it is when its artifact does not change.
+        if (built.verificationStatus === previous.verificationStatus && built.markdown === previous.markdown) {
+          await tx.reports.saveReportDraft(checked);
+          return previous;
+        }
+        return this.storeRevision(tx, runId, result.taskKey, dossier, checked);
       }),
     );
+  }
+
+  /** The artifact of a draft with its verification result, or the refusal of the report domain. */
+  private artifactOf(draft: ReportDraft, dossier: ResearchDossier): ReportArtifact {
+    const built = buildReportArtifact(draft, frameFromDossier(dossier), { id: `report_${randomUUID()}`, createdAt: this.identity.now() });
+    if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
+    return built.value;
+  }
+
+  /** Stores the artifact of the version of a checked draft and publishes `report.completed`. */
+  private async storeCheckedReport(tx: RunStore, dossier: ResearchDossier, checked: ReportDraft): Promise<ReportArtifact> {
+    const stored = await tx.reports.saveReport(this.artifactOf(checked, dossier));
+    // The event of the report comes before the terminal status of the run: the coordinator ends the run after this call.
+    await this.publishReport(tx, stored);
+    return stored;
+  }
+
+  /**
+   * Stores the result of the pass of the claims as a new version of the draft (spec.md §8.2): `report.started`, the
+   * chunks of the text of the report, the draft and its artifact with `report.completed`. Each version of a draft has
+   * one text in the events of the run. The draft keeps the text that the writer streamed, and the text with the
+   * patches of the pass is in its verification result: the event then states that the report is revised.
+   */
+  private async storeRevision(tx: RunStore, runId: Id, taskKey: string, dossier: ResearchDossier, checked: ReportDraft): Promise<ReportArtifact> {
+    const version = await this.startDraft(tx, runId, { version: checked.version + 1, taskKey });
+    const points = Array.from(reportText(checked));
+    const deltas: RunEventPayload[] = [];
+    for (let offset = 0; offset < points.length; offset += REVISION_CHUNK_POINTS) {
+      deltas.push({ type: 'report.delta', version, offset, text: points.slice(offset, offset + REVISION_CHUNK_POINTS).join('') });
+    }
+    if (deltas.length > 0) await tx.events.append(runId, deltas, { at: this.identity.now() });
+    const revised: ReportDraft = { ...checked, version };
+    await tx.reports.saveReportDraft(revised);
+    return this.storeCheckedReport(tx, dossier, revised);
   }
 
   storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact> {

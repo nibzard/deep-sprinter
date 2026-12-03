@@ -54,10 +54,26 @@ export function writerTask(mode: ResearchMode): string {
   return `Write the report for the person who asked the research question. The report has about ${least} to ${most} words.`;
 }
 
-/** The messages of the request of the writer: the instructions, then the context of the dossier as blocks of data and the task. */
-export function writerMessages(context: WriterContext, mode: ResearchMode): readonly GenerationMessage[] {
+const REPAIR_TASK =
+  'A check of the report that you wrote found the statements in the last block of data: the cited evidence does not ' +
+  'support them, or it contradicts them. Write the report again. State the point of a statement only when a passage in ' +
+  'the context supports it, and cite that passage. Leave out the statements that no passage supports. Change no other ' +
+  'part of the report, and keep the tables and the calculations of the context as they are.';
+
+/** The task of a targeted repair (spec.md §7.3). The statements are text that a model wrote, so they go in a block of data. */
+export function repairTask(statements: readonly string[]): string {
+  return `${dataOf([['statements that the checks of the claims found', statements.map((statement) => `- ${statement}`).join('\n')]])}\n${REPAIR_TASK}`;
+}
+
+/**
+ * The messages of the request of the writer: the instructions, then the context of the dossier as blocks of data and
+ * the task. A repair adds its statements after the task, in the same message: a provider can refuse two messages of
+ * one role in a row.
+ */
+export function writerMessages(context: WriterContext, mode: ResearchMode, repair: readonly string[] = []): readonly GenerationMessage[] {
+  const task = repair.length === 0 ? writerTask(mode) : `${writerTask(mode)}\n\n${repairTask(repair)}`;
   return [
     { role: 'system', content: WRITER_SYSTEM },
-    { role: 'user', content: `${dataOf(writerContextBlocks(context))}\n${writerTask(mode)}` },
+    { role: 'user', content: `${dataOf(writerContextBlocks(context))}\n${task}` },
   ];
 }

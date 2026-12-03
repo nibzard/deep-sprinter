@@ -78,7 +78,7 @@ export function createModelReportWriter(model: TextModel): ReportWriter {
           sent: false,
         });
       }
-      const messages = writerMessages(writerContext, draft.mode);
+      const messages = writerMessages(writerContext, draft.mode, draft.repair ?? []);
       yield* reportChunksOf(model.streamText({ task: 'report', mode: draft.mode, messages }, context), draft.version);
     },
   });

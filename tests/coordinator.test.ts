@@ -2855,11 +2855,25 @@ describe('the research loop of the coordinator: through the entry of the worker'
   }, SLOW);
 
   test('the idle time stays the last bound: a change that emits no wake reaches the coordinator when the idle time ends', async () => {
-    const worker = await startInProcess({ settings: { idleWakeMs: 500, reconcileIntervalMs: 60_000 } });
-    const created = await worker.operations.createRun(OWNER, requestOf());
+    // The plan gives no answer until the freeze cancels it. So the speculative search is the only task that ends before
+    // the stop, and no outcome of a task wakes the coordinator after the stop.
+    const worker = await startInProcess({ settings: { idleWakeMs: 500, reconcileIntervalMs: 60_000 }, providers: { fixtures: STALLED_FIXTURES } });
+    const created = await worker.operations.createRun(OWNER, requestOf({ topic: STALL_QUESTION }));
     // The coordinator admitted the plan and the speculative search, and it waits.
     await until(async () => (jobs(await tasksOf(created.id), 'research.plan').length === 1 && jobs(await tasksOf(created.id), 'research.branch').length === 1 ? true : undefined), 10_000, 'the first round of the coordinator');
-    await sleep(150);
+    // The speculative search ended. Its evidence is in the ledger before the stop. Without it, the dossier has no
+    // meaningful evidence at the freeze, and the run fails (spec.md §7.3).
+    const search = await until(
+      async () => jobs(await tasksOf(created.id), 'research.branch').find((task) => task.input?.speculative === true && task.state === 'succeeded'),
+      20_000,
+      'the end of the speculative search',
+    );
+    // The coordinator read the outcome of the speculative search, and it waits again. The outcome starts a round of the
+    // coordinator: a stop that comes before that round makes the round read the new status, and the dossier freezes at once.
+    await until(async () => {
+      const cursor = (await store.coordinator.get(created.id))?.cursor ?? 0;
+      return search.resultSeq !== null && cursor >= search.resultSeq ? true : undefined;
+    }, 10_000, 'the round of the coordinator after the speculative search');
 
     // The stop of the research by the system writes no wake. The coordinator reads the status when its idle time ends.
     const stoppedAt = Date.now();
