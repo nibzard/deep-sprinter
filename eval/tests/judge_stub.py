@@ -22,6 +22,10 @@ class JudgeStub(Judge):
     def describe(self) -> dict:
         return {"model": "stub-model", "price_usd": self.price}
 
+    def configuration(self) -> dict:
+        # The price of a call changes no verdict, so it is not a part of the configuration.
+        return {"model": "stub-model"}
+
     def estimate_usd(self, task, criterion) -> float:
         return self.price
 

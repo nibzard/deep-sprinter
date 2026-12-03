@@ -61,12 +61,14 @@ class ApiStub:
     records whether that file exists at that moment.
     """
 
-    def __init__(self, *, key=None, usage=True, delay=0.05, sota=True, enforced_cost=None, limits=None, spend=None, watch=None, drop_reads=(), fail_reads=None, refuse_cancel=(), findings=1):
+    def __init__(self, *, key=None, usage=True, delay=0.05, sota=True, enforced_cost=None, limits=None, spend=None, watch=None, drop_reads=(), fail_reads=None, refuse_cancel=(), findings=1, writer_label="stub-writer"):
         self.key = key
         self.usage = usage
         self.delay = delay
         self.findings = findings
         self.sota = sota
+        # The model that writes the reports in the mode `default`, as `/v1/capabilities` names it.
+        self.writer_label = writer_label
         self.enforced_cost = enforced_cost
         self.limits = limits or LIMITS
         self.spend = spend or {}
@@ -168,7 +170,7 @@ class ApiStub:
 
     def _capabilities(self) -> dict:
         return {
-            "defaultWriterLabel": "stub-writer",
+            "defaultWriterLabel": self.writer_label,
             "writerModes": ["default", "sota"] if self.sota else ["default"],
             "sotaAvailable": self.sota,
             "limits": self.limits,

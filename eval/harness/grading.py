@@ -4,12 +4,13 @@ The grading stage is apart from the research stage. It reads the reports that th
 no research run. A judge states, for one criterion of one task, whether the report meets the criterion. Each call of
 the judge passes the budget of the batch before it starts.
 
-The verdict of each criterion is a record in `verdicts/BENCHMARK/TASK.jsonl`. A later stage grades only the criteria
-that have no record for the content of the report and for the judge. A task without a report is `not_graded`. A task
-with a criterion that has no verdict is `incomplete`, with the reason `budget` or `error`. These two statuses are
-apart from the status of the research stage.
+The verdict of each criterion is a record in `verdicts/BENCHMARK/TASK.jsonl`. A verdict is good for one content of
+the report, one version of the rubric and one configuration of the judge. The last record of a criterion is the one
+that counts. A later stage grades only the criteria that have no record with the same key. A task without a report is
+`not_graded`. A task with a criterion that has no verdict is `incomplete`, with the reason `budget` or `error`. These
+two statuses are apart from the status of the research stage.
 
-T043 adds the adapters of the judges for the providers. They implement the port `Judge`.
+The adapters of the judges are in `judges.py`. They implement the port `Judge`.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -39,12 +40,13 @@ class Verdict:
 
 class Judge:
     """
-    The port of a judge. An adapter of T043 implements it for a provider.
+    The port of a judge. An adapter in `judges.py` implements it for a provider.
 
     - `estimate_usd` is the highest charge that one call can have. The batch reserves it before the call.
     - `judge` gets the task, the criterion and the text of the stored report only. Its result states `met` as a
       boolean, and `known_usd` as a number or `None`. A verdict that does not parse is an error, never a verdict
-      `met=false`.
+      `met=false`. An error of a call can state the charge that is known with the member `known_usd`: a number, or
+      `None` when the charge is not known.
     - The batch can call `judge` from several threads at the same time.
     """
 
@@ -54,6 +56,10 @@ class Judge:
         """ The settings of the judge that the run record states apart from its name. """
         return {}
 
+    def configuration(self) -> dict:
+        """ The settings that can change a verdict. Two judges with one configuration share their verdicts. """
+        return self.describe()
+
     def estimate_usd(self, task, criterion) -> float:
         raise NotImplementedError
 
@@ -61,9 +67,51 @@ class Judge:
         raise NotImplementedError
 
 
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def rubric_sha256(entry) -> str:
+    """
+    The version of all that the judge reads apart from the report: the benchmark, the pin of the dataset, the prompt
+    of the task, and the text, the weight and the section of each criterion.
+    """
+    benchmark, pin, task = entry
+    return _digest(
+        {
+            "benchmark": benchmark,
+            "dataset": {name: pin.get(name) for name in ("publisher", "revision", "file", "sha256")},
+            "prompt": task.prompt,
+            "criteria": [[criterion.id, criterion.text, criterion.weight, criterion.section] for criterion in task.criteria],
+        }
+    )
+
+
+def configuration_sha256(name: str, configuration: dict) -> str:
+    """ The digest of the name of a judge and of its configuration. A change of a price or of a key changes nothing. """
+    return _digest({"name": name, **configuration})
+
+
+def judge_sha256(judge) -> str:
+    return configuration_sha256(judge.name, judge.configuration())
+
+
 def describe(judge) -> dict:
-    """ The judge of a batch, for the run record. """
-    return {"name": judge.name, **judge.describe()}
+    """
+    The judge of a batch, for the run record. The record states the digest of the configuration, so that a later
+    stage can find the verdicts of that judge without the judge itself.
+    """
+    return {"name": judge.name, **judge.describe(), "judge_sha256": judge_sha256(judge)}
+
+
+def same_judge(record: dict, judge) -> bool:
+    """ Whether `record`, the judge of a run record, is `judge`. The verdicts of one are good for the other. """
+    return (record.get("name"), record.get("judge_sha256")) == (judge.name, judge_sha256(judge))
+
+
+def cache_key(judge, entry, report_sha256: str) -> dict[str, str]:
+    """ The key of the verdicts of one task: the content of the report, the version of the rubric and the judge. """
+    return {"report_sha256": report_sha256, "rubric_sha256": rubric_sha256(entry), "judge": judge.name, "judge_sha256": judge_sha256(judge)}
 
 
 def verdict_path(output, benchmark: str, task_id: str) -> Path:
@@ -71,10 +119,11 @@ def verdict_path(output, benchmark: str, task_id: str) -> Path:
     return batch.file_of(output, batch.VERDICTS, benchmark, task_id, ".jsonl")
 
 
-def stored_verdicts(path) -> dict[str, dict]:
+def stored_verdicts(path, key: dict | None = None) -> dict[str, dict]:
     """
     The last record of each criterion in a verdict file. A last record that an interrupt cut is removed, so that the
-    next record is a line of its own.
+    next record is a line of its own. With `key`, the result has only the criteria whose last record has each member
+    of the key, so a record of another content, rubric or judge does not count.
     """
     if not path.is_file():
         return {}
@@ -91,13 +140,16 @@ def stored_verdicts(path) -> dict[str, dict]:
             path.write_text("".join(kept + "\n" for kept in lines[:index]), encoding="utf-8")
             break
         stored[record["criterion_id"]] = record
-    return stored
+    if key is None:
+        return stored
+    return {criterion_id: record for criterion_id, record in stored.items() if all(record.get(name) == value for name, value in key.items())}
 
 
 def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, previous: dict | None = None, clock=time.monotonic) -> dict:
     """
-    Grades the criteria of one task that have no verdict for the stored report. The result states the status and the
-    spend. `previous` is the grading of an earlier part of a resumed batch: its spend stays in the result.
+    Grades the criteria of one task that have no verdict for the content of the stored report, the version of the
+    rubric and the configuration of the judge. The result states the status and the spend. `previous` is the grading of
+    an earlier part of a resumed batch: its spend stays in the result.
     """
     benchmark, _, task = entry
     label = f"{benchmark}:{task.id}"
@@ -117,16 +169,25 @@ def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, prev
     text = report.read_text(encoding="utf-8")
     digest = hashlib.sha256(report.read_bytes()).hexdigest()
     path = verdict_path(output, benchmark, task.id)
-    # A verdict is good for the content of the report that it graded, and for the judge that gave it.
-    done = {key for key, record in stored_verdicts(path).items() if record.get("report_sha256") == digest and record.get("judge") == judge.name}
+    # A verdict is good for the content of the report, the version of the rubric and the judge that gave it.
+    key = cache_key(judge, entry, digest)
+    done = set(stored_verdicts(path, key))
     result["judged"] = sum(criterion.id in done for criterion in task.criteria)
     admission = None
     try:
         for criterion in task.criteria:
             if criterion.id in done:
                 continue
-            estimate = judge.estimate_usd(task, criterion)
-            admission, _ = batch.admit(budget, estimate, GRADING, f"{label}:{criterion.id}", stop=stop)
+            # The call of the last criterion ended, so no reservation is in flight here.
+            admission = None
+            started = clock()
+            try:
+                estimate = judge.estimate_usd(task, criterion)
+                admission, _ = batch.admit(budget, estimate, GRADING, f"{label}:{criterion.id}", stop=stop)
+            except Exception as error:
+                # No reservation exists, so nothing is charged. The spend of the calls that ended stays in the result.
+                result.update(status=batch.INCOMPLETE, reason="error", detail=f"{type(error).__name__}: {error}")
+                break
             if admission is None:
                 # The batch stopped, or the available budget cannot cover the call and no call is in flight.
                 result.update(
@@ -137,15 +198,17 @@ def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, prev
                     else f"The available budget ({budget.available_usd:.6f} USD) is below the estimate {estimate:.6f} USD of the next grading call.",
                 )
                 break
-            started = clock()
             try:
                 verdict = judge.judge(task, criterion, text)
                 met, known = _checked(verdict)
             except Exception as error:
-                # The call can have reached a provider, so its reservation stays charged.
-                admission.settle()
+                # The call can have reached a provider, so its reservation stays charged. The error can state the
+                # charge that is known; without it, the charge is not known.
+                admission.settle(error.known_usd if hasattr(error, "known_usd") else None)
+                spend = admission.spend()
+                result["known_usd"] = round(result["known_usd"] + (spend["known_usd"] or 0.0), 6)
+                result["unknown_usd"] = round(result["unknown_usd"] + spend["unknown_usd"], 6)
                 result.update(status=batch.INCOMPLETE, reason="error", detail=f"{type(error).__name__}: {error}")
-                result["unknown_usd"] = round(result["unknown_usd"] + admission.usd, 6)
                 break
             admission.settle(known)
             spend = admission.spend()
@@ -162,6 +225,8 @@ def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, prev
                         "met": met,
                         "judge": judge.name,
                         "report_sha256": digest,
+                        "rubric_sha256": key["rubric_sha256"],
+                        "judge_sha256": key["judge_sha256"],
                         "model": verdict.model,
                         "confidence": verdict.confidence,
                         "reasoning": verdict.reasoning,

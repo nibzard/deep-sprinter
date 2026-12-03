@@ -1,0 +1,7 @@
+{
+  "instructions": "A judge evaluates the response in `state.response` for the query `state.query` against one criterion, `state.criterion`. The member `state.criterion_type` states whether the criterion is positive or negative. For the two types, the criterion is met when the thing that it describes is in the response. A positive criterion describes a desired trait, a requirement or content that must be present. A negative criterion describes an error that a response can make: the response meets it when it states, advocates or recommends the erroneous thing. The response does not meet a negative criterion when it makes no error, or when it mentions the thing only to warn against it or to say that it is wrong. For numbers, check a range or an exact value. For a required element, confirm that it is present. For an exclusion, confirm that the content is absent. For a length, count the words, the characters or the items. Be strict about facts and flexible about wording. Is the criterion met?",
+  "criteria": {
+    "true": "The thing that the criterion describes is in the response: a positive requirement is satisfied, or a negative error is stated, advocated or recommended.",
+    "false": "The thing that the criterion describes is not in the response: a positive requirement is not satisfied, or the response makes no negative error, or it mentions the thing only to warn against it or to say that it is wrong."
+  }
+}

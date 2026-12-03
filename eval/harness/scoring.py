@@ -14,6 +14,9 @@ from pathlib import Path
 
 from .datasets import Criterion, Task
 
+SCORING_VERSION = "scoring-1"
+""" The version of the formulas of this module. `eval/judges.json` pins it with the judge. A change of a formula is a new version. """
+
 
 def _met_count(criteria, met: dict[str, bool]) -> int:
     return sum(1 for criterion in criteria if met.get(criterion.id, False))
@@ -100,6 +103,18 @@ def read_verdicts(path) -> dict[str, bool]:
         record = json.loads(line)
         met[record["criterion_id"]] = bool(record["met"])
     return met
+
+
+PARSE_FAILURE = "Failed to parse judge response"
+
+
+def is_verdict(record: dict) -> bool:
+    """
+    True when a stored record of the upstream layout states a verdict. The upstream judge stores a response that it
+    could not parse as a verdict `met=false`. The reasoning of that record starts with `PARSE_FAILURE`. The scorer of
+    the stored verdicts counts the criterion as not met. A measurement of agreement leaves it out.
+    """
+    return not str(record.get("reasoning") or "").startswith(PARSE_FAILURE)
 
 
 def score_verdict_files(benchmark: str, tasks: list[Task], verdicts_dir) -> dict:

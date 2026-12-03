@@ -149,7 +149,8 @@ class HelperTests(unittest.TestCase):
             {
                 "api": "http://127.0.0.1:1", "output": "out", "retrieval": "the conditions of the test", "api_key": None,
                 "manifest": batch.MANIFESTS / "development-v1.json", "cache": batch.DEFAULT_CACHE, "limit": None,
-                "depth": "quick", "optimize_for": "balanced", "writer_mode": "default", "max_cost_usd": None, "max_wall_clock_ms": None,
+                "depth": "quick", "optimize_for": "balanced", "writer_mode": "default", "sota_writer_label": None, "max_cost_usd": None,
+                "max_wall_clock_ms": None,
                 "budget_usd": 6.0, "concurrency": 4, "timeout_seconds": None, "poll_interval_seconds": 1.0,
                 "request_timeout_seconds": 15.0, "request_attempts": 3, "build": None, "conditions": (),
             },
@@ -1041,7 +1042,7 @@ class HttpBatchTests(BenchCase):
         self.assertTrue(all(result["spend"]["reservation_usd"] == 0.35 for result in results))
 
     def test_the_deep_preset_has_its_limits_and_the_runner_adds_time_to_the_wall_clock_limit(self):
-        plan = runner.plan_of(Client(self.stub.origin), self.options(depth="deep", optimize_for="quality", writer_mode="sota"))
+        plan = runner.plan_of(Client(self.stub.origin), self.options(depth="deep", optimize_for="quality", writer_mode="sota", sota_writer_label="gpt-5.2"))
         self.assertEqual((plan.mode, plan.depth, plan.max_cost_usd, plan.max_wall_clock_ms, plan.timeout_seconds), ("deep", "deep", 1.5, 120000, 180.0))
         self.assertEqual((plan.optimize_for, plan.writer_mode), ("quality", "sota"))
         self.assertEqual(plan.capabilities["limits"], {"fast": FAST, "deep": DEEP})
@@ -1053,7 +1054,9 @@ class HttpBatchTests(BenchCase):
     def test_the_batch_refuses_what_it_cannot_run_before_it_makes_a_run(self):
         self.stub.sota = False
         cases = [
-            (dict(writer_mode="sota"), "no SOTA writer"),
+            (dict(writer_mode="sota"), "--writer-mode sota needs --sota-writer-label"),
+            (dict(writer_mode="sota", sota_writer_label="  "), "--writer-mode sota needs --sota-writer-label"),
+            (dict(writer_mode="sota", sota_writer_label="gpt-5.2"), "no SOTA writer"),
             (dict(retrieval="  "), "--retrieval"),
             (dict(cache=self.root / "elsewhere"), "is not in the cache"),
             (dict(concurrency=0), "concurrency must be 1 or more"),
@@ -1108,6 +1111,18 @@ class HttpBatchTests(BenchCase):
         self.assertEqual({name: (pin["publisher"], pin["revision"], pin["file"], pin["sha256"]) for name, pin in run["manifest"]["benchmarks"].items()}, {name: tuple(pin[name] for name in ("publisher", "revision", "file", "sha256")) for name, pin in pins.items()})
         self.assertEqual([(task["benchmark"], task["id"], task["row"]) for task in run["tasks"]], [("draco", "d-0", 0), ("draco", "d-1", 1), ("researchrubrics", "r-0", 0)])
         self.assertEqual((run["budget_usd"], run["timeout_seconds"], run["poll_interval_seconds"], run["version"]), (6.0, 120.0, 0.02, 1))
+        # A comparison needs the family of the model that writes the reports (spec.md §13.3). The label of the stand-in
+        # names no family of eval/judges.json. The label of the research model of the service names one.
+        self.assertEqual(run["writer_family"], None)
+        self.stub.writer_label = "qwen-3.8-27b"
+        _, _, output = self.run_batch()
+        named = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(tuple(named[key] for key in ("writer_label", "writer_family")), ("qwen-3.8-27b", "qwen"))
+        # In the mode `sota`, the frontier writer writes the reports, and its label comes from the option.
+        self.stub.sota = True
+        _, _, output = self.run_batch(writer_mode="sota", sota_writer_label="gpt-5.2")
+        named = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(tuple(named[key] for key in ("writer_mode", "writer_label", "writer_family")), ("sota", "gpt-5.2", "gpt"))
         self.assertRegex(run["started_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
         # Each result states the cache condition of its run.
         self.assertEqual({result["cache"] for result in results}, {runner.SERVICE_CACHE})
@@ -1180,6 +1195,7 @@ class GradingTests(BenchCase):
         for result in results:
             path = output / "verdicts" / result["benchmark"] / f"{result['id']}.jsonl"
             record = json.loads(path.read_text(encoding="utf-8"))
+            entry = next(entry for entry in self.entries() if entry[2].id == result["id"])
             self.assertEqual(
                 record,
                 {
@@ -1189,6 +1205,8 @@ class GradingTests(BenchCase):
                     "met": True,
                     "judge": "stub",
                     "report_sha256": hashlib.sha256((output / result["report"]).read_bytes()).hexdigest(),
+                    "rubric_sha256": grading.rubric_sha256(entry),
+                    "judge_sha256": grading.judge_sha256(judge),
                     "model": "stub-model",
                     "confidence": 0.9,
                     "reasoning": "The stand-in read the report.",
@@ -1202,7 +1220,8 @@ class GradingTests(BenchCase):
         self.assertEqual(summary["grading"], {"requested": True, "graded": 3, "incomplete": 0, "incomplete_reasons": {}, "not_graded": 0, "spend_usd": {"known_usd": 0.03, "unknown_usd": 0.0}})
         # One budget covers the research stage and the grading stage.
         self.assertEqual((summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["available_usd"]), (0.0675, 0.0015, 5.931))
-        self.assertEqual(json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01})
+        # The record of the judge states the digest of its configuration, so that `score` finds its verdicts without the judge.
+        self.assertEqual(json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01, "judge_sha256": grading.judge_sha256(judge)})
         self.assertUnfinished(summary, [])
         # The scorer of T030 reads the verdict files of the batch.
         draco = [task for benchmark, _, task in self.entries() if benchmark == "draco"]
@@ -1339,7 +1358,7 @@ class GradingTests(BenchCase):
         self.assertIn("AttributeError", results[0]["grading"]["detail"])
         self.assertFalse((output / batch.VERDICTS).exists())
 
-    def test_a_later_grading_grades_only_the_criteria_without_a_verdict_for_the_report_and_the_judge(self):
+    def test_a_later_grading_grades_only_the_criteria_without_a_verdict_for_the_report_the_rubric_and_the_judge(self):
         self.dataset(["first question"], criteria=2)
         _, results, output = self.run_batch()
         entries = self.entries()
@@ -1349,6 +1368,13 @@ class GradingTests(BenchCase):
         again = grading.grade_batch(judge, entries, output, BatchBudget(1.0), results, stop=batch.Stopped())
         self.assertEqual((len(judge.calls), again[0]["grading"]["judged"]), (2, 2))
         path = output / "verdicts" / "draco" / "d-0.jsonl"
+        # Each record states the key of its verdict: the report, the rubric and the judge.
+        entry = entries[0]
+        digest = hashlib.sha256((output / results[0]["report"]).read_bytes()).hexdigest()
+        self.assertEqual(
+            [(record["report_sha256"], record["rubric_sha256"], record["judge"], record["judge_sha256"]) for record in grading.stored_verdicts(path).values()],
+            [(digest, grading.rubric_sha256(entry), "stub", grading.judge_sha256(judge))] * 2,
+        )
         # A last record that an interrupt cut is removed, and the criteria keep their verdicts.
         with path.open("a", encoding="utf-8") as stream:
             stream.write('{"task_id": "d-0", "criterion_id": "d-0:1", "met": tr')
@@ -1384,6 +1410,7 @@ class GradingTests(BenchCase):
         graded = grading.grade_batch(judge, self.entries(), output, BatchBudget(1.0), results, stop=batch.Stopped())
         self.assertEqual((judge.calls, graded[0]["grading"]["reason"]), ([], "no_report"))
         self.assertFalse((output / batch.VERDICTS).exists())
+
     def test_a_verdict_file_can_have_lines_without_a_record(self):
         root = Path(tempfile.mkdtemp(prefix="t031-verdicts-"))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
@@ -1395,6 +1422,100 @@ class GradingTests(BenchCase):
         # The last record of a criterion is the one that counts.
         path.write_text(json.dumps(first) + "\n" + json.dumps({**first, "met": False}) + "\n", encoding="utf-8")
         self.assertEqual(grading.stored_verdicts(path), {"d-0:0": {**first, "met": False}})
+        # With a key, a criterion counts only when its last record has each member of the key.
+        keyed = {"criterion_id": "d-0:1", "met": True, "report_sha256": "a", "rubric_sha256": "b", "judge": "stub", "judge_sha256": "c"}
+        stale = {**keyed, "criterion_id": "d-0:0", "met": False, "report_sha256": "0"}
+        path.write_text(json.dumps(keyed) + "\n" + json.dumps(stale) + "\n", encoding="utf-8")
+        key = {"report_sha256": "a", "rubric_sha256": "b", "judge": "stub", "judge_sha256": "c"}
+        self.assertEqual(grading.stored_verdicts(path, key), {"d-0:1": keyed})
+        # A record of another judge configuration is not a verdict for this configuration.
+        self.assertEqual(grading.stored_verdicts(path, {**key, "judge_sha256": "d"}), {})
+        self.assertEqual(grading.stored_verdicts(path), {"d-0:0": stale, "d-0:1": keyed})
+
+    def test_a_change_of_the_rubric_or_of_the_configuration_of_the_judge_grades_the_task_again(self):
+        self.dataset(["first question"], criteria=2)
+        _, results, output = self.run_batch()
+        entry = self.entries()[0]
+        budget, stop = BatchBudget(1.0), batch.Stopped()
+        judge = JudgeStub()
+        first = grading.grade_batch(judge, [entry], output, budget, results, stop=stop)
+        self.assertEqual((len(judge.calls), first[0]["grading"]["judged"]), (2, 2))
+        path = output / "verdicts" / "draco" / "d-0.jsonl"
+
+        class OtherModel(JudgeStub):
+            # The same name as `stub`, and another configuration.
+            def describe(self) -> dict:
+                return {**super().describe(), "model": "stub-model-2"}
+
+            def configuration(self) -> dict:
+                return {"model": "stub-model-2"}
+
+        other = OtherModel()
+        second = grading.grade_batch(other, [entry], output, budget, results, stop=stop)
+        self.assertEqual((len(other.calls), second[0]["grading"]["judged"]), (2, 2))
+        self.assertNotEqual(grading.judge_sha256(other), grading.judge_sha256(judge))
+        # The last records are those of the other configuration, so the first judge grades the report again.
+        third = grading.grade_batch(judge, [entry], output, budget, results, stop=stop)
+        self.assertEqual((len(judge.calls), third[0]["grading"]["judged"]), (4, 2))
+        self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 6)
+        # A price changes no verdict. A judge with the same configuration shares the verdicts.
+        cheaper = JudgeStub(price=0.002)
+        fourth = grading.grade_batch(cheaper, [entry], output, budget, results, stop=stop)
+        self.assertEqual((len(cheaper.calls), fourth[0]["grading"]["judged"]), (0, 2))
+        # A change in the rubric makes the verdicts void: here the text of a criterion changes.
+        benchmark, pin, task = entry
+        rubric = (dataclasses.replace(task.criteria[0], text="Another criterion."), task.criteria[1])
+        changed = (benchmark, pin, dataclasses.replace(task, criteria=rubric))
+        self.assertNotEqual(grading.rubric_sha256(changed), grading.rubric_sha256(entry))
+        # The pin of the dataset and the prompt of the task are parts of the version of the rubric too.
+        self.assertNotEqual(grading.rubric_sha256((benchmark, {**pin, "revision": "r2"}, task)), grading.rubric_sha256(entry))
+        self.assertNotEqual(grading.rubric_sha256((benchmark, pin, dataclasses.replace(task, prompt="Another question"))), grading.rubric_sha256(entry))
+        fifth = grading.grade_batch(cheaper, [changed], output, budget, results, stop=stop)
+        self.assertEqual((len(cheaper.calls), fifth[0]["grading"]["judged"]), (2, 2))
+        self.assertEqual(
+            [(record["rubric_sha256"], record["judge_sha256"]) for record in grading.stored_verdicts(path).values()],
+            [(grading.rubric_sha256(changed), grading.judge_sha256(cheaper))] * 2,
+        )
+
+    def test_an_error_in_the_estimate_of_a_later_call_charges_nothing_and_ends_the_grading_of_its_task(self):
+        self.dataset(["first question"], criteria=2)
+        _, results, output = self.run_batch()
+
+        class Unpriced(JudgeStub):
+            # The estimate of the second criterion fails after the first call ended.
+            def estimate_usd(self, task, criterion):
+                if criterion.id == "d-0:1":
+                    raise ValueError("The price of the model is unknown.")
+                return super().estimate_usd(task, criterion)
+
+        judge, stop, budget = Unpriced(), batch.Stopped(), BatchBudget(1.0)
+        graded = grading.grade_batch(judge, self.entries(), output, budget, results, stop=stop, concurrency=1)
+        self.assertEqual(judge.calls, [("d-0", "d-0:0")])
+        self.assertEqual(
+            graded[0]["grading"],
+            {"status": "incomplete", "reason": "error", "detail": "ValueError: The price of the model is unknown.", "criteria": 2, "judged": 1, "known_usd": 0.01, "unknown_usd": 0.0},
+        )
+        # The call that ended has its known charge. No reservation was in flight at the error, so nothing else is charged.
+        self.assertEqual((budget.known_usd, budget.unknown_usd, budget.reserved_usd), (0.01, 0.0, 0.0))
+
+    def test_an_error_that_states_the_charge_of_its_call_charges_that_amount(self):
+        self.dataset(["first question"], criteria=2)
+
+        class Refused(RuntimeError):
+            # The provider refused the call and billed nothing.
+            known_usd = 0.0
+
+        class Refusing(JudgeStub):
+            def judge(self, task, criterion, report):
+                raise Refused("The provider refused the request.")
+
+        judge = Refusing()
+        summary, results, _ = self.run_batch(judge=judge)
+        for result in results:
+            self.assertEqual((result["grading"]["status"], result["grading"]["reason"], result["grading"]["judged"]), ("incomplete", "error", 0))
+        # The reservation of 0.01 USD of each refused call charges nothing.
+        self.assertEqual(summary["grading"]["spend_usd"], {"known_usd": 0.0, "unknown_usd": 0.0})
+        self.assertEqual((summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["available_usd"]), (0.0125, 0.0005, 5.987))
 
     def test_a_later_grading_grades_only_the_criteria_that_have_no_verdict_and_keeps_the_spend_of_the_earlier_part(self):
         self.dataset(["first question"], criteria=3)

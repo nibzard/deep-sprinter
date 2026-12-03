@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "subset": "judge-pilot",
+  "upstream_commit": "6b5c912c19b5e6ed2f15a8d6e8ff840ac1451840",
+  "legacy_report_path": "eval/responses/{benchmark}/{task_id}.md",
+  "note": "The tasks of the pilot of the judge (T043). Each has a stored report of the legacy agent and a stored verdict of a judge of another family than that agent: Gemini 3.1 Pro Preview for DRACO, Gemini 2.5 Pro for ResearchRubrics. The tasks of the held-out set stay out, so the choice of the judge reads no score of a held-out task.",
+  "selection": {
+    "rule": "The tasks with a verdict file of a judge of another family than the legacy agent, and with a stored report, outside the held-out set. The selection reads file names only."
+  },
+  "benchmarks": {
+    "draco": {
+      "publisher": "perplexity-ai/draco",
+      "revision": "ce076749809027649ebd331bcb70f42bf720d387",
+      "file": "test.jsonl",
+      "sha256": "e35bfe78cd827fa1d541b79fbc7bc7b91966d3227d8742c83e99d26d4ac4679a",
+      "tasks": [
+        {
+          "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+          "row": 0
+        },
+        {
+          "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+          "row": 1
+        },
+        {
+          "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+          "row": 2
+        },
+        {
+          "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+          "row": 3
+        },
+        {
+          "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+          "row": 4
+        },
+        {
+          "id": "f004b46b-c0e7-4e86-a072-c7491328d538",
+          "row": 5
+        },
+        {
+          "id": "1516d849-b413-4fab-9153-c4d9b16a1aa9",
+          "row": 6
+        },
+        {
+          "id": "b0e3597d-6cda-4082-a5b4-234aac7d2684",
+          "row": 7
+        },
+        {
+          "id": "79224558-75f7-4e51-bc24-51f1e3ede921",
+          "row": 8
+        }
+      ]
+    },
+    "researchrubrics": {
+      "publisher": "ScaleAI/researchrubrics",
+      "revision": "85de3115053d1453ed612caacf4a405edc1ad756",
+      "file": "processed_data.jsonl",
+      "sha256": "ea2023d03953b70ba4a2f7f1fe490b434f18cec26c4fdb48acc0e3edf3d8edfb",
+      "tasks": [
+        {
+          "id": "6847465956a0f6376a605427",
+          "row": 0
+        },
+        {
+          "id": "6847465956a0f6376a605433",
+          "row": 1
+        },
+        {
+          "id": "6847465956a0f6376a605355",
+          "row": 2
+        },
+        {
+          "id": "6847465956a0f6376a6054d0",
+          "row": 3
+        },
+        {
+          "id": "6847465956a0f6376a60542a",
+          "row": 4
+        },
+        {
+          "id": "6847465956a0f6376a60543e",
+          "row": 5
+        },
+        {
+          "id": "684397d188c1deceb49af31d",
+          "row": 6
+        },
+        {
+          "id": "6847465956a0f6376a605383",
+          "row": 7
+        },
+        {
+          "id": "6847465956a0f6376a6053ce",
+          "row": 9
+        },
+        {
+          "id": "6847465956a0f6376a6053b5",
+          "row": 11
+        },
+        {
+          "id": "684397d188c1deceb49af30b",
+          "row": 12
+        },
+        {
+          "id": "684397d188c1deceb49af311",
+          "row": 13
+        },
+        {
+          "id": "6847465956a0f6376a6053bb",
+          "row": 14
+        },
+        {
+          "id": "6847465956a0f6376a605343",
+          "row": 16
+        },
+        {
+          "id": "684397d188c1deceb49af31c",
+          "row": 17
+        },
+        {
+          "id": "684397d188c1deceb49af329",
+          "row": 18
+        },
+        {
+          "id": "684397d188c1deceb49af315",
+          "row": 19
+        },
+        {
+          "id": "684397d188c1deceb49af31b",
+          "row": 20
+        },
+        {
+          "id": "6847465956a0f6376a605391",
+          "row": 21
+        },
+        {
+          "id": "6847465956a0f6376a605434",
+          "row": 22
+        },
+        {
+          "id": "6847465956a0f6376a60542f",
+          "row": 23
+        },
+        {
+          "id": "6847465956a0f6376a60535d",
+          "row": 24
+        },
+        {
+          "id": "6847465956a0f6376a60542d",
+          "row": 25
+        },
+        {
+          "id": "6847465956a0f6376a605378",
+          "row": 26
+        },
+        {
+          "id": "6847465956a0f6376a6053ca",
+          "row": 27
+        },
+        {
+          "id": "6847465956a0f6376a605387",
+          "row": 28
+        },
+        {
+          "id": "684397d188c1deceb49af316",
+          "row": 29
+        }
+      ]
+    }
+  }
+}

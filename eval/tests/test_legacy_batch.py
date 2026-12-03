@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from eval.harness import __main__ as cli, batch, legacy
+from eval.harness import __main__ as cli, batch, grading, legacy
 from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of
 from eval.tests.test_legacy import COMMAND, alive, task
 
@@ -394,7 +394,7 @@ class LegacyBatchTests(LegacyBatchCase):
         self.assertEqual(read(output / "verdicts" / "draco" / "d-0.jsonl")["met"], True)
         # One budget covers the legacy stage and the grading stage.
         self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["known_usd"], summary["budget"]["available_usd"]), (1.0, 0.01, 4.99))
-        self.assertEqual(read(output / batch.RUN_FILE)["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01})
+        self.assertEqual(read(output / batch.RUN_FILE)["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01, "judge_sha256": grading.judge_sha256(judge)})
 
     def test_without_a_checkout_or_a_command_the_batch_does_not_start(self):
         self.dataset(["completed"])

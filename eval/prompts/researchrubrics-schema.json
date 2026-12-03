@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "verdict": {"type": "string", "enum": ["Not Satisfied", "Satisfied"]},
+    "score": {"type": "number"},
+    "confidence": {"type": "number"},
+    "reasoning": {"type": "string"},
+    "evidence_quotes": {"type": "array", "items": {"type": "string"}},
+    "missing_elements": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["verdict", "score", "confidence", "reasoning", "evidence_quotes", "missing_elements"],
+  "additionalProperties": false
+}

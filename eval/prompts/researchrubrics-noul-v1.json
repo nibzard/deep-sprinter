@@ -1,0 +1,7 @@
+{
+  "instructions": "An expert evaluator checks whether the document in `state.document` satisfies one rubric criterion, `state.criterion`. Its category is `state.category`. The criterion is satisfied when the document fully meets it: each required element is present, well-developed and appropriately detailed. The criterion is not satisfied when the document fails to meet it: key elements are missing, incorrect or inadequately addressed. Base the evaluation only on what is explicitly present in the document. Make no assumption about implied or missing content. Consider the quality, the completeness and the relevance of the evidence. The example lists of a criterion illustrate possible reasoning patterns or relevant topics: they contain correct answers, but they are not exhaustive. Is the criterion satisfied?",
+  "criteria": {
+    "true": "The document fully meets the criterion: each required element is present, well-developed and appropriately detailed.",
+    "false": "The document fails to meet the criterion: key elements are missing, incorrect or inadequately addressed."
+  }
+}
