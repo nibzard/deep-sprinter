@@ -39,6 +39,19 @@ export interface SearchResult {
   publishedAt?: string;
 }
 
+/**
+ * The answer of one search: the results that the adapter returns, and the number of results of the answer that it
+ * left out.
+ */
+export interface SearchOutcome {
+  readonly results: SearchResult[];
+  /**
+   * The results of the answer that the adapter does not return: a link that is not a source, or a snippet without
+   * visible text. A caller that states what a search refused needs that number.
+   */
+  readonly refused: number;
+}
+
 export interface ExtractRequest {
   urls: string[];
 }
@@ -50,7 +63,7 @@ export interface ExtractRequest {
 export type ExtractStatus =
   // The provider states an error for the link. `errorType` and `httpStatus` state what the provider stated.
   | 'provider_error'
-  // The provider states a page for the link, and the page has no text.
+  // The provider states a page for the link, and the page has no source text.
   | 'no_text'
   // An earlier link of the request gave the snapshot of the same page.
   | 'repeated_link'
@@ -143,6 +156,12 @@ export interface Decision {
  */
 export interface SearchProvider {
   search(request: SearchRequest, context: CallContext): Promise<SearchResult[]>;
+  /**
+   * The search with the number of results of the answer that the adapter refused (`SearchOutcome.refused`). `results`
+   * is what `search` gives. An adapter that states no number has no member, and the policy then counts no refusal
+   * of that adapter.
+   */
+  searchWithCounts?(request: SearchRequest, context: CallContext): Promise<SearchOutcome>;
   /** Provider-managed extraction of known links (spec.md §4.4). */
   extract?(request: ExtractRequest, context: CallContext): Promise<SourceSnapshot[]>;
   /**

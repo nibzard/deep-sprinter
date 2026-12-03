@@ -1,7 +1,7 @@
 import type { Id } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
 import { ProviderError, toProviderError, type ProviderCallSite } from '../errors';
-import type { CallContext, SearchProvider, SearchRequest, SearchResult } from '../index';
+import type { CallContext, SearchOutcome, SearchProvider, SearchRequest } from '../index';
 import { isoTimeOf, type SourceProvider } from '../sources';
 import {
   RETRIEVAL_PURPOSES,
@@ -45,6 +45,13 @@ export {
 } from './contract';
 
 const SITE: ProviderCallSite = { provider: 'retrieval', operation: 'search' };
+// These codes on the first call end the attempts on that provider: the policy switches to the other provider at most
+// one time (spec.md §7.3).
+const SWITCH_ONLY_CODES = new Set([
+  'authentication_failed',
+  'provider_rejected',
+  'invalid_response',
+]);
 
 /** A search adapter under the policy. `name` is the provider of the snapshots of its results. */
 export interface PolicyProvider {
@@ -107,8 +114,10 @@ export interface RetrievalPolicy {
    * - Every search is in the mode `fast`, unless the request states a deeper mode with the gap that it closes.
    * - After a failure, the policy makes at most `limits.attempts` calls in total, and a new call only when the time
    *   before the deadline and the budget admit it.
-   * - A call that the caller cancelled gets no new attempt. A failure for a reason that a new call cannot change
-   *   gets none: a malformed request, an authentication failure, a refused request, a defect of the adapter.
+   * - After an authentication failure, a refused request or an invalid answer on the first call, the policy sends
+   *   the query to the other provider one time, with no delay. It makes no new attempt on the provider that failed.
+   *   When the other provider is absent or does not fit, the retrieval throws the error of the first call.
+   * - Cancellation, invalid input, invalid context, ledger failure and adapter defects trigger no new attempt.
    *
    * The result states the results with their provider, their time of retrieval and their content hash. A retrieval
    * that fails throws the `ProviderError` of its last call. A retrieval that the budget refuses gives no result and
@@ -118,7 +127,7 @@ export interface RetrievalPolicy {
 }
 
 type Settled =
-  | { readonly ok: true; readonly results: SearchResult[]; readonly endedAtMs: number }
+  | ({ readonly ok: true; readonly endedAtMs: number } & SearchOutcome)
   | { readonly ok: false; readonly error: ProviderError; readonly endedAtMs: number };
 
 /** A call of the policy that started and did not end. */
@@ -229,8 +238,12 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
     const callOf = (provider: PolicyProvider, reservationId: Id, callSignal: AbortSignal): Promise<Settled> => {
       const callContext: CallContext = { ...context, reservationId, signal: callSignal };
       // The async function makes an error that the adapter throws before its first `await` a rejection.
-      return (async (): Promise<SearchResult[]> => provider.search.search(searchRequest, callContext))().then(
-        (results): Settled => ({ ok: true, results, endedAtMs: now() }),
+      const search = provider.search;
+      return (async (): Promise<SearchOutcome> => {
+        if (search.searchWithCounts !== undefined) return search.searchWithCounts(searchRequest, callContext);
+        return { results: await search.search(searchRequest, callContext), refused: 0 };
+      })().then(
+        (outcome): Settled => ({ ok: true, ...outcome, endedAtMs: now() }),
         (error: unknown): Settled => ({ ok: false, error: toProviderError(error, SITE), endedAtMs: now() }),
       );
     };
@@ -292,6 +305,8 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
 
     /**
      * The new call after a failure:
+     * 0. One of `SWITCH_ONLY_CODES` on the first call: the policy switches to the other provider at once, and only
+     *    there. A call that is not the first gets no new attempt, so the other provider gets the query one time.
      * 1. The provider stated a delay (spec.md §7.2). The policy waits for it and makes a new call to the same
      *    provider when the delay is short and when the time permits.
      * 2. Without such a delay, the other provider has another limit of the rate and another failure domain, so the
@@ -301,12 +316,13 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
      */
     const planAfter = (flight: Flight, error: ProviderError): Plan | undefined => {
       if (left < 1) return undefined;
-      // A call that someone cancelled gets no new attempt. A failure that a new call cannot change gets none
-      // (spec.md §7.2): a malformed request, an authentication failure, a refused request, a defect of the adapter.
-      if (error.code === 'cancelled' || !error.retryable) return undefined;
       const other = otherOf(flight.provider);
       const switchTo = (): Plan | undefined =>
         other !== undefined && fits(0) ? { provider: other, kind: 'switch', delayMs: 0, error } : undefined;
+      if (SWITCH_ONLY_CODES.has(error.code)) {
+        return flight.kind === 'first' && !signal.aborted ? switchTo() : undefined;
+      }
+      if (!error.retryable) return undefined;
       const jitter = Math.floor(random() * (limits.jitterMs + 1));
       const retryAfter = (delayMs: number): Plan | undefined =>
         fits(delayMs + jitter) ? { provider: flight.provider, kind: 'retry', delayMs: delayMs + jitter, error } : undefined;
@@ -362,7 +378,7 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
           attempts.push(recordOf(flight, settled, false), ...(await cancelPending()));
           return Object.freeze({
             results: merged.results,
-            refused: won.refused,
+            refused: settled.refused + won.refused,
             duplicates: merged.duplicates,
             attempts: Object.freeze(attempts),
             durationMs: settled.endedAtMs - startedAtMs,

@@ -29,17 +29,19 @@ import {
   type SearchResult,
   type UsageSummary,
 } from '../src/providers/index';
-import { publicationDateOf, searchChargeMicroUsd } from '../src/providers/parallel/contract';
+import { pageContentOf, publicationDateOf, searchChargeMicroUsd, type PageContent } from '../src/providers/parallel/contract';
 import { errorTextOf } from '../src/providers/parallel/http';
-import { headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../src/providers/http';
+import { ApiKeySchema, headerValuesOf, httpFailureCode, isProviderApiKey, retryAfterMsOf, withoutSecret } from '../src/providers/http';
 
 // The Parallel search adapter (spec.md §4.4). No test reaches a network: each test gives the adapter a client that
 // answers with a recorded fixture or with a scripted answer. Most files under fixtures/parallel are answers of the
-// live API of Parallel on 2026-11-29 (task T021). Six files are built from the public documentation of 2026-11-28,
-// for cases that the live API gave no answer for. The `source` of each file states its origin. The recorded answers
-// of an extraction came from two requests of T021: one without a bound on the content of a page (`extract-empty` and
-// `extract-success`), and one with a bound of 2,000 characters (`extract-bounded`). The adapter of T036 always sends
-// a bound, so a test states the body that it sends where the recorded request has another form.
+// live API of Parallel on 2026-11-29 (task T021). Seven files are built from the public documentation of Parallel:
+// six on 2026-11-28, for cases that the live API gave no answer for, and `search-refused-results` on 2026-12-01,
+// because no recorded answer of a search has a result that the adapter refuses. The `source` of each file states its
+// origin. The recorded answers of an extraction came from two requests of T021: one without a bound on the content of
+// a page (`extract-empty` and `extract-success`), and one with a bound of 2,000 characters (`extract-bounded`). The
+// adapter of T036 always sends a bound, so a test states the body that it sends where the recorded request has
+// another form.
 
 const RUN_ID = 'run_parallel_test';
 /** A clock that does not move: 2026-11-28T21:30:00.000Z. */
@@ -67,6 +69,7 @@ const SEARCH_ENDPOINT = 'https://api.parallel.ai/v1/search';
 const EXTRACT_ENDPOINT = 'https://api.parallel.ai/v1/extract';
 const REQUEST_HEADERS = { 'x-api-key': API_KEY, 'content-type': 'application/json', accept: 'application/json' };
 const HISTORY_URL = 'https://www.iana.org/domains/example';
+const IMAGE_URL = 'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png';
 const UN_URL = 'https://www.un.org/en/about-us/history-of-the-un';
 const SCAN_URL = 'https://www.example.com/scanned';
 const PAGE_URL = 'https://www.example.org/page';
@@ -182,6 +185,7 @@ const FILES: readonly [string, 'search' | 'extract', 'live' | 'built'][] = [
   ['search-deep', 'search', 'live'],
   ['search-empty', 'search', 'built'],
   ['search-max-results', 'search', 'live'],
+  ['search-refused-results', 'search', 'built'],
   ['search-success', 'search', 'live'],
   ['search-timeout', 'search', 'built'],
   ['search-truncated', 'search', 'live'],
@@ -842,18 +846,18 @@ describe('the Parallel search adapter', () => {
 
   describe('the recorded answers', () => {
     test('each file has the form of a recorded answer, and no call to the live API made it', () => {
-      // 22 answers of the live API and 6 built files. For each operation: a success, a 429, a 5xx and a timeout.
+      // 22 answers of the live API and 7 built files. For each operation: a success, a 429, a 5xx and a timeout.
       expect(fixtureNames()).toEqual(FILES.map(([name]) => name));
       expect(FILES.filter(([, , origin]) => origin === 'live')).toHaveLength(22);
-      expect(FILES.filter(([, , origin]) => origin === 'built')).toHaveLength(6);
+      expect(FILES.filter(([, , origin]) => origin === 'built')).toHaveLength(7);
       for (const [name, operation, origin] of FILES) {
         const fixture = fixtureOf(name);
         expect([name, fixture.request.path, fixture.request.method]).toEqual([name, `/v1/${operation}`, 'POST']);
         const start =
           origin === 'live'
-            ? 'Recorded from the live API of Parallel on 2026-11-29 (task T021), at '
-            : 'Built on 2026-11-28 from the public documentation of Parallel, and not from a call to the live API';
-        expect([name, fixture.source.startsWith(start)]).toEqual([name, true]);
+            ? /^Recorded from the live API of Parallel on 2026-11-29 \(task T021\), at /
+            : /^Built on \d{4}-\d{2}-\d{2} from the public documentation of Parallel, and not from a call to the live API/;
+        expect([name, start.test(fixture.source)]).toEqual([name, true]);
         // A request states the form of the API of the documentation: `search_queries` or `urls`.
         const body = fixture.request.body as Record<string, unknown>;
         expect([name, operation === 'search' ? 'search_queries' in body : 'urls' in body]).toEqual([name, true]);
@@ -878,6 +882,15 @@ describe('the Parallel search adapter', () => {
   });
 
   describe('search', () => {
+    test('Parallel counts a refused link and a blank excerpt', async () => {
+      const { provider } = setup({ steps: [recorded('search-refused-results'), recorded('search-refused-results')] });
+      const request = searchCallOf('search-refused-results', 'fast');
+      const outcome = await provider.searchWithCounts(request, context());
+      expect(outcome.refused).toBe(2);
+      expect(outcome.results.map(({ url }) => url)).toEqual(['https://www.postgresql.org/docs/current/logical-replication.html']);
+      expect(await provider.search(request, context({ reservationId: 'reservation_2' }))).toEqual(outcome.results);
+    });
+
     test('a search sends the request of the API and gives the results of the answer', async () => {
       const call = searchCallOf('search-success', 'fast');
       const { provider, sent } = setup({ steps: [recorded('search-success')] });
@@ -1835,8 +1848,8 @@ describe('the Parallel search adapter', () => {
       const { provider, sent } = setup({ steps: [recorded('search-success'), recorded('extract-success')] });
       expect((await provider.search(Object.freeze({ query: FIXED_QUERY, maxResults: 20 }), context())).length).toBe(10);
       const urls = [UN_URL, HISTORY_URL, SCAN_URL];
-      // The scripted answer has seven pages with text, and each one gives a snapshot.
-      expect((await provider.extract(Object.freeze({ urls }), context())).length).toBe(7);
+      // The scripted answer has six text pages and one image page.
+      expect((await provider.extract(Object.freeze({ urls }), context())).length).toBe(6);
       expect(sent.map((request) => request.body)).toEqual([
         { search_queries: [FIXED_QUERY], mode: 'fast', advanced_settings: { max_results: 20 } },
         extractBodySent([UN_URL, HISTORY_URL, SCAN_URL]),
@@ -2046,7 +2059,7 @@ describe('the Parallel search adapter', () => {
   });
 
   describe('extract', () => {
-    test('the adapter has the port search and the port extract with its typed status, and no other port', () => {
+    test('the adapter exposes search and extraction with counts and statuses', () => {
       const { provider } = setup();
       // spec.md §4.4: provider-managed extraction is optional. The adapter has it behind `extract`, and the status of
       // each link that gave no snapshot is behind `extractWithStatus`.
@@ -2057,12 +2070,13 @@ describe('the Parallel search adapter', () => {
         'ledger',
         'provider',
         'search',
+        'searchWithCounts',
       ]);
       expect(provider.provider).toBe('parallel');
       expect(Object.isFrozen(provider)).toBe(true);
     });
 
-    test('an extraction sends the request of the API with the bound of its configuration, and gives a snapshot of each page', async () => {
+    test('an extraction sends the request of the API with the bound of its configuration, and captures each text page', async () => {
       // The recorded answer came from a request that bounded the content of each page to 2,000 characters. The bound
       // is configuration, so the configuration of this test states that value, and the adapter sends the request of
       // the recorded exchange.
@@ -2083,7 +2097,7 @@ describe('the Parallel search adapter', () => {
       expect(pages).toHaveLength(7);
       // Two links of the request are in `errors` of the answer, so they give no snapshot. One other link has the
       // same path as a link of the request with another scheme, and the answer states no page and no error for it.
-      // The snapshots are in the order of the answer, which is not the order of the request.
+      // The image page gives no snapshot. The snapshots are in the order of the answer.
       expect(snapshots.map((snapshot) => [snapshot.url, snapshot.title, snapshot.captureType])).toEqual([
         ['https://www.iana.org/robots.txt', 'iana.org', 'full_content'],
         [
@@ -2099,11 +2113,6 @@ describe('the Parallel search adapter', () => {
         ],
         ['https://en.wikipedia.org/wiki/ACID', 'ACID - Wikipedia', 'full_content'],
         ['https://example.com/', 'Example Domain', 'full_content'],
-        [
-          'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
-          'Png Transparency Demonstration 1',
-          'full_content',
-        ],
       ]);
       for (const [index, snapshot] of snapshots.entries()) {
         const entry = pages[index];
@@ -2359,7 +2368,8 @@ describe('the Parallel search adapter', () => {
       expect(sent[0].body).toEqual(extractBodySent(urls));
       // `snapshots` is what `extract` gives.
       expect(outcome.snapshots).toEqual(await provider.extract({ urls }, context()));
-      expect(outcome.snapshots).toHaveLength(7);
+      expect(outcome.snapshots).toHaveLength(6);
+      expect(outcome.snapshots.some(({ url }) => url === IMAGE_URL)).toBe(false);
       // The statuses are in the order of the request. Each one states the type and the status that the provider
       // stated. It has no member for a value that the provider did not state.
       expect(outcome.unread).toEqual([
@@ -2372,6 +2382,7 @@ describe('the Parallel search adapter', () => {
         // The answer states neither a page nor an error for the link with the scheme http.
         { url: 'http://www.iana.org/domains/example', status: 'missing' },
         { url: 'https://does-not-exist-t021.example/', status: 'provider_error', errorType: 'connect_error' },
+        { url: IMAGE_URL, status: 'no_text' },
       ]);
       // Each link of the request is the link of a snapshot, or it has its status. No link is in the two lists.
       const snapshotted = outcome.snapshots.map((snapshot) => snapshot.url);
@@ -2383,6 +2394,51 @@ describe('the Parallel search adapter', () => {
         true,
         true,
       ]);
+    });
+
+    test('extraction removes image markup from mixed pages', async () => {
+      const pages = extractPagesOf('extract-success');
+      const image = pages.find(({ url }) => url === IMAGE_URL);
+      const page = pages.find(({ url }) => url === HISTORY_URL);
+      if (!image?.full_content || !page?.full_content) throw new Error('The recorded pages must have full content.');
+      const inline = '<img alt="A > B" src="/image.png">';
+      const full = { ...page, full_content: `${inline}${page.full_content}\n\n${image.full_content}` };
+      const excerpt = { ...page, url: PAGE_URL, full_content: null, excerpts: [`<img>A label with <b>markup</b>.</img>Text.${inline}`] };
+      const { provider } = setup({ steps: [json(200, extractBody([full, excerpt]))] });
+      const outcome = await provider.extractWithStatus({ urls: [full.url, excerpt.url] }, context());
+      expect(outcome.unread).toEqual([]);
+      expect(outcome.snapshots.map(({ captureType, contentHash }) => [captureType, contentHash])).toEqual([
+        ['full_content', contentHashOf(`${page.full_content}\n\n`)],
+        ['search_excerpt', contentHashOf('Text.')],
+      ]);
+    });
+
+    test('pageContentOf removes the markup of an image, and a page with a description of an image only has no content', () => {
+      const BOUND = 50_000;
+      const recorded = extractPagesOf('extract-success').find(({ url }) => url === IMAGE_URL);
+      if (recorded === undefined) throw new Error('The recorded answer must state the page of the image.');
+      // The recorded page of an image: its full content is a description between `<img>` and `</img>`.
+      expect([recorded.full_content?.startsWith('<img>'), recorded.full_content?.endsWith('</img>')]).toEqual([true, true]);
+      expect([pageContentOf(recorded, BOUND), pageContentOf({ ...recorded, excerpts: ['Text.'] }, BOUND)]).toEqual([undefined, undefined]);
+      const page = (full_content: string | null, excerpts: readonly string[] = []): Parameters<typeof pageContentOf>[0] => ({ ...recorded, full_content, excerpts: [...excerpts] });
+      const full = (content: string): PageContent => ({ captureType: 'full_content', content });
+      const excerpt = (content: string): PageContent => ({ captureType: 'search_excerpt', content });
+      // [the case, the page, the content that the adapter captures]
+      const CASES: readonly [string, Parameters<typeof pageContentOf>[0], PageContent | undefined][] = [
+        ['a tag with no end inside text', page('Before.<img alt="A > B" src="/image.png">After.'), full('Before.After.')],
+        ['a pair inside text, across lines', page('Before.<img>\nA description\nwith <b>markup</b>.</img>\nAfter.'), full('Before.\nAfter.')],
+        ['a closing tag with no start, with a space', page('</img >Before.'), full('Before.')],
+        ['a pair in capitals', page('Before.<IMG CLASS="a">After</img >.'), full('Before..')],
+        ['a tag with an angle bracket in an attribute', page('<img alt="<img>">A description.</img>Tail.'), full('Tail.')],
+        ['a pair in each of two parts of an excerpt', page(null, ['<img>A label.</img>Text.<img src="x">', 'More.']), excerpt('Text.\n\nMore.')],
+        ['a description only, in an excerpt', page(null, ['<img>A label.</img>']), undefined],
+        ['a word that starts like the tag', page('A <image src="x"> and an <imgx> stay.'), full('A <image src="x"> and an <imgx> stay.')],
+      ];
+      for (const [label, stated, content] of CASES) {
+        expect([label, pageContentOf(stated, BOUND)]).toEqual([label, content]);
+      }
+      // The bound of the configuration cuts the text that stays.
+      expect(pageContentOf(page('<img>A label.</img>Tail.'), 2)).toEqual(full('Ta'));
     });
 
     test('a link of a large file for which the provider states an error has the status provider_error, with a recorded answer', async () => {
@@ -2492,7 +2548,7 @@ describe('the Parallel search adapter', () => {
   });
 
   describe('the bound of the content of a page', () => {
-    test('the documented configuration asks for at most 50,000 characters, and the content stays as the provider stated it', async () => {
+    test('the documented configuration asks for at most 50,000 characters and preserves the text pages', async () => {
       // The documentation of Parallel gives `{"max_chars_per_result": 50000}` as the form of the bound. A page of
       // 50,000 code points has at most 200,000 bytes, and the store keeps 1,048,576.
       const urls = requestLinksOf('extract-success');
@@ -2500,13 +2556,14 @@ describe('the Parallel search adapter', () => {
       const snapshots = await provider.extract({ urls }, context());
       expect(sent[0].body).toEqual(extractBodySent(urls));
       // The recorded answer came from a request without a bound. Its longest page has 34,276 code points, so each
-      // page is below the bound, and each snapshot has the content that the provider stated.
+      // page is below the bound, and each text snapshot has the content that the provider stated.
       const pages = extractPagesOf('extract-success');
       expect(pages.map((page) => charsOf(page.full_content ?? ''))).toEqual([24, 21, 2_218, 5_606, 34_276, 958, 664]);
+      const textPages = pages.filter(({ url }) => url !== IMAGE_URL);
       expect(snapshots.map((snapshot) => snapshot.contentHash)).toEqual(
-        pages.map((page) => contentHashOf(page.full_content ?? '')),
+        textPages.map((page) => contentHashOf(page.full_content ?? '')),
       );
-      expect(snapshots.map((snapshot) => snapshot.captureType)).toEqual(pages.map(() => 'full_content'));
+      expect(snapshots.map((snapshot) => snapshot.captureType)).toEqual(textPages.map(() => 'full_content'));
     });
 
     test('a page above the bound is cut, with the recorded answer of a request that states the bound', async () => {
@@ -2539,7 +2596,7 @@ describe('the Parallel search adapter', () => {
         ['https://www.postgresql.org/docs/current/logical-replication.html', 2_000, 5_606],
         ['https://en.wikipedia.org/wiki/ACID', 2_000, 34_276],
         ['https://example.com/', 958, 958],
-        ['https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png', 664, 664],
+        [IMAGE_URL, 664, 664],
       ]);
       for (const [index, snapshot] of snapshots.entries()) {
         const page = pages[index];
@@ -2553,8 +2610,9 @@ describe('the Parallel search adapter', () => {
         expect(charsOf(full)).toBeLessThanOrEqual(RECORDED_BOUND);
         expect((unbounded.get(page.url)?.full_content ?? '').startsWith(full)).toBe(true);
       }
-      // Three pages are cut at the bound. The other four pages are below the bound and are whole.
+      // Three pages are cut at the bound. Three other pages give whole text snapshots.
       const cut = pages.filter((page) => page.full_content !== unbounded.get(page.url)?.full_content);
+      expect(snapshots).toHaveLength(pages.length - 1);
       expect(cut.map((page) => [charsOf(page.full_content ?? ''), charsOf(unbounded.get(page.url)?.full_content ?? '')])).toEqual([
         [2_000, 2_218],
         [2_000, 5_606],
@@ -2576,7 +2634,7 @@ describe('the Parallel search adapter', () => {
       const there = await cutThere.provider.extract({ urls }, context());
       expect(here.map((snapshot) => snapshot.id)).toEqual(there.map((snapshot) => snapshot.id));
       expect(here.map((snapshot) => snapshot.contentHash)).toEqual(there.map((snapshot) => snapshot.contentHash));
-      expect(here).toHaveLength(7);
+      expect(here).toHaveLength(6);
     });
 
     test('the adapter also cuts a page that the provider states above the bound of the request', async () => {
@@ -3039,6 +3097,33 @@ describe('the Parallel search adapter', () => {
       expect(withoutSecret('key abc in abc', 'abc')).toBe('key [redacted] in [redacted]');
       expect(withoutSecret('a message', 'none')).toBe('a message');
       expect(withoutSecret('abc', '')).toBe('abc');
+    });
+
+    test('ApiKeySchema accepts 1 to 4,096 visible ASCII characters only, and isProviderApiKey states the same', () => {
+      const longest = 'k'.repeat(4_096);
+      // Each character from `!` (33) to `~` (126).
+      const visibleAscii = String.fromCodePoint(...Array.from({ length: 94 }, (_, index) => 33 + index));
+      // [the case, the value, whether the rule accepts the value]
+      const CASES: readonly [string, string, boolean][] = [
+        ['one visible character', 'k', true],
+        ['each visible ASCII character', visibleAscii, true],
+        ['4,096 visible characters', longest, true],
+        ['the empty text', '', false],
+        ['a blank text', ' \t ', false],
+        ['a space', 'fake-prefix fake-suffix', false],
+        ['a space at an end', 'fake-prefix ', false],
+        ['a line end', 'fake-prefix\n', false],
+        ['a carriage return', 'fake-prefix\r', false],
+        ['a tab', 'fake-prefix\tfake-suffix', false],
+        ['a control character', 'fake-prefix\u0000fake-suffix', false],
+        ['a character that is not ASCII', 'fake-préfix', false],
+        // A line separator is a space to the rule, so an escape states it here.
+        ['a line separator', 'fake-prefix\u2028fake-suffix', false],
+        ['4,097 visible characters', `${longest}k`, false],
+      ];
+      for (const [label, value, accepted] of CASES) {
+        expect([label, isProviderApiKey(value), ApiKeySchema.safeParse(value).success]).toEqual([label, accepted, accepted]);
+      }
     });
   });
 

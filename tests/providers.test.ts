@@ -2847,6 +2847,25 @@ describe('provider adapters', () => {
       expect((refused as ProviderError).message).toContain('The contract does not permit the source snapshot');
     });
 
+    test('a title with U+0000 or with a lone surrogate gives the host of the link as the title, for each capture type', () => {
+      const base = { runId: RUN_ID, url: 'https://example.org/docs/a-page', retrievedAt: RETRIEVED_AT, provider: 'fixture' as const, content: 'Text.' };
+      // [the defect, the title]. A lone surrogate is written by its code unit, because the file must be well-formed.
+      const DEFECTS: readonly [string, string][] = [
+        ['U+0000', 'A title\u0000with a cut'],
+        ['a lone high surrogate', 'A title \ud800with a gap'],
+        ['a lone low surrogate', 'A title \udc00with a gap'],
+      ];
+      for (const captureType of ['search_excerpt', 'full_content'] as const) {
+        // A title that the store can keep stays as it is.
+        expect([captureType, createSourceSnapshot({ ...base, captureType, title: 'A title' }, SITE).title]).toEqual([captureType, 'A title']);
+        for (const [defect, title] of DEFECTS) {
+          const snapshot = createSourceSnapshot({ ...base, captureType, title }, SITE);
+          // The snapshot passes the contract and its title is the host of the link.
+          expect([captureType, defect, parseContract(SourceSnapshotSchema, snapshot).title]).toEqual([captureType, defect, 'example.org']);
+        }
+      }
+    });
+
     test('a snapshot is plain data that passes the contract after JSON stores it', async () => {
       const [snapshot] = await corpus().extract({ urls: [CORPUS_URL] }, context());
       const stored = JSON.parse(JSON.stringify(snapshot)) as SourceSnapshot;

@@ -996,6 +996,64 @@ describe('the composition root of the worker process', () => {
     expect(other.message).not.toContain(TEST_KEY);
   }, DATABASE);
 
+  test('the live mode with a malformed key does not start: the error names the variable of the key and shows no key', async () => {
+    const ledger = ledgerOf();
+    // [the option of the key, the variable of the deployment, the provider]
+    const KEYS: readonly [string, string, string][] = [
+      ['researchApiKey', 'CEREBRAS_API_KEY', 'cerebras'],
+      ['searchApiKey', 'PARALLEL_API_KEY', 'parallel'],
+      ['exaApiKey', 'EXA_API_KEY', 'exa'],
+    ];
+    // [the defect, the value, the pieces of the value that no message states]. A blank value has no piece to look for.
+    const DEFECTS: readonly [string, string, readonly string[]][] = [
+      ['a space', 'fake-prefix fake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a line end', 'fake-prefix\nfake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a space at the end', 'fake-prefix ', ['fake-prefix']],
+      ['a blank text', ' \t ', []],
+      ['a control character', 'fake-prefix\u0000fake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a character that is not ASCII', 'fake-préfix', ['fake-pr', 'fix']],
+      ['more than 4,096 characters', 'k'.repeat(4_097), ['kkkkkkkk']],
+    ];
+    for (const [option, variable, provider] of KEYS) {
+      for (const [defect, value, pieces] of DEFECTS) {
+        const refused = await errorOf<ProviderError>(() =>
+          makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, [option]: value }),
+        );
+        // A person who starts the worker reads which variable of the deployment to correct.
+        expect([defect, variable, refused.code, refused.provider, refused.operation, refused.detail, refused.sent]).toEqual([
+          defect,
+          variable,
+          'adapter_error',
+          provider,
+          'configure',
+          variable,
+          false,
+        ]);
+        // The message is the same sentence for each value. It names the variable and states the rule.
+        const sentence = `${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`;
+        expect([defect, variable, refused.message === sentence]).toEqual([defect, variable, true]);
+        for (const piece of pieces) expect([defect, variable, refused.message.includes(piece)]).toEqual([defect, variable, false]);
+      }
+    }
+    // The rule of the worker is that of the adapters. A key of exactly 4,096 visible ASCII characters starts each
+    // adapter, and each adapter sends its key unchanged.
+    const long = { researchApiKey: 'c'.repeat(4_096), searchApiKey: 'p'.repeat(4_096), exaApiKey: 'e'.repeat(4_096) };
+    const network = stubFetch(503);
+    const accepted = makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, ...long, fetch: network.fetch });
+    expect(accepted.retrieval.complementary?.name).toBe('exa');
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    await errorOf(() => accepted.research.plan(TOPIC, callContext(run.id)));
+    // A semantic query goes to Exa first. Its failure makes the policy switch to Parallel.
+    await errorOf(() => accepted.retrieval.retrieve({ query: TOPIC, purpose: 'semantic' }, callContext(run.id)));
+    expect(network.seen.map((seen) => [seen.url, seen.authorization, seen.key])).toEqual([
+      [MEASURED_CEREBRAS_CONFIGURATION.endpoint, `Bearer ${long.researchApiKey}`, null],
+      ['https://api.exa.ai/search', null, long.exaApiKey],
+      ['https://api.parallel.ai/v1/search', null, long.searchApiKey],
+    ]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('the live mode makes the research model of Cerebras and the search adapter of Parallel with the clock and the ledger of the process', async () => {
     const network = stubFetch(503);
     const OFFSET = 2 * 24 * 3_600_000;
@@ -1318,6 +1376,30 @@ describe('the composition root of the worker process', () => {
     expect(inProduction.status).toBe(1);
     expect(inProduction.output).toContain('The worker did not start. FixtureModeRefusedError: The fixture mode is not permitted in the environment "production"');
   }, SLOW);
+
+  for (const [variable, provider] of [
+    ['CEREBRAS_API_KEY', 'cerebras'],
+    ['PARALLEL_API_KEY', 'parallel'],
+    ['EXA_API_KEY', 'exa'],
+  ] as const) {
+    test.each([
+      ['a space', 'fake-prefix fake-suffix'],
+      ['a line end', 'fake-prefix\nfake-suffix'],
+    ])(`the worker start names ${variable} for a key with %s without exposing its value`, async (_label, key) => {
+      const result = await runEntry({
+        DATABASE_URL: database.url,
+        PROVIDER_MODE: 'live',
+        CEREBRAS_API_KEY: variable === 'CEREBRAS_API_KEY' ? key : TEST_KEY,
+        PARALLEL_API_KEY: variable === 'PARALLEL_API_KEY' ? key : TEST_KEY,
+        EXA_API_KEY: variable === 'EXA_API_KEY' ? key : TEST_KEY,
+      });
+      expect(result.status).toBe(1);
+      // The output is one line. It names the variable, states the rule and has no part of the value.
+      expect(result.output.trim()).toBe(
+        `The worker did not start. ProviderError: ${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`,
+      );
+    }, SLOW);
+  }
 
   test('the main entry starts the worker in the mode of the deployment and writes the label of the fixture mode', async () => {
     const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'fixture', WORKER_QUEUES: '', WORKER_BRANCH_CONCURRENCY: '3' });
@@ -2923,6 +3005,31 @@ describe('the job adapter', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  test('the branch job sums hosted search refusals in its stored result', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const queries = ['logical replication limits', 'logical replication setup'];
+    const work = { branchId: branch.id, objective: branch.objective, queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const { response } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'parallel', 'search-refused-results.json'), 'utf8')) as { response: { body: unknown } };
+    const requests: string[] = [];
+    const fetch = (async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(init?.body as string) as { search_queries: string[] };
+      requests.push(...body.search_queries);
+      return Response.json(response.body);
+    }) as typeof globalThis.fetch;
+    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch });
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval: live.retrieval });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(requests.sort()).toEqual(queries);
+    expect(outcome).toMatchObject({ ok: true, result: { outcome: 'applied', skipped: 4 } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { skipped: 4 } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('a crash after the commit of the batch leaves the record open, and the next delivery finds the batch and does no work again', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
@@ -3623,33 +3730,34 @@ describe('the evidence batch with a text that the store cannot keep', () => {
     // The model read no passage with such a text, and it got no source of such a passage.
     const input = given as ExtractionInput;
     const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
-    expect(read).toHaveLength(found - 2);
-    expect(input.sources).toHaveLength(found - 2);
+    expect(read).toHaveLength(found - 1);
+    expect(input.sources).toHaveLength(found - 1);
     expect(read.every((passage) => !hasUnstorableText(passage.text))).toBe(true);
     expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
-    for (const refused of [poisonedResult(character), titledResult(character)]) {
-      expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
-    }
-    // The outcome of the task names each refused value with its location and its code: the capture with such a content,
-    // the source with such a title, the two passages that need them, and the claim of the model with such a text.
+    expect(input.sources.some((source) => source.canonicalUrl === poisonedResult(character).url)).toBe(false);
+    const titled = titledResult(character);
+    const snapshot = input.sources.find((source) => source.canonicalUrl === titled.url);
+    expect(snapshot?.title).toBe(new URL(titled.url).host);
+    expect(read.find((passage) => passage.sourceId === snapshot?.id)?.text).toBe(titled.snippet);
+    // The outcome names the refused capture, its passage and the claim with unstorable text.
     const rejected = result.rejected as { path: string; code: string }[];
     const place = Number(/sources\[(\d+)\]\.content/.exec(rejected[0]?.path ?? '')?.[1]);
     expect(rejected).toEqual([
       { path: `sources[${place}].content`, code: 'invalid_value' },
-      { path: `sources[${place + 1}].snapshot.title`, code: 'invalid_value' },
       { path: `passages[${place}]`, code: 'unknown_source' },
-      { path: `passages[${place + 1}]`, code: 'unknown_source' },
       { path: `candidates[${accepted.candidates}].text`, code: 'invalid_value' },
     ]);
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, accepted: { sources: found - 2, passages: found - 2 }, followUpQueries: ['golden gate toll 2027'], notes: '' });
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, accepted: { sources: found - 1, passages: found - 1 }, followUpQueries: ['golden gate toll 2027'], notes: '' });
     expect([...new Set(spy.writes())]).toEqual(['recordEvidence']);
     const { ledger } = await service.loadRun(run.id);
     expect(ledger?.batchIds.at(-1)).toBe(params.taskKey);
     expect(spy.writes()).toHaveLength(ledger?.batchIds.length ?? 0);
     for (const batch of ledger?.batchIds ?? []) expect(batch === params.taskKey || /^:q\d+$/.test(batch.slice(params.taskKey.length))).toBe(true);
-    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 2, found - 2, accepted.candidates]);
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 1, accepted.candidates]);
+    expect(ledger?.sources.find((source) => source.id === snapshot?.id)?.title).toBe(new URL(titled.url).host);
+    expect(ledger?.passages.find((passage) => passage.sourceId === snapshot?.id)?.text).toBe(titled.snippet);
     // The store has the capture of each source but the one with such a content, and no text with the character.
-    expect(await captureCount(run.id)).toBe(found - 2);
+    expect(await captureCount(run.id)).toBe(found - 1);
     const stored = await store.tasks.get(run.id, params.taskKey);
     expect(stored).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
     // No text of the stored result and of the stored ledger has the character.

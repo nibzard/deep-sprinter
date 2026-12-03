@@ -1,6 +1,5 @@
 import type { CalibrationSettings } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
-import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger, type ProviderOperation } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
 import { duplicateByScreen } from '../decisions/deterministic';
@@ -39,7 +38,7 @@ import {
 } from '../decisions/types';
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { CallContext, ClassificationInput, Decision, DecisionProvider, JudgmentInput, ScoreInput } from '../index';
-import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import { ApiKeySchema, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
 import { parseClassificationInput, parseJudgmentInput, parseScoreInput } from '../requests';
 import type { TokenUsage } from '../usage';
 import {
@@ -152,8 +151,6 @@ export interface JevDecisionProvider extends DecisionProvider, ResearchDecisions
 }
 
 const CONFIGURE_SITE = { provider: JEV_PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
-// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a space at an end, which would change the key.
-const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
 const REQUEST_ID_HEADER = 'x-typesafe-request-id';
 // An identifier of a request of the provider, as the provider states it in a header of an answer that is not a success.
 const REQUEST_ID = /^[\x21-\x7e]{1,128}$/;
@@ -213,7 +210,7 @@ function checkedEntriesOf(questions: readonly JevQuestionEntry[], site: Provider
  * does not retry: the scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createJevDecisionProvider(options: JevOptions): JevDecisionProvider {
-  const key = safeParseContract(API_KEY, options.apiKey);
+  const key = safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
