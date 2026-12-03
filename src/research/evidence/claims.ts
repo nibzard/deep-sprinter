@@ -57,13 +57,16 @@ function normalizedHost(url: string): string {
 
 /**
  * The independence group of one supporting passage (the rule `independenceKey` of the upstream ledger).
- * A passage with a normalized excerpt of more than 40 UTF-16 code units, the count of the upstream rule, is its own
- * group on all hosts: the same long excerpt on two hosts is one copied passage, and it counts once. A shorter passage
- * belongs to the group of its host.
+ * - A source that states an independence group belongs to that group on each host. A syndicated copy and a report that
+ *   derives from a source state the group of that source, so they count once.
+ * - A source without a group: a passage with a normalized excerpt of more than 40 UTF-16 code units, the count of the
+ *   upstream rule, is its own group on all hosts. The same long excerpt on two hosts is one copied passage, and it
+ *   counts once. A shorter passage belongs to the group of its host.
  */
-export function independenceKey(canonicalUrl: string, passageText: string): string {
+export function independenceKey(source: Pick<SourceSnapshot, 'canonicalUrl' | 'independenceGroup'>, passageText: string): string {
+  if (source.independenceGroup !== undefined) return `group:${source.independenceGroup}`;
   const excerpt = normalizeClaimText(passageText);
-  return excerpt.length > COPIED_EXCERPT_CHARS ? `excerpt:${excerpt}` : `host:${normalizedHost(canonicalUrl)}`;
+  return excerpt.length > COPIED_EXCERPT_CHARS ? `excerpt:${excerpt}` : `host:${normalizedHost(source.canonicalUrl)}`;
 }
 
 /** Each passage with the source snapshot that captured it. A passage without a source is not in the result. */
@@ -88,7 +91,7 @@ export function independentCorroboration(
   const groups = new Set<string>();
   for (const link of supportLinks) {
     const item = evidence.get(link.passageId);
-    if (item) groups.add(independenceKey(item.source.canonicalUrl, item.passage.text));
+    if (item) groups.add(independenceKey(item.source, item.passage.text));
   }
   return groups.size;
 }

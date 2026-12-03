@@ -111,6 +111,12 @@ export interface WorkerProviderOptions {
    */
   readonly textModels?: { readonly research?: TextModel; readonly frontier?: TextModel };
   readonly decisions?: WorkerProviders['decisions'];
+  /**
+   * The research model as the second judge of the worker (spec.md §4.5), in place of the research model of the live
+   * mode. A test gives a model that it controls. The fixture mode has no research model that answers constrained
+   * JSON, so it has no second judge without this value.
+   */
+  readonly judge?: WorkerProviders['judge'];
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
@@ -188,6 +194,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now, budget),
       research: fixture.research,
       decisions: options.decisions ?? fixture.decisions,
+      ...(options.judge === undefined ? {} : { judge: options.judge }),
       writers,
       writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
     };
@@ -238,6 +245,8 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     label: null,
     retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now, budget),
     research,
+    // The research model answers constrained JSON, so it is the second judge of the worker.
+    judge: options.judge ?? research,
     ...(options.decisions === undefined ? {} : { decisions: options.decisions }),
     writers,
     writerPolicy: policy,

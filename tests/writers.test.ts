@@ -328,6 +328,7 @@ function dossierOf(patch: Partial<ResearchDossier> = {}): ResearchDossier {
       { requiredQuestionId: 'q_history', state: 'missing' },
     ],
     citations: citationIndexFor(sources),
+    verdicts: [],
     stopReason: 'sufficient',
     ...patch,
   };

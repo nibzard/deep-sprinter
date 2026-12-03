@@ -27,6 +27,8 @@ import {
   type RunPolicy,
 } from '../research/runs/index';
 import {
+  contradictsByRule,
+  PROVIDER_LIMITS,
   excerptSnapshotOf,
   normalizeQuery,
   ProviderError,
@@ -41,6 +43,7 @@ import {
   type RetrievalOutcome,
   type RetrievalPolicy,
   type RetrievalPurpose,
+  type SourceJudgment,
 } from '../providers/index';
 import {
   LATE_DELIVERY,
@@ -52,8 +55,10 @@ import {
   type TaskOutcome,
   type TaskState,
 } from '../service/index';
+import type { GenerationModel } from '../providers/generation/index';
 import type { JobTaskType } from './keys';
 import { classifyIntake, rateGapBatch, type WorkerDecisions } from './decisions';
+import { isVerificationTask, verifyEvidence, type ReviewFlag } from './verification';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
@@ -71,6 +76,12 @@ export interface WorkerProviders {
   readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
   readonly decisions?: WorkerDecisions;
+  /**
+   * The research model as the second judge (spec.md §4.5): it checks a contradiction of a critical numerical claim,
+   * and it makes the check that the screening of a pivotal claim escalates. It is the research model of the process
+   * when that model answers constrained JSON.
+   */
+  readonly judge?: GenerationModel;
   /**
    * The report writers of the process (spec.md §5.3), or `null` when the process has no text model: the fixture mode
    * without `textModels`. The job then writes the fallback report of the report domain.
@@ -102,6 +113,8 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
 export const BRANCH_SEARCH_CONCURRENCY = 4;
 /** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
 const EXTRACTION_SOURCES = 50;
+/** The supported claims of the run that a branch compares with each of its passages to find a candidate contradiction. */
+const COMPARED_CLAIMS = 200;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
 const REPORT_DELTA_BATCH_MS = 100;
 /** The largest number of code points of the text of one batch of `report.delta`. */
@@ -151,6 +164,13 @@ export interface BranchInput {
   round: number;
   /** `true` for the speculative search of the run. It makes no analysis, so it states no follow-up query. */
   speculative?: boolean;
+  /**
+   * `true` for an independent investigation of a competing answer or of a high-impact claim (spec.md §4.3). Each
+   * source of the branch goes to the verification.
+   */
+  adversarial?: boolean;
+  /** The key of the investigation that the branch serves (`Investigation.key`). The run admits one branch for it. */
+  investigation?: string;
 }
 
 interface PlannedQuery {
@@ -194,6 +214,8 @@ function branchInputOf(task: StoredTask): BranchInput {
     ...(input?.critical === true ? { critical: true } : {}),
     round: typeof input?.round === 'number' ? input.round : 1,
     ...(input?.speculative === true ? { speculative: true } : {}),
+    ...(input?.adversarial === true ? { adversarial: true } : {}),
+    ...(typeof input?.investigation === 'string' && input.investigation !== '' ? { investigation: input.investigation } : {}),
   };
 }
 
@@ -242,6 +264,7 @@ function versionOf(task: StoredTask): number {
  */
 const planJob: Job = async (work) => {
   const { run, task, operations, providers, call } = work;
+  if (isVerificationTask(task)) return verifyEvidence(work);
   if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
   const [stated, classification] = await Promise.all([
     providers.research.plan(run.request.topic, call()),
@@ -264,29 +287,43 @@ const planJob: Job = async (work) => {
   };
 };
 
+/** One result of a search that the branch keeps: the capture of the source and the passage of its snippet. */
+interface Found {
+  readonly capture: SourceCapture;
+  /** `true` when the snippet of the result is at another link too (spec.md §4.4). */
+  readonly repeated: boolean;
+}
+
 /**
- * The captures and the passages of the results of one search. The batch of a query has the capture and one passage of
- * each result that the search found. The keys of the passages count from the start of the batch: the batch is the
- * unit that a key names, and each query has its own batch.
+ * The captures and the passages of the results of one search, in the order of the answer of the policy. The batch of a
+ * query has the capture and one passage of each result that the search found. The keys of the passages count from the
+ * start of the batch: the batch is the unit that a key names, and each query has its own batch.
  */
-function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: SourceCapture[]; passages: PassageInput[] } {
-  const sources: SourceCapture[] = [];
-  const passages: PassageInput[] = [];
+function foundOf(outcome: RetrievalOutcome, runId: string): Found[] {
+  const found: Found[] = [];
   const seen = new Set<string>();
   for (const result of outcome.results) {
     const snapshot = excerptSnapshotOf(
       result,
-      { runId, retrievedAt: result.retrievedAt, provider: result.provider },
+      { runId, retrievedAt: result.retrievedAt, provider: result.provider, ...(result.independenceGroup === undefined ? {} : { independenceGroup: result.independenceGroup }) },
       { provider: result.provider, operation: 'search' },
     );
     // The evidence ledger keeps a source once for its identifier. The policy removed the repetitions of one answer,
     // and two results of one answer can name a source that is in the batch.
     if (seen.has(snapshot.id)) continue;
     seen.add(snapshot.id);
-    sources.push({ snapshot, content: result.snippet });
-    passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text: result.snippet });
+    found.push({ capture: { snapshot, content: result.snippet }, repeated: result.repeated });
   }
-  return { sources, passages };
+  return found;
+}
+
+/**
+ * The rank of a source of a branch (spec.md §4.4, §4.5). A repetition comes last. In each group, a source with the
+ * judgment of a primary source comes before a source without that judgment. Two sources with the same judgment keep
+ * the order of their provider.
+ */
+function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: ReadonlyMap<string, SourceJudgment>): number {
+  return (repeated.has(sourceId) ? 2 : 0) + (judged.get(sourceId)?.primarySource.decision.label === 'yes' ? 0 : 1);
 }
 
 /**
@@ -358,6 +395,52 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const late = () => unfinished('late', 'The research of the run stopped before the task ended.');
   const budget = () => unfinished('budget', BUDGET_NOTES);
 
+  /** The sources whose snippet is at another link too. They come last in the batch of the claims. */
+  const repeated = new Set<string>();
+  /** The judgment of the decision provider on each source of the branch, by the identifier of its snapshot. */
+  const judged = new Map<string, SourceJudgment>();
+  /** The sources that no request can read: the decision provider has no judgment on them, and that is no doubt. */
+  const unreadable = new Set<string>();
+  /** `true` when a request to the decision provider failed. A source of that request without a judgment is doubtful. */
+  let judgeFailed = false;
+
+  /**
+   * Asks the decision provider for the relevance and the type of each readable source (spec.md §4.5), in batches that
+   * one request admits. The job keeps each source. A call that fails gives no judgment, and a source without a
+   * judgment keeps the order of its provider and goes to the verification.
+   */
+  const judgeSources = async (found: readonly Found[]): Promise<void> => {
+    const judge = providers.decisions?.judgeSources?.bind(providers.decisions);
+    if (judge === undefined) return;
+    const pending = found.filter(({ capture }) => !judged.has(capture.snapshot.id) && !unreadable.has(capture.snapshot.id));
+    for (const { capture } of pending) {
+      if (!storableSnapshot(capture.snapshot) || [...capture.content].length > PASSAGE_TEXT_CHARS || hasUnstorableText(capture.content)) {
+        unreadable.add(capture.snapshot.id);
+      }
+    }
+    const readable = pending.filter(({ capture }) => !unreadable.has(capture.snapshot.id));
+    for (let at = 0; at < readable.length; at += PROVIDER_LIMITS.sourcesPerJudgment) {
+      const batch = readable.slice(at, at + PROVIDER_LIMITS.sourcesPerJudgment);
+      const results = await judge(
+        { question: run.request.topic, sources: batch.map(({ capture }) => ({ title: capture.snapshot.title, snippet: capture.content })) },
+        call(),
+      ).catch(() => undefined);
+      if (results === undefined) {
+        judgeFailed = true;
+        continue;
+      }
+      batch.forEach((item, position) => {
+        const result = results[position];
+        if (result !== undefined) judged.set(item.capture.snapshot.id, result);
+        else judgeFailed = true;
+      });
+    }
+  };
+
+  /** The sources in the rank of the branch. The sort is stable, so sources of the same rank keep their order. */
+  const orderSources = (items: readonly SourceCapture[]): SourceCapture[] =>
+    items.slice().sort((left, right) => rankOf(left.snapshot.id, repeated, judged) - rankOf(right.snapshot.id, repeated, judged));
+
   const search = async (planned: PlannedQuery, index: number): Promise<void> => {
     // The research of the run stopped. The queries that did not start make no call.
     if (frozen) return;
@@ -380,9 +463,15 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     duplicates += outcome.duplicates;
     if (outcome.refusedBy === 'budget') refusedByBudget += 1;
     retrieval.push(...outcome.attempts);
-    const { sources, passages } = capturesOf(outcome, run.id);
+    const items = foundOf(outcome, run.id);
     // A search that found no source records nothing.
-    if (sources.length === 0) return;
+    if (items.length === 0) return;
+    await judgeSources(items);
+    // The batch of the query states its sources in the rank of the branch. A repetition of another answer is a
+    // repetition here too.
+    for (const item of items) if (item.repeated) repeated.add(item.capture.snapshot.id);
+    const sources = orderSources(items.map((item) => item.capture));
+    const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
     foundSources.push(...sources);
     try {
       const recorded = await operations.recordEvidence(run.id, {
@@ -439,16 +528,10 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   // of another query, or another result, can name a source again. The key of a passage counts from the start of the
   // batch.
   const ordered = found.slice().sort((first, second) => first.index - second.index);
-  const sources = uniqueSources(ordered.flatMap((item) => item.sources));
-  const passages: PassageInput[] = [];
-  const seen = new Set<string>();
-  for (const item of ordered) {
-    for (const passage of item.passages) {
-      if (seen.has(passage.sourceId)) continue;
-      seen.add(passage.sourceId);
-      passages.push({ ...passage, key: `p${passages.length}` });
-    }
-  }
+  // The batch of the claims states each source in the rank of the branch: a source of a primary source comes first,
+  // and a repetition comes last. The first passage that a query found stays the passage of its source.
+  const sources = orderSources(uniqueSources(ordered.flatMap((item) => item.sources)));
+  const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
   const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
   const readable = passages.filter(
     (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
@@ -473,6 +556,12 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
         });
   if (extraction === null) return budget();
   const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
+  // The decision provider judged the cited source as the origin of what it states, and its judgment is certain at the
+  // threshold. The link then states the tier `primary`.
+  const primary = new Set(sources.map(({ snapshot }) => snapshot.id).filter((id) => {
+    const judgment = judged.get(id)?.primarySource.decision;
+    return judgment?.label === 'yes' && judgment.uncertain !== true;
+  }));
   const candidates: CandidateClaimInput[] = extraction.claims.map((claim, index) => ({
     key: `c${index}`,
     text: claim.text,
@@ -480,7 +569,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
     // plan from these links.
     requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
-    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports' }],
+    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
   }));
   // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
   // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
@@ -506,6 +595,22 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
         throw error;
       });
   const accepted = recorded.accepted;
+  // The sources that go to the verification (spec.md §4.5): a source whose relevance the decision provider could not
+  // judge, refused or left uncertain, a source with a passage that a rule finds to contradict a supported claim of the
+  // run, and each source of an adversarial investigation. A rule states a candidate and not a verdict: the
+  // verification judges it. The flag names the required questions of the branch, so that the verification compares the
+  // passages of the source with the claims of high impact that answer these questions.
+  const supported = (ledger?.claims ?? []).filter((claim) => claim.status === 'supported').slice(0, COMPARED_CLAIMS);
+  const review: ReviewFlag[] = sources
+    .filter(({ snapshot, content }) => {
+      const relevance = judged.get(snapshot.id)?.relevance.decision;
+      const unjudged = relevance === undefined && judgeFailed && !unreadable.has(snapshot.id);
+      const ambiguous = unjudged || relevance?.label === 'no' || relevance?.uncertain === true;
+      const contradiction = [...content].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(content) &&
+        supported.some((claim) => contradictsByRule(claim.text, content));
+      return ambiguous || contradiction || input.adversarial === true;
+    })
+    .map(({ snapshot }) => ({ source: snapshot.id, questions: [...(input.requiredQuestionIds ?? [])] }));
   // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
   // follow-up query and such notes stay out of the result.
   return {
@@ -513,6 +618,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
     outcome: analysis === null ? 'budget' : recorded.outcome,
     accepted,
+    review,
+    judged: judged.size,
     // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
@@ -816,10 +923,12 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       const controller = new AbortController();
       lease.onCancel(() => controller.abort());
       const stageEnd = stageEndOf(taskType, run, synthesisStartedAt);
-      // A rating task ends by the time that its input states: its call gets that deadline, so the coordinator gets its
-      // ratings in time for the follow-up, or it ranks the gaps with the rule.
-      const until = taskType === 'research.plan' && Array.isArray(task.input?.gapBatch) && typeof task.input?.untilMs === 'number'
-        ? Math.min(stageEnd, task.input.untilMs) : stageEnd;
+      // A rating task or a verification task ends by the time that its input states: its calls get that deadline, so
+      // the coordinator gets the ratings in time for the follow-up, or it ranks the gaps with the rule.
+      const input = task.input;
+      const untilMs = input?.untilMs;
+      const bounded = taskType === 'research.plan' && typeof untilMs === 'number' && (Array.isArray(input?.gapBatch) || isVerificationTask(task));
+      const until = bounded ? Math.min(stageEnd, untilMs) : stageEnd;
       // The writer uses the time left before verification. Its adapter can set a shorter timeout.
       const budgetMs = taskType === 'research.synthesize' ? Number.POSITIVE_INFINITY : deps.settings.callBudgetMs;
       let outcome: TaskOutcome;

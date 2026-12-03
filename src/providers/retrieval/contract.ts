@@ -230,6 +230,7 @@ export function retrievedResultsOf(group: RetrievedGroup): { readonly results: R
         title: result.title,
         snippet: result.snippet,
         ...(result.publishedAt === undefined ? {} : { publishedAt: result.publishedAt }),
+        ...(result.independenceGroup === undefined ? {} : { independenceGroup: result.independenceGroup }),
         provider: group.provider,
         retrievedAt: group.retrievedAt,
         rank,

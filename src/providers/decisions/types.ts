@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Relation } from '../../research/evidence/index';
+import type { JudgmentSource, Relation } from '../../research/evidence/index';
 import { INTENTS, COMPLEXITIES, RETRIEVAL_ROUTES } from '../../research/runs/intake';
 import { safeParseContract } from '../../service/validation/errors';
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
@@ -96,13 +96,6 @@ export const GAP_NOVELTY_LEVELS: readonly string[] = Object.freeze([
   'Much: evidence that the run does not have',
   'A new line: evidence that changes what the answer can state',
 ]);
-
-/**
- * Where a judgment comes from. `deterministic_filter`: a rule in code made it. `research_model`: the research model
- * made it after the decision provider failed. `skipped`: no one made it, so its label is the safe label of its
- * decision and its decision is uncertain.
- */
-export type JudgmentSource = 'decision_provider' | 'deterministic_filter' | 'research_model' | 'skipped';
 
 /**
  * A judgment of two outcomes. The label of `decision` is `yes` or `no`, and its score is the probability of that label.

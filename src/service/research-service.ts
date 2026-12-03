@@ -9,8 +9,17 @@ import type {
   PassageInput,
   SourceCapture,
   SourceSnapshot,
+  VerdictInput,
 } from '../research/evidence/index';
-import { appendBatch, consolidate, createEvidenceLedger, freezeDossier, setPlan, unstorableTextPath } from '../research/evidence/index';
+import {
+  appendBatch,
+  consolidate,
+  createEvidenceLedger,
+  freezeDossier,
+  recordVerdicts,
+  setPlan,
+  unstorableTextPath,
+} from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import {
   buildFallbackDraft,
@@ -75,6 +84,8 @@ import type {
   PlanUpdate,
   RecordEvidenceInput,
   RecordedEvidence,
+  RecordVerdictsInput,
+  RecordedVerdicts,
   ReportDraftInput,
   ReportVersionInput,
   ResearchOperations,
@@ -135,6 +146,10 @@ const RecordEvidenceInputSchema: z.ZodType<RecordEvidenceInput> = z.strictObject
   sources: z.array(z.custom<SourceCapture>()),
   passages: z.array(z.custom<PassageInput>()),
   candidates: z.array(z.custom<CandidateClaimInput>()),
+});
+const RecordVerdictsInputSchema: z.ZodType<RecordVerdictsInput> = z.strictObject({
+  taskKey: z.string(),
+  verdicts: z.array(z.custom<VerdictInput>()),
 });
 const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
 const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
@@ -464,6 +479,26 @@ class DefaultResearchService {
           accepted: result.accepted,
           rejected: [...storable.rejected, ...result.rejected.map((rejection) => inDeliveredBatch(rejection, storable.indexes))],
         };
+      }),
+    );
+  }
+
+  recordVerdicts(runId: Id, input: RecordVerdictsInput): Promise<RecordedVerdicts> {
+    return this.use(() =>
+      this.store.transaction(async (tx) => {
+        const { taskKey, verdicts } = this.parse(RecordVerdictsInputSchema, input);
+        const { run, ledger } = await this.ledgerOf(tx, runId);
+        // The identifier of the batch is the key of the verification task. The key is unique in the run, so a second
+        // delivery of the task gives `duplicate` and changes nothing.
+        const result = recordVerdicts(ledger, { id: taskKey, runId, verdicts });
+        if (!result.success) throw evidenceRefusal(result.error);
+        // A batch without an accepted verdict writes nothing.
+        if (result.outcome === 'applied' && result.accepted > 0) {
+          await this.commit(tx, run, result.ledger, []);
+          // The coordinator consolidates the verdicts: a verdict can change a claim, a link or a contradiction group.
+          if (run.status === 'researching') await tx.tasks.wake(runId);
+        }
+        return { outcome: result.outcome, accepted: result.accepted, rejected: result.rejected };
       }),
     );
   }

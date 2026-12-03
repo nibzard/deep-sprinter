@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { JudgmentSource } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
 import { usageTotalsOf, type ProviderAttempt, type ProviderAttemptLedger, type UsageTotals } from '../attempt-ledger';
@@ -35,7 +36,6 @@ import {
   type ClaimRelation,
   type DecisionType,
   type GapInput,
-  type JudgmentSource,
   type ResearchDecisions,
 } from './types';
 

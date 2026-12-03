@@ -779,6 +779,7 @@ describe('fallback reports: acceptance 4', () => {
       { requiredQuestionId: 'q_region', state: 'missing' },
     ],
     citations: citationIndexFor(sources),
+    verdicts: [],
     stopReason: 'budget',
     ...patch,
   });

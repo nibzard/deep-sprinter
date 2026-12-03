@@ -168,6 +168,7 @@ export function createLocalCorpusSearchProvider(options: LocalCorpusOptions): Lo
           title: entry.title,
           snippet: snippetOf(entry.content, terms, SNIPPET_CHARS),
           ...(entry.publishedAt === undefined ? {} : { publishedAt: entry.publishedAt }),
+          ...(entry.independenceGroup === undefined ? {} : { independenceGroup: entry.independenceGroup }),
         }));
         // The adapter states no charge, because a local corpus has no price.
         return { value: results };
