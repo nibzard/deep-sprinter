@@ -109,14 +109,17 @@ function Finding({ card, visual }: { card: FindingCard; visual: Visual }): React
   );
 }
 
-export function Findings({ findings }: { findings: readonly FindingCard[] }): ReactElement | null {
+export function Findings({ findings, limit = VISIBLE_FINDING_LIMIT }: {
+  findings: readonly FindingCard[];
+  limit?: number;
+}): ReactElement | null {
   const cards: ReactElement[] = [];
   for (const card of findings) {
     if (card.status === 'refuted' || typeof card.title !== 'string' || typeof card.summary !== 'string') continue;
     const visual = displayVisual(card);
     if (visual === null) continue;
     cards.push(<Finding key={card.id} card={card} visual={visual} />);
-    if (cards.length === VISIBLE_FINDING_LIMIT) break;
+    if (cards.length === limit) break;
   }
   return cards.length > 0 ? (
     <section className="findings" aria-labelledby="findings-heading">

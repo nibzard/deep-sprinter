@@ -1,8 +1,8 @@
 import './test-dom';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
-import type { CreateResearchRunRequest, ResearchEvent, RunCapabilities } from '../../lib/research-contract';
-import { at, card, eventOf, runPath, runsPath, snapshot } from '../../lib/research-test-fixtures';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import type { CreateResearchRunRequest, ResearchEvent, RunCapabilities, Source } from '../../lib/research-contract';
+import { artifact, at, card, eventOf, runId, runPath, runsPath, snapshot } from '../../lib/research-test-fixtures';
 import { ResearchScreen } from './research-screen';
 
 const capabilities: RunCapabilities = {
@@ -17,6 +17,7 @@ const capabilities: RunCapabilities = {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   mock.restore();
 });
 
@@ -215,6 +216,670 @@ test('reuses the idempotency key of a failed submission and changes it with the 
   expect(keys[2]).not.toBe(keys[0]);
 });
 
+const currentRunKey = 'deep-sprinter.current-run';
+const pendingRunKey = 'deep-sprinter.pending-run';
+const queued = snapshot({ status: 'queued', phase: null });
+const draft = '# Draft answer\n\nSome draft evidence [S1].';
+
+function runStream() {
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  const stop = mock(() => {});
+  const body = new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; }, cancel: stop });
+  return {
+    stop,
+    response: () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+    end: () => stream.close(),
+    fail: () => stream.error(new TypeError('Network interrupted')),
+    emit: (...events: ResearchEvent[]): void => {
+      stream.enqueue(new TextEncoder().encode(events.map((event) => `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`).join('')));
+    },
+  };
+}
+
+function mockRun(route: (input: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
+  return spyOnFetch().mockImplementation(async (input, init) => {
+    if (input === '/api/v1/capabilities') return Response.json(capabilities);
+    const response = route(String(input), init);
+    if (response !== undefined) return response;
+    if (input === `/api${runsPath}` && init?.method === 'POST') return Response.json(queued, { status: 202 });
+    if (input === `/api${runPath}`) return Response.json(queued);
+    if (input === `/api${runPath}/events?after=0&limit=100`) return Response.json({ data: [] });
+    if (input === `/api${runPath}/sources`) return Response.json({ data: [] });
+    return Response.json({ detail: 'Unexpected test request' }, { status: 404 });
+  });
+}
+
+function submitRun(view: ReturnType<typeof render>): void {
+  fireEvent.input(view.getByRole('textbox', { name: 'Research question' }), { target: { value: queued.topic } });
+  fireEvent.click(view.getByRole('button', { name: 'Start research' }));
+}
+
+test('stores the pending submission before a 202 and clears it afterward', async () => {
+  const previousRun = 'run_previous';
+  window.sessionStorage.setItem(currentRunKey, previousRun);
+  const create = Promise.withResolvers<Response>();
+  const stream = runStream();
+  const fetch = mockRun((input) => {
+    if (input === `/api${runsPath}/${previousRun}`) return Response.json(snapshot({ id: previousRun, status: 'failed', phase: null }));
+    if (input === `/api${runsPath}/${previousRun}/events?after=0&limit=100`) return Response.json({ data: [] });
+    if (input === `/api${runsPath}`) return create.promise;
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+  });
+  const view = render(<ResearchScreen />);
+  await view.findByText('Research failed.');
+  submitRun(view);
+
+  const post = fetch.mock.calls.find(([input]) => input === `/api${runsPath}`)?.[1];
+  expect(post).toBeDefined();
+  expect(JSON.parse(window.sessionStorage.getItem(pendingRunKey) ?? 'null')).toEqual({
+    request: post?.body, key: new Headers(post?.headers).get('Idempotency-Key'),
+  });
+  expect(window.sessionStorage.getItem(currentRunKey)).toBeNull();
+
+  create.resolve(Response.json(queued, { status: 202 }));
+  await view.findByText('Waiting to start');
+  expect(window.sessionStorage.getItem(pendingRunKey)).toBeNull();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId);
+});
+
+test('replays a pending submission with the same body and key and follows the run', async () => {
+  const input: CreateResearchRunRequest = {
+    topic: queued.topic, depth: 'deep', harness: { type: 'massively_parallel', reportWriterMode: 'sota' },
+  };
+  const request = JSON.stringify(input);
+  const key = 'pending-key-01';
+  window.sessionStorage.setItem(pendingRunKey, JSON.stringify({ request, key }));
+  const create = Promise.withResolvers<Response>();
+  const stream = runStream();
+  const fetch = mockRun((url) => {
+    if (url === `/api${runsPath}`) return create.promise;
+    if (url === `/api${runPath}/stream?after=0`) return stream.response();
+  });
+  const view = render(<ResearchScreen />);
+  expect(view.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', input.topic);
+  const posts = fetch.mock.calls.filter(([url]) => url === `/api${runsPath}`);
+  expect(posts).toHaveLength(1);
+  expect(posts[0][1]?.method).toBe('POST');
+  expect(posts[0][1]?.body).toBe(request);
+  expect(new Headers(posts[0][1]?.headers).get('Idempotency-Key')).toBe(key);
+  create.resolve(Response.json(queued, { status: 202 }));
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }));
+
+  expect(await view.findByText('Investigating')).toBeTruthy();
+  expect(window.sessionStorage.getItem(pendingRunKey)).toBeNull();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId);
+});
+
+test.each(['{', JSON.stringify({ request: '{', key: 'pending-key-01' })])('ignores malformed pending submission JSON %s', async (entry) => {
+  window.sessionStorage.setItem(pendingRunKey, entry);
+  const fetch = mockRun(() => undefined);
+  const view = render(<ResearchScreen />);
+
+  await view.findByRole('option', { name: 'Configured Qwen model' });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/v1/capabilities']);
+  expect(view.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', '');
+});
+
+test.each([400, 503, 'network'] as const)('sets pending storage after a %s submission failure', async (failure) => {
+  let pendingAtPost: string | null = null;
+  const fetch = mockRun((url) => {
+    if (url !== `/api${runsPath}`) return;
+    pendingAtPost = window.sessionStorage.getItem(pendingRunKey);
+    if (failure === 'network') throw new TypeError('Network interrupted');
+    return Response.json({ detail: 'Request refused' }, { status: failure });
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+
+  const alert = await view.findByRole('alert');
+  expect(alert.textContent).toBe(failure === 400 ? 'Request refused' : 'Could not start the research. Try again.');
+  expect(pendingAtPost).not.toBeNull();
+  const entry = window.sessionStorage.getItem(pendingRunKey);
+  const post = fetch.mock.calls.find(([url]) => url === `/api${runsPath}`)?.[1];
+  expect(JSON.parse(entry ?? 'null')).toEqual(failure === 400 ? null : {
+    request: post?.body, key: new Headers(post?.headers).get('Idempotency-Key'),
+  });
+});
+
+test('keeps terminal elapsed time at thirty seconds as the clock advances', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
+  const stream = runStream();
+  mockRun((url) => url === `/api${runPath}/stream?after=0` ? stream.response() : undefined);
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }));
+  await view.findByText('0:12');
+
+  clock.mockReturnValue(Date.parse(at) + 75_000);
+  stream.emit({ ...eventOf(2, 'run.terminal', { status: 'failed' }), createdAt: '2026-11-29T09:00:30.000Z' });
+  await view.findByText('Research failed.');
+  expect(view.getByText('0:30').getAttribute('datetime')).toBe('PT30S');
+
+  clock.mockReturnValue(Date.parse(at) + 120_000);
+  view.rerender(<ResearchScreen />);
+  expect(view.getByText('0:30')).toBeTruthy();
+});
+
+function draftEvents(): ResearchEvent[] {
+  return [
+    eventOf(1, 'run.started', { startedAt: at }),
+    eventOf(2, 'finding.upserted', { finding: card(1) }),
+    eventOf(3, 'report.started', { version: 1 }),
+    eventOf(4, 'report.delta', { version: 1, offset: 0, text: draft }),
+  ];
+}
+
+test('shows three ranked findings beside the unverified draft during synthesis', async () => {
+  const stream = runStream();
+  mockRun((input) => input === `/api${runPath}/stream?after=0` ? stream.response() : undefined);
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'writing' }));
+  const ranks = [4, 2, 1, 3];
+  stream.emit(...ranks.map((rank, i) => eventOf(i + 3, 'finding.upserted', {
+    finding: { ...card(1, `finding_${rank}`, rank), title: `Finding ${rank}` },
+  })));
+  stream.emit(eventOf(7, 'report.started', { version: 1 }), eventOf(8, 'report.delta', { version: 1, offset: 0, text: draft }));
+
+  const panel = await view.findByRole('region', { name: 'Report draft' });
+  const findings = view.getByRole('region', { name: 'Findings' });
+  expect(panel.parentElement).toBe(findings.parentElement);
+  expect(panel.parentElement?.classList.contains('has-sidebar')).toBe(true);
+  expect(within(findings).getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
+    .toEqual(['Finding 1', 'Finding 2', 'Finding 3']);
+  expect(within(panel).getByText('Draft · Not verified')).toBeTruthy();
+  expect(await within(panel).findByRole('heading', { name: 'Draft answer' })).toBeTruthy();
+  expect(view.queryByText('Research complete')).toBeNull();
+  expect(view.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+});
+
+test('replaces a revised draft in the same scroller and copies the persisted Markdown', async () => {
+  const stream = runStream();
+  const report = Promise.withResolvers<Response>();
+  const markdown = '# Verified answer\n\nA corrected claim [S1].';
+  const writeText = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const fetch = mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === `/api${runPath}/report`) return report.promise;
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(...draftEvents());
+  const panel = await view.findByRole('region', { name: 'Report draft' });
+  const scroller = within(panel).getByRole('region', { name: 'Report content' });
+  scroller.scrollTop = 120;
+  const position = scroller.scrollTop;
+  expect(position).toBe(120);
+
+  stream.emit(eventOf(5, 'report.completed', { artifactId: 'report_1', version: 1, revised: true, verificationStatus: 'verified' }));
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => url === `/api${runPath}/report`)).toBe(true));
+  expect(view.getByText('Draft · Not verified')).toBeTruthy();
+  expect(view.queryByText('Research complete')).toBeNull();
+  expect(view.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+
+  report.resolve(Response.json(artifact({ report: markdown })));
+  const final = await view.findByRole('region', { name: 'Research report' });
+  expect(final).toBe(panel);
+  const finalScroller = within(final).getByRole('region', { name: 'Report content' });
+  expect(finalScroller).toBe(scroller);
+  expect(finalScroller.scrollTop).toBe(position);
+  expect(within(final).getByText('Verified with revisions')).toBeTruthy();
+  expect(within(final).getByRole('heading', { name: 'Verified answer' })).toBeTruthy();
+  expect(view.queryByText('Some draft evidence [S1].')).toBeNull();
+  expect(view.queryByRole('region', { name: 'Findings' })).toBeNull();
+
+  fireEvent.click(within(final).getByRole('button', { name: 'Copy Markdown' }));
+  await within(final).findByText('Report copied.');
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith(markdown);
+  stream.emit(eventOf(6, 'run.terminal', { status: 'completed' }));
+  expect(await view.findByText('Research complete')).toBeTruthy();
+});
+
+test('shows a coverage caveat for a partially covered run with a verified report', async () => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  mockRun((input) => {
+    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'partial', stopReason: 'deadline' }));
+    if (input === `/api${runPath}/report`) return Response.json(artifact({ status: 'partial' }));
+  });
+  const view = render(<ResearchScreen />);
+  const panel = await view.findByRole('region', { name: 'Research report' });
+  expect(within(panel).getByRole('status').textContent).toStartWith('Coverage is limited.');
+  expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
+  expect(view.queryByText('Research complete')).toBeNull();
+});
+
+test('shows a verification caveat as soon as a partially verified report arrives', async () => {
+  const stream = runStream();
+  mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === `/api${runPath}/report`) {
+      return Response.json(artifact({ status: 'finalizing', verificationStatus: 'partial' }));
+    }
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(...draftEvents());
+  await view.findByRole('heading', { name: 'Draft answer' });
+
+  stream.emit(eventOf(5, 'report.completed', { artifactId: 'report_1', version: 1, revised: true, verificationStatus: 'partial' }));
+  const panel = await view.findByRole('region', { name: 'Research report' });
+  expect(within(panel).getByRole('status').textContent).toStartWith('Verification is limited.');
+  expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
+  expect(view.queryByText('Research complete')).toBeNull();
+  expect(view.queryByText('Verified with revisions')).toBeNull();
+  stream.emit(eventOf(6, 'run.terminal', { status: 'partial', reason: 'deadline' }));
+  expect(await view.findByText('Research ended with partial results')).toBeTruthy();
+});
+
+test('shows a failure reason and removes the draft', async () => {
+  const stream = runStream();
+  mockRun((input) => input === `/api${runPath}/stream?after=0` ? stream.response() : undefined);
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(...draftEvents());
+  await view.findByRole('heading', { name: 'Draft answer' });
+
+  stream.emit(eventOf(5, 'run.terminal', { status: 'failed', reason: 'No meaningful evidence was found.' }));
+  expect(await view.findByText('No meaningful evidence was found.')).toBeTruthy();
+  expect(view.queryByRole('region', { name: 'Report content' })).toBeNull();
+  expect(view.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+});
+
+test('names the failed status when the server gives no reason', async () => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  mockRun((input) => input === `/api${runPath}` ? Response.json(snapshot({ status: 'failed' })) : undefined);
+  const view = render(<ResearchScreen />);
+  expect(await view.findByText('Research failed.')).toBeTruthy();
+  expect(view.queryByRole('region', { name: 'Report content' })).toBeNull();
+});
+
+test('cancels once, stops following and keeps findings and the unverified draft', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
+  const stream = runStream();
+  const cancelUrl = `/api${runPath}/actions/cancel`;
+  const cancel = Promise.withResolvers<Response>();
+  // The service writes `run.terminal` when it cancels the run. The clock is at the twelfth second then.
+  const terminal = { ...eventOf(5, 'run.terminal', { status: 'cancelled' }), createdAt: '2026-11-29T09:00:12.000Z' };
+  const events = [...draftEvents(), terminal];
+  const cancelled = snapshot({ status: 'cancelled', phase: null, eventWatermark: 5, findings: [card(1)] });
+  const fetch = mockRun((input, init) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === cancelUrl && init?.method === 'POST') return cancel.promise;
+    if (input === `/api${runPath}/events?after=0&limit=100`) return Response.json({ data: events });
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(...draftEvents());
+  await view.findByRole('heading', { name: 'Draft answer' });
+  // The clock of the view is read in an effect, which runs after the commit that shows the draft.
+  await waitFor(() => expect(view.getAllByText('0:12')).toHaveLength(1));
+
+  const button = view.getByRole('button', { name: 'Cancel research' }) as HTMLButtonElement;
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  clock.mockReturnValue(Date.parse(at) + 75_000);
+  cancel.resolve(Response.json(cancelled));
+  stream.emit(terminal);
+
+  expect(await view.findByText('Research cancelled')).toBeTruthy();
+  // The run ended at the twelfth second, so a later time of the clock does not change its elapsed time.
+  await waitFor(() => expect(view.getAllByText('0:12')).toHaveLength(1));
+  expect(view.getByText('0:12').getAttribute('datetime')).toBe('PT12S');
+  expect(stream.stop).toHaveBeenCalledTimes(1);
+  expect(view.getByRole('heading', { name: 'Bridge toll' })).toBeTruthy();
+  expect(view.getByRole('heading', { name: 'Draft answer' })).toBeTruthy();
+  expect(view.getByText('Draft · Not verified')).toBeTruthy();
+  expect(view.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+  expect(view.queryByRole('button', { name: 'Cancel research' })).toBeNull();
+  expect(fetch.mock.calls.filter(([url]) => url === cancelUrl)).toHaveLength(1);
+
+  view.unmount();
+  fetch.mockImplementation(async (input) => {
+    if (input === `/api${runPath}`) return Response.json(cancelled);
+    if (input === `/api${runPath}/events?after=0&limit=100`) return Response.json({ data: events });
+    return Response.json(capabilities);
+  });
+  const restored = render(<ResearchScreen />);
+  expect(await restored.findByRole('heading', { name: 'Draft answer' })).toBeTruthy();
+  expect(restored.getByRole('heading', { name: 'Bridge toll' })).toBeTruthy();
+  expect(restored.queryByRole('button', { name: 'Cancel research' })).toBeNull();
+  expect(fetch.mock.calls.filter(([url]) => url === cancelUrl)).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('/stream'))).toHaveLength(1);
+});
+
+test('keeps following the run when the cancel fails, and accepts a second attempt', async () => {
+  const stream = runStream();
+  const cancelUrl = `/api${runPath}/actions/cancel`;
+  const fetch = mockRun((input, init) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === cancelUrl && init?.method === 'POST') {
+      return new Response(JSON.stringify({ title: 'Conflict', status: 409, detail: 'The run is not active.' }), {
+        status: 409, headers: { 'Content-Type': 'application/problem+json' },
+      });
+    }
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }));
+  await view.findByText('Investigating');
+
+  const cancelAgain = (): HTMLButtonElement => view.getByRole('button', { name: 'Cancel research' }) as HTMLButtonElement;
+  fireEvent.click(cancelAgain());
+  await waitFor(() => expect(view.getByRole('alert').textContent).toBe('Could not cancel the research. Try again.'));
+  // The view still follows the run, so its phase stays on screen and the user can try again.
+  expect(view.getByText('Investigating')).toBeTruthy();
+  await waitFor(() => expect(cancelAgain().disabled).toBe(false));
+
+  fireEvent.click(cancelAgain());
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === cancelUrl)).toHaveLength(2));
+  stream.emit(eventOf(3, 'run.terminal', { status: 'cancelled' }));
+  expect(await view.findByText('Research cancelled')).toBeTruthy();
+});
+
+test('shows no error of the cancel when the run ends before the answer of the cancel', async () => {
+  const stream = runStream();
+  const cancelUrl = `/api${runPath}/actions/cancel`;
+  const cancel = Promise.withResolvers<Response>();
+  mockRun((input, init) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === cancelUrl && init?.method === 'POST') return cancel.promise;
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }));
+  await view.findByText('Investigating');
+
+  fireEvent.click(view.getByRole('button', { name: 'Cancel research' }));
+  stream.emit(eventOf(3, 'run.terminal', { status: 'cancelled' }));
+  expect(await view.findByText('Research cancelled')).toBeTruthy();
+  const start = (): HTMLButtonElement => view.getByRole('button', { name: 'Start research' }) as HTMLButtonElement;
+  await waitFor(() => expect(start().disabled).toBe(false));
+  // The answer of the cancel can fail on its way back. The view has the final state of the run, so it shows no error.
+  await act(async () => { cancel.reject(new TypeError('fetch failed')); });
+  expect(view.queryAllByRole('alert')).toHaveLength(0);
+  expect(start().disabled).toBe(false);
+});
+
+const unavailableNote = 'Could not reach the research API. This page tries again. The elapsed time stopped at the last update.';
+const ferry = { ...card(1, 'finding_02', 2), title: 'Ferry fare' };
+
+/** Asserts that the view says that the API is unavailable and that its clock stopped at the first failed read. */
+async function expectUnavailable(view: ReturnType<typeof render>): Promise<void> {
+  await waitFor(() => expect(view.getAllByRole('alert')).toHaveLength(1), { timeout: 3_000 });
+  expect(view.getByRole('alert').textContent).toBe(unavailableNote);
+  // The status line no longer names the last phase as the current phase.
+  expect(view.getByText('Research updates unavailable').getAttribute('role')).toBe('status');
+  expect(view.queryByText('Investigating')).toBeNull();
+  // The clock of the view goes one second forward at most. A tick does not change the elapsed time.
+  await Bun.sleep(1_100);
+  expect(view.getAllByText('0:12')).toHaveLength(1);
+  expect(view.getByRole('heading', { name: 'Bridge toll' })).toBeTruthy();
+}
+
+test('says that the API is unavailable and stops the clock while each read is refused, then continues from the last ID', async () => {
+  spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
+  const first = runStream();
+  const resumed = runStream();
+  // While the API is down, each read fails. The snapshot after the outage has the state at the third event.
+  const running = snapshot({ status: 'running', phase: 'investigating', eventWatermark: 3, findings: [card(1)] });
+  let down = false;
+  let back = false;
+  const fetch = mockRun((input) => {
+    if (down) throw new TypeError('fetch failed');
+    if (input === `/api${runPath}/stream?after=0`) return first.response();
+    if (back && input === `/api${runPath}`) return Response.json(running);
+    if (back && input === `/api${runPath}/stream`) return resumed.response();
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  first.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }),
+    eventOf(3, 'finding.upserted', { finding: card(1) }));
+  await view.findByText('Investigating');
+  await waitFor(() => expect(view.getAllByText('0:12')).toHaveLength(1));
+
+  // The stream ends. Each read after it fails.
+  down = true;
+  first.end();
+  await expectUnavailable(view);
+
+  // The API answers again. The view removes the message and connects again from the last ID that it applied.
+  down = false;
+  back = true;
+  await waitFor(() => expect(view.queryAllByRole('alert')).toHaveLength(0), { timeout: 3_000 });
+  expect(view.getByText('Investigating').tagName).toBe('P');
+  const replay = fetch.mock.calls.find(([url]) => url === `/api${runPath}/stream`);
+  expect(new Headers(replay?.[1]?.headers).get('Last-Event-ID')).toBe('3');
+  // The API sends the last card again with the next one. The view shows one card for each finding.
+  resumed.emit(eventOf(3, 'finding.upserted', { finding: card(1) }), eventOf(4, 'finding.upserted', { finding: ferry }));
+  await view.findByRole('heading', { name: 'Ferry fare' });
+  const findings = within(view.getByRole('region', { name: 'Findings' }));
+  expect(findings.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)).toEqual(['Bridge toll', 'Ferry fare']);
+}, 15_000);
+
+test('says that the API is unavailable and stops the clock while the API answers 503, then continues from a new snapshot', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
+  const first = runStream();
+  const resumed = runStream();
+  const later = snapshot({ status: 'running', phase: 'checking', eventWatermark: 4, findings: [card(1), ferry] });
+  let down = false;
+  let back = false;
+  const unavailable = (): Response => new Response(JSON.stringify({ title: 'Service unavailable', status: 503 }), { status: 503 });
+  const gone = (): Response => new Response(JSON.stringify({ title: 'Gone', status: 410, detail: 'This cursor expired.' }), {
+    status: 410, headers: { 'Content-Type': 'application/problem+json' },
+  });
+  const fetch = mockRun((input) => {
+    if (down) return unavailable();
+    if (input === `/api${runPath}/stream?after=0`) return first.response();
+    if (!back) return;
+    if (input === `/api${runPath}`) return Response.json(later);
+    if (input === `/api${runPath}/stream`) return gone();
+    if (input === `/api${runPath}/events?after=0&limit=1`) return Response.json({ data: [eventOf(1, 'run.started', { startedAt: at })] });
+    if (input === `/api${runPath}/stream?after=4`) return resumed.response();
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  first.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }),
+    eventOf(3, 'finding.upserted', { finding: card(1) }));
+  await view.findByText('Investigating');
+  await waitFor(() => expect(view.getAllByText('0:12')).toHaveLength(1));
+
+  // The stream breaks. The API answers 503 to each read after it.
+  down = true;
+  first.fail();
+  await expectUnavailable(view);
+
+  // The API answers again. The cursor of the view is old, so the API answers 410. The view starts from a new snapshot.
+  // The snapshot and the log have the first card again. The view shows one card for each finding.
+  down = false;
+  back = true;
+  await waitFor(() => expect(view.queryAllByRole('alert')).toHaveLength(0), { timeout: 3_000 });
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => url === `/api${runPath}/stream?after=4`)).toBe(true), { timeout: 3_000 });
+  expect(view.getByText('Checking evidence').tagName).toBe('P');
+  resumed.emit(eventOf(5, 'finding.upserted', { finding: { ...card(1, 'finding_03', 3), title: 'Tunnel fee' } }));
+  await view.findByRole('heading', { name: 'Tunnel fee' });
+  const findings = within(view.getByRole('region', { name: 'Findings' }));
+  expect(findings.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
+    .toEqual(['Bridge toll', 'Ferry fare', 'Tunnel fee']);
+  // The clock of the run goes on when the view has news again.
+  clock.mockReturnValue(Date.parse(at) + 75_000);
+  await waitFor(() => expect(view.getAllByText('1:15')).toHaveLength(1), { timeout: 3_000 });
+}, 15_000);
+
+test('says that the updates are unavailable and stops the clock when the follow of a run ends with an error', async () => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
+  const stream = runStream();
+  let lost = false;
+  mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (lost && input === `/api${runPath}`) {
+      return new Response(JSON.stringify({ title: 'Not found', status: 404, detail: 'This run has no stream.' }), {
+        status: 404, headers: { 'Content-Type': 'application/problem+json' },
+      });
+    }
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }), eventOf(2, 'run.phase', { phase: 'investigating' }));
+  await view.findByText('Investigating');
+  await waitFor(() => expect(view.getAllByText('0:12')).toHaveLength(1));
+
+  // A problem below 500 gives its detail. The view does not try again, so it says that the run has no current phase.
+  lost = true;
+  stream.end();
+  expect((await view.findByText('Research updates unavailable')).getAttribute('role')).toBe('status');
+  expect(view.getByRole('alert').textContent).toBe('This run has no stream.');
+  expect(view.queryByText('Investigating')).toBeNull();
+  expect(view.queryByText(unavailableNote)).toBeNull();
+  const start = (): HTMLButtonElement => view.getByRole('button', { name: 'Start research' }) as HTMLButtonElement;
+  await waitFor(() => expect(start().disabled).toBe(false));
+  // The view has no news of the run, so the elapsed time stays at its last tick.
+  clock.mockReturnValue(Date.parse(at) + 72_000);
+  await Bun.sleep(1_100);
+  expect(view.getAllByText('0:12')).toHaveLength(1);
+}, 15_000);
+
+test.each(['unavailable', 'refused'])('keeps the report selectable when clipboard access is %s', async (failure) => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  mockRun((input) => {
+    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'completed' }));
+    if (input === `/api${runPath}/report`) return Response.json(artifact());
+  });
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  if (failure === 'unavailable') Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  else spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard denied'));
+  try {
+    const view = render(<ResearchScreen />);
+    fireEvent.click(await view.findByRole('button', { name: 'Copy Markdown' }));
+    expect(await view.findByText('Could not copy the report. You can select its text to copy it.')).toBeTruthy();
+    expect(view.getByRole('region', { name: 'Report content' }).textContent).toBe('Persisted report');
+  } finally {
+    if (failure === 'unavailable') {
+      if (original === undefined) Reflect.deleteProperty(navigator, 'clipboard');
+      else Object.defineProperty(navigator, 'clipboard', original);
+    }
+  }
+});
+
+test('allows only exact captured report links after sources load', async () => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  const sources = Promise.withResolvers<Response>();
+  const source: Source = {
+    id: 's1', runId, url: 'https://example.test/cost_(2026)', canonicalUrl: 'http://example.test/cost',
+    title: 'Costs', retrievedAt: at, provider: 'fixture', captureType: 'full_content', contentHash: 'hash',
+  };
+  const markdown = [
+    '# Report', ' ', 'Citations [S1], [S1, S2] and [S1-S3].',
+    `- [Captured](${source.url})`,
+    `- <${source.canonicalUrl}>`,
+    '- [Wrong run](https://other.test/)',
+    '- [Different spelling](https://EXAMPLE.test/cost_(2026))',
+    '- [Script](javascript:alert(1))',
+    '- [Data](data:text/html,script)',
+    '- [Relative](//example.test/cost)',
+    `- ![Pixel](${source.url})`,
+    '- <img src="https://example.test/pixel" onerror="alert(1)">',
+    '- <script>alert(2)</script>',
+  ].join('\n');
+  mockRun((input) => {
+    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'completed' }));
+    if (input === `/api${runPath}/report`) return Response.json(artifact({ report: markdown }));
+    if (input === `/api${runPath}/sources`) return sources.promise;
+  });
+  const view = render(<ResearchScreen />);
+  const content = within(await view.findByRole('region', { name: 'Report content' }));
+  expect(content.queryAllByRole('link')).toHaveLength(0);
+  expect(content.getByText(`Captured (${source.url})`)).toBeTruthy();
+
+  sources.resolve(Response.json({ data: [
+    source, { ...source, id: 's2', url: 'javascript:alert(1)', canonicalUrl: 'data:text/html,script' },
+    { ...source, id: 's3', runId: 'other_run', url: 'https://other.test/' },
+  ] }));
+  expect(await content.findByRole('link', { name: 'Captured' })).toBeTruthy();
+  expect(content.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([source.url, source.canonicalUrl]);
+  expect(content.getByText('Citations [S1], [S1, S2] and [S1-S3].')).toBeTruthy();
+  expect(content.getByText(source.url)).toBeTruthy();
+  expect(content.getByText('<img src="https://example.test/pixel" onerror="alert(1)">')).toBeTruthy();
+  expect(content.getByText('<script>alert(2)</script>')).toBeTruthy();
+  expect(view.container.querySelector('img, script')).toBeNull();
+});
+
+test('leaves report URLs as text when the source request fails', async () => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  const url = 'https://example.test/report';
+  const fetch = mockRun((input) => {
+    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'completed' }));
+    if (input === `/api${runPath}/report`) return Response.json(artifact({ report: `[Source](${url})` }));
+    if (input === `/api${runPath}/sources`) return Response.json({ detail: 'Unavailable' }, { status: 502 });
+  });
+  const view = render(<ResearchScreen />);
+  expect(await view.findByText(`Source (${url})`)).toBeTruthy();
+  await waitFor(() => expect(fetch.mock.calls.some(([input]) => input === `/api${runPath}/sources`)).toBe(true));
+  expect(view.queryByRole('link')).toBeNull();
+});
+
+test('keeps completion and copying hidden until a persisted report is available', async () => {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  mockRun((input) => {
+    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'completed' }));
+    if (input === `/api${runPath}/report`) return Response.json(artifact({ report: null, verificationStatus: null }));
+  });
+  const view = render(<ResearchScreen />);
+  expect(await view.findByText('Waiting for the report')).toBeTruthy();
+  expect(view.queryByText('Research complete')).toBeNull();
+  expect(view.queryByRole('region', { name: 'Research report' })).toBeNull();
+  expect(view.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+});
+
+test('reloads the run, replays the draft once and reads the persisted report even without revisions', async () => {
+  const first = runStream();
+  const resumed = runStream();
+  const events = draftEvents();
+  const persisted = Promise.withResolvers<Response>();
+  const markdown = draft + ' More evidence.\n\n## Sources\n\n- S1: Bridge toll.\n';
+  const writeText = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  let reloading = false;
+  const fetch = mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return first.response();
+    if (reloading && input === `/api${runPath}`) {
+      return Response.json(snapshot({ status: 'finalizing', phase: 'writing', eventWatermark: 4, findings: [card(1)] }));
+    }
+    if (input === `/api${runPath}/events?after=0&limit=100`) return Response.json({ data: events });
+    if (input === `/api${runPath}/stream?after=4`) return resumed.response();
+    if (input === `/api${runPath}/report`) return persisted.promise;
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  first.emit(...events);
+  await view.findByRole('heading', { name: 'Draft answer' });
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId);
+  view.unmount();
+
+  reloading = true;
+  const restored = render(<ResearchScreen />);
+  expect(await restored.findByRole('heading', { name: 'Draft answer' })).toBeTruthy();
+  expect(restored.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', queued.topic);
+  expect(restored.getAllByRole('heading', { name: 'Bridge toll' })).toHaveLength(1);
+  await waitFor(() => expect(fetch.mock.calls.some(([input]) => input === `/api${runPath}/stream?after=4`)).toBe(true));
+  resumed.emit(events[3], eventOf(5, 'report.delta', { version: 1, offset: draft.length, text: ' More evidence.' }));
+  expect(await restored.findByText('Some draft evidence [S1]. More evidence.')).toBeTruthy();
+  resumed.emit(eventOf(6, 'report.completed', { artifactId: 'report_1', version: 1, revised: false, verificationStatus: 'verified' }),
+    eventOf(7, 'run.terminal', { status: 'completed' }));
+  await waitFor(() => expect(fetch.mock.calls.some(([input]) => input === `/api${runPath}/report`)).toBe(true));
+  expect(restored.queryByRole('button', { name: 'Copy Markdown' })).toBeNull();
+  persisted.resolve(Response.json(artifact({ report: markdown })));
+  expect(await restored.findByRole('region', { name: 'Research report' })).toBeTruthy();
+  expect(await restored.findByText('Research complete')).toBeTruthy();
+  expect(restored.getByRole('heading', { name: 'Sources' })).toBeTruthy();
+  expect(restored.queryByText('Verified with revisions')).toBeNull();
+  fireEvent.click(restored.getByRole('button', { name: 'Copy Markdown' }));
+  expect(await restored.findByText('Report copied.')).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(markdown);
+  expect(fetch.mock.calls.filter(([input]) => input === `/api${runPath}/report`)).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([input]) => input === `/api${runsPath}`)).toHaveLength(1);
+});
+
 test.each([
   { sotaAvailable: true, writerModes: ['default'] },
   { sotaAvailable: false, writerModes: ['default', 'sota'] },
@@ -327,26 +992,6 @@ test.each([
   expect((await view.findByRole('alert')).textContent).toBe(status < 500 ? detail : 'Could not start the research. Try again.');
 });
 
-test('says that the updates are unavailable when the stream of a created run fails', async () => {
-  const queued = snapshot({ status: 'queued', phase: null });
-  spyOnFetch().mockImplementation(async (input) => {
-    if (input === '/api/v1/capabilities') return Response.json(capabilities);
-    if (input === `/api${runsPath}`) return Response.json(queued, { status: 202 });
-    if (input === `/api${runPath}`) return Response.json(queued);
-    return new Response(JSON.stringify({ title: 'Not found', status: 404, detail: 'This run has no stream.' }), {
-      status: 404, headers: { 'Content-Type': 'application/problem+json' },
-    });
-  });
-  const view = render(<ResearchScreen />);
-  fireEvent.input(view.getByRole('textbox', { name: 'Research question' }), { target: { value: queued.topic } });
-  fireEvent.click(view.getByRole('button', { name: 'Start research' }));
-
-  // A problem below 500 gives its detail. The phase line says that the view no longer follows the run.
-  expect((await view.findByText('Research updates unavailable')).getAttribute('role')).toBe('status');
-  expect(view.getByRole('alert').textContent).toBe('This run has no stream.');
-  expect(view.getByRole('region', { name: 'Research progress' })).toBeTruthy();
-});
-
 test('formats the elapsed time in minutes and in hours from the start time of the run', async () => {
   const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -369,35 +1014,4 @@ test('formats the elapsed time in minutes and in hours from the start time of th
     clock.mockReturnValue(Date.parse(at) + offset);
     await waitFor(() => expect(view.getAllByText(label)).toHaveLength(1), { timeout: 2_500 });
   }
-});
-
-test('stops the clock and shows the reason when the run fails', async () => {
-  const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(at) + 12_000);
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const body = new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; } });
-  const running = snapshot({ status: 'running', phase: 'investigating' });
-  spyOnFetch().mockImplementation(async (input) => {
-    if (input === '/api/v1/capabilities') return Response.json(capabilities);
-    if (input === `/api${runsPath}`) return Response.json(running, { status: 202 });
-    if (input === `/api${runPath}`) return Response.json(running);
-    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
-  });
-  const emit = (...events: ResearchEvent[]): void => {
-    stream!.enqueue(new TextEncoder().encode(events.map((event) => `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`).join('')));
-  };
-  const view = render(<ResearchScreen />);
-  const start = (): HTMLButtonElement => view.getByRole('button', { name: 'Start research' }) as HTMLButtonElement;
-  fireEvent.input(view.getByRole('textbox', { name: 'Research question' }), { target: { value: running.topic } });
-  fireEvent.click(start());
-  emit(eventOf(1, 'run.started', { startedAt: at }));
-  await view.findByText('0:12');
-
-  emit(eventOf(2, 'run.terminal', { status: 'failed', reason: 'The budget of the run is used.' }));
-  await view.findByText('The budget of the run is used.');
-  expect(view.getByText('Research failed')).toBeTruthy();
-  await waitFor(() => expect(start().disabled).toBe(false));
-  // The run has ended, so a later time of the clock does not change its elapsed time.
-  clock.mockReturnValue(Date.parse(at) + 72_000);
-  await Bun.sleep(1_300);
-  expect(view.getAllByText('0:12')).toHaveLength(1);
 });

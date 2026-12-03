@@ -3,6 +3,7 @@ import { createResearchClient } from './research-client';
 import type { ResearchEvent, VerificationStatus } from './research-contract';
 import type { ResearchState } from './research-state';
 import { subscribeToResearchRun } from './research-stream';
+import type { StreamConnection } from './research-stream';
 import { artifact, card, eventOf, origin, runId, runPath, snapshot } from './research-test-fixtures';
 
 const heartbeat = ': heartbeat\n\n';
@@ -41,6 +42,7 @@ function scriptWithDelay(reconnectDelayMs: number, ...steps: Step[]) {
   open.add(controller);
   const requests: { path: string; lastEventId: string | null }[] = [];
   const states: ResearchState[] = [];
+  const connections: StreamConnection[] = [];
   const client = createResearchClient({
     baseUrl: origin,
     fetch: async (url, init) => {
@@ -55,8 +57,15 @@ function scriptWithDelay(reconnectDelayMs: number, ...steps: Step[]) {
   return {
     requests,
     states,
+    connections,
     subscribe: (signal?: AbortSignal) =>
-      subscribeToResearchRun(client, { runId, onState: (state) => { states.push(state); }, reconnectDelayMs, signal: signal ?? controller.signal }),
+      subscribeToResearchRun(client, {
+        runId,
+        onState: (state) => { states.push(state); },
+        onConnection: (connection) => { connections.push(connection); },
+        reconnectDelayMs,
+        signal: signal ?? controller.signal,
+      }),
   };
 }
 
@@ -513,6 +522,88 @@ test('waits before it reads again after a failure of the API', async () => {
   ]);
   expect(state.phase).toBe('cancelled');
   expect(Date.now() - beganAt).toBeGreaterThanOrEqual(70);
+});
+
+test('reports the API as unavailable after three failed reads in a row and as available at its next answer', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = scriptWithDelay(1,
+    new Response(null, { status: 503 }), refused, new Response(null, { status: 502 }),
+    Response.json(snapshot({ eventWatermark: 2 })),
+    refused, refused, refused,
+    Response.json({ data: [began(1)] }),
+    stream(heartbeat + frames(cancel(3))),
+  );
+  const before = Date.now();
+  const state = await s.subscribe();
+  // The first row fails in the snapshot. The next row fails in the restore. Each row ends at the next answer.
+  expect(s.connections.map(({ available }) => available)).toEqual([false, true, false, true]);
+  expect(s.connections[0].failedAt).toBeGreaterThanOrEqual(before);
+  expect(s.connections[0].failedAt).toBeLessThanOrEqual(Date.now());
+  expect(s.connections[1].failedAt).toBeNull();
+  expect(s.requests.map(({ path }) => path)).toEqual([
+    runPath, runPath, runPath, runPath, firstEventPath, firstEventPath, firstEventPath, firstEventPath, `${streamPath}?after=2`,
+  ]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test('does not report the API as unavailable when a read answers between two failures', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = script(refused, Response.json(snapshot({ eventWatermark: 2 })), refused, Response.json({ data: [began(1)] }), stream(heartbeat + frames(cancel(3))));
+  const state = await s.subscribe();
+  expect(s.connections).toEqual([]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test('ends a row of failed reads at an answer, so a later outage counts from its own first failure', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = scriptWithDelay(40,
+    refused,
+    Response.json(snapshot({ eventWatermark: 2 })),
+    refused, refused, Response.json({ data: [began(1)] }),
+    refused, refused, refused,
+    Response.json(snapshot({ eventWatermark: 2 })),
+    stream(heartbeat + frames(cancel(3))),
+  );
+  const beganAt = Date.now();
+  const state = await s.subscribe();
+  // The first two rows end at an answer before the third failure. The third row begins at the stream and goes on
+  // in the snapshot. Three waits come before it, so its time is after the three waits and not the time of the first
+  // failure of the first row.
+  expect(s.connections.map(({ available }) => available)).toEqual([false, true]);
+  expect(s.connections[0].failedAt!).toBeGreaterThanOrEqual(beganAt + 119);
+  expect(s.requests).toEqual([
+    { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null },
+    { path: firstEventPath, lastEventId: null }, { path: firstEventPath, lastEventId: null }, { path: firstEventPath, lastEventId: null },
+    { path: `${streamPath}?after=2`, lastEventId: null },
+    { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null },
+    { path: streamPath, lastEventId: '2' },
+  ]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test.each([
+  ['EOF', [], '3'],
+  ['fetch error', [false, true], '2'],
+  ['read error', [false, true], '3'],
+] as const)('starts a row of failed reads at the %s of a stream only when a read fails', async (failure, available, lastEventId) => {
+  const first = heartbeat + frames(start(3, 1));
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const steps: Step[] = [Response.json(snapshot({ eventWatermark: 2 })), Response.json({ data: [began(1)] })];
+  if (failure === 'fetch error') steps.push(refused);
+  else if (failure === 'read error') {
+    steps.push(stream(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(encoder.encode(first)); },
+      pull(controller) { controller.error(new TypeError('Network interrupted')); },
+    })));
+  } else steps.push(stream(first));
+  // Two failed reads in a row follow. They make the API unavailable only when the stream began the row.
+  steps.push(refused, refused, Response.json(snapshot({ eventWatermark: 2 })), stream(heartbeat + frames(start(3, 1), cancel(4))));
+  const s = scriptWithDelay(1, ...steps);
+  const state = await s.subscribe();
+  expect(s.connections.map((connection) => connection.available)).toEqual([...available]);
+  // The view connects again from the last ID that it applied.
+  expect(s.requests.at(-1)).toEqual({ path: streamPath, lastEventId });
+  expect(state).toMatchObject({ phase: 'cancelled', draft: { text: '' } });
 });
 
 test('does not wait before it replays a gap in a live write', async () => {

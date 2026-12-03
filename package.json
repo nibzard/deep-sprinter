@@ -5,7 +5,9 @@
   "packageManager": "bun@1.4.4",
   "scripts": {
     "db:migrate": "bun run src/persistence/migrate.ts",
+    "dev": "bash scripts/dev.sh",
     "dev:api": "bun run src/api/index.ts",
+    "dev:api-worker": "bash scripts/dev.sh --no-web",
     "dev:worker": "bun run src/worker/index.ts",
     "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
     "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test",
