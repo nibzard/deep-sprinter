@@ -1,11 +1,14 @@
-"""A small dataset with its manifest for the tests of the benchmark runner, and the watchdog of a batch in a test.
+"""A small dataset with its manifest for the tests of the benchmark runner, the watchdog of a batch in a test, and the
+context that keeps the directory of a test outside each Git work tree.
 
 The rows have the shape that `eval/harness/datasets.py` reads for the two benchmarks. Each row has one prompt and
 its criteria. The text of a criterion is `Report of <the prompt> is complete (<index>).`
 """
 
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import threading
 from unittest import mock
@@ -54,6 +57,17 @@ class BatchWatchdog:
     def _fire(self):
         for stop in self.batches:
             stop.stop("interrupted", f"The watchdog of the test stopped the batch: it did not end in {self.LIMIT_SECONDS} seconds.")
+
+
+@contextlib.contextmanager
+def outside_each_work_tree(root):
+    """
+    A context in which Git does not search above `root` for a work tree (`GIT_CEILING_DIRECTORIES`). Git searches the
+    parent directories of a directory for `.git`, so the directory of a test is in the work tree of another repository
+    when `TMPDIR` is, and `batch.git_head` gives the commit of that repository there.
+    """
+    with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(root).parent)}):
+        yield
 
 
 def criterion_of(prompt: str, index: int = 0) -> str:

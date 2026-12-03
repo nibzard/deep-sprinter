@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 from eval.harness import __main__ as cli, batch, grading, legacy
-from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of
+from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, outside_each_work_tree
 from eval.tests.test_legacy import COMMAND, alive, task
 
 RETRIEVAL = "Parallel search with Exa as the complementary retrieval, in the test."
@@ -412,7 +412,9 @@ class LegacyBatchTests(LegacyBatchCase):
         checkout.mkdir()
         report, usage = legacy.report_paths(self.output() / batch.REPORTS, "draco", "d-0")
         done = legacy.LegacyResult("d-0", "completed", 0.2, 0, None, report, usage, None)
-        with mock.patch.object(legacy, "run_legacy", return_value=done) as adapter, contextlib.redirect_stdout(io.StringIO()):
+        # The checkout is outside each work tree also when `TMPDIR` is inside the work tree of another repository:
+        # Git does not search above the directory of the test.
+        with outside_each_work_tree(self.root), mock.patch.object(legacy, "run_legacy", return_value=done) as adapter, contextlib.redirect_stdout(io.StringIO()):
             legacy.legacy_batch(self.options(command=None, checkout=checkout))
         adapter.assert_called_once()
         arguments = adapter.call_args.kwargs
