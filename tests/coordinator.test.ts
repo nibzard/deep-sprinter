@@ -18,7 +18,7 @@ import {
   type ResearchClaim,
 } from '../src/research/evidence/index';
 import { reassembleDraft } from '../src/research/reports/index';
-import { isTerminalStatus, type OptimizeFor, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
+import { isTerminalStatus, type DossierStopReason, type OptimizeFor, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
@@ -347,6 +347,34 @@ const LONG_FIXTURES: FixtureSetInput = {
       },
       analyses: [{ branchId: 'b-long', followUpQueries: [`${LONG_QUERY} follow up`, 'latency targets fast deep research'], notes: 'The first round found no cost.' }],
       // No claim answers the question, so the branch gets a round of follow-up.
+      claims: [],
+      ...EMPTY,
+    },
+  ],
+};
+
+/**
+ * A question whose words equal no keyword of a document: each search of the run finds no source. Its plan states more
+ * searches than the least budget of a quick run pays, so the spend limit stops the research before it has evidence.
+ */
+const NOTHING_QUESTION = 'Which zephyr keeps the quorum of a fjord?';
+const NOTHING_PLAN_BRANCHES = range(1, 5).map((number) => ({
+  id: `b-zephyr-${number}`,
+  objective: `Find the zephyr number ${number} that keeps a quorum.`,
+  requiredQuestionIds: ['rq-zephyr'],
+  queries: range(1, 4).map((other) => `zephyr quorum fjord ${number} ${other}`),
+}));
+const NOTHING_FIXTURES: FixtureSetInput = {
+  ...DEFAULT_FIXTURE_SET,
+  name: 'coordinator-test-with-a-question-that-finds-no-source',
+  cases: [
+    ...DEFAULT_FIXTURE_SET.cases,
+    {
+      id: 'finds-no-source',
+      kind: 'insufficient_evidence',
+      question: NOTHING_QUESTION,
+      plan: { question: NOTHING_QUESTION, requiredQuestions: [{ id: 'rq-zephyr', text: 'Which zephyr keeps the quorum?', importance: 1 }], branches: NOTHING_PLAN_BRANCHES },
+      analyses: [],
       claims: [],
       ...EMPTY,
     },
@@ -1238,6 +1266,34 @@ function expectUserReason(reason: string | undefined): void {
   expect(reason).not.toMatch(/research\.[a-z]+|run_[a-z]+|synthesize|coord:|[0-9a-f]{16}|\b[a-z]+_[a-z_]+\b/);
 }
 
+/** The owner of each client of the API of a deployment that has no key. */
+const CLIENT = 'default';
+
+/** The API of a deployment that has no key. It serves the worker of the test. */
+const apiOf = (worker: WorkerHandle): ((request: Request) => Promise<Response>) => createApiHandler({ apiKey: null, environment: 'test', service: worker.operations });
+
+/**
+ * What a client reads for a run: the snapshot of `GET /v1/research-runs/{id}`, and the last event of its log. The
+ * client reads the events in pages of the largest size.
+ */
+async function clientReads(api: (request: Request) => Promise<Response>, runId: string): Promise<{ run: Record<string, unknown>; last: { type: string; payload: Record<string, unknown> } }> {
+  const read = async (path: string): Promise<Record<string, unknown>> => {
+    const response = await api(new Request(`http://localhost${path}`));
+    expect(response.status, path).toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  };
+  const events: { type: string; payload: Record<string, unknown> }[] = [];
+  for (let after = 0; ; after += 100) {
+    const page = (await read(`/v1/research-runs/${runId}/events?after=${after}&limit=100`)).data as { type: string; payload: Record<string, unknown> }[];
+    events.push(...page.map(({ type, payload }) => ({ type, payload })));
+    if (page.length < 100) break;
+  }
+  const last = events.at(-1);
+  if (last === undefined) throw new Error(`The run "${runId}" has no event.`);
+  // The published run has the members of its document: the client reads the cause of a failure in the stop reason only.
+  return { run: await read(`/v1/research-runs/${runId}`), last };
+}
+
 type PlanBranch = ResearchPlan['branches'][number];
 
 describe('the research loop of the coordinator: the plan and its limits', () => {
@@ -1901,6 +1957,58 @@ describe('the research loop of the coordinator: the evidence and the dossier', (
     expectUserReason(terminalEventOf(events).reason);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
+
+  test('a run whose dossier has no meaningful evidence fails with a reason that states the limit that stopped its research', async () => {
+    // The deadline of the research ended before the first round of the run: the run waited in the queue for longer
+    // than its deadline. The round admits no work of the research.
+    const late = await newRun();
+    const deadlineAt = Date.parse(late.createdAt) + late.configuration.limits.researchDeadlineMs;
+    const started = await roundOf(late, { now: deadlineAt });
+    expect(started.decision).toEqual({ action: 'again' });
+    expect(started.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    expect(started.tasks.filter((task) => task.taskType !== COORDINATOR_QUEUE)).toEqual([]);
+    expect(started.writes).toEqual(['advanceRun', 'stopResearch']);
+
+    // The budget of the run refused the plan. The deterministic plan needs no model, and no branch recorded evidence.
+    const refused = await newRun();
+    const first = await roundOf(refused);
+    await endAttempt(refused, planKeyOf(refused, 1), REFUSED_BY_BUDGET);
+    await endAttempt(refused, (jobs(first.tasks, 'research.branch')[0] as StoredTask).taskKey, APPLIED);
+    const second = await roundOf(refused);
+    for (const task of planBranches(second.tasks)) await endAttempt(refused, task.taskKey, APPLIED);
+    const third = await roundOf(refused);
+    expect(third.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
+
+    const cases: readonly [ResearchRun, DossierStopReason, string][] = [
+      [started.run, 'deadline', TERMINAL_REASONS.researchDeadline],
+      [third.run, 'budget', TERMINAL_REASONS.researchBudget],
+    ];
+    for (const [stopped, stopReason, reason] of cases) {
+      const frozen = await roundOf(stopped);
+      expect(frozen.decision).toEqual({ action: 'again' });
+      const ledger = (await service.loadRun(stopped.id)).ledger as EvidenceLedger;
+      expect(hasMeaningfulEvidence(ledger)).toBe(false);
+      expect(ledger.dossier?.stopReason).toBe(stopReason);
+      // The loop fails the run before any work of a report. The limit that stopped the research is the cause, so the
+      // reason of the end states that limit.
+      const failed = await roundOf(frozen.run);
+      expect(failed.decision).toEqual({ action: 'fail', reason });
+      expect(failed.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:'))).toEqual([]);
+      // The limit stopped the research, and the run keeps that stop reason: the decision names no limit of a report.
+      expect(failed.run).toMatchObject({ status: 'failed', stopReason });
+      const events = await eventsOf(stopped.id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+      expect(await service.loadRun(stopped.id)).toMatchObject({ draft: null, report: null });
+    }
+    // Each reason states its limit, and each differs from the reason of a run that no limit stopped.
+    expect(TERMINAL_REASONS.researchDeadline).toMatch(/time limit of the research/);
+    expect(TERMINAL_REASONS.researchBudget).toMatch(/limit on work or on spend/);
+    for (const reason of [TERMINAL_REASONS.researchDeadline, TERMINAL_REASONS.researchBudget]) expect(reason).not.toBe(TERMINAL_REASONS.noEvidence);
+    await service.cancelRun(OWNER, late.id);
+    await service.cancelRun(OWNER, refused.id);
+  }, DATABASE);
 });
 
 /** The payload of an event of a run, without the identifier of the run, the sequence and the time. */
@@ -2095,6 +2203,93 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const tasks = await tasksOf(created.id);
     expect(tasks.some((task) => task.taskType === 'research.synthesize' || task.taskType === 'research.verify')).toBe(false);
     expect(phasesOf(events)).toEqual(['discovering', 'investigating', 'checking']);
+  }, SLOW);
+
+  test('a run that a worker starts after its research deadline fails with the stop reason `deadline`: the snapshot of the API and the event of the end state the time limit', async () => {
+    // No worker runs. The service without scheduling makes the run, so the run waits in the queue. The deadline of the
+    // research counts from the creation of the run: it ends before a worker gives the run its coordinator.
+    const { id } = await service.createRun(CLIENT, requestOf({ harness: { type: 'massively_parallel', researchDeadlineMs: 3_000 } }));
+    const created = await runOf(id);
+    expect(created.status).toBe('queued');
+    expect(await tasksOf(id)).toEqual([]);
+    const deadlineAt = Date.parse(created.createdAt) + created.configuration.limits.researchDeadlineMs;
+    await sleep(deadlineAt + 250 - Date.now());
+    expect(Date.now()).toBeGreaterThan(deadlineAt);
+
+    const worker = await startInProcess();
+    try {
+      const ended = await waitTerminal(id);
+      // The first round of the run came after the deadline of its research. The research stopped at once: the run has
+      // its record of the coordinator and nothing else, and no provider got a call. The dossier has no evidence.
+      expect(ended).toMatchObject({ id, status: 'failed', stopReason: 'deadline' });
+      expect((await tasksOf(id)).map((task) => task.taskType)).toEqual([COORDINATOR_QUEUE]);
+      expect(await attemptsOf(id)).toEqual([]);
+      const { ledger, draft, report } = await worker.operations.loadRun(id);
+      expect(ledger?.sources).toEqual([]);
+      expect(ledger?.claims).toEqual([]);
+      expect(hasMeaningfulEvidence(ledger as EvidenceLedger)).toBe(false);
+      expect(ledger?.dossier).toMatchObject({ stopReason: 'deadline' });
+      expect([draft, report]).toEqual([null, null]);
+      // The event of the end states the limit that stopped the research, and no event of a report comes.
+      const events = await eventsOf(id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.researchDeadline });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+
+      // The client reads the snapshot of the run and the last event of its log. The snapshot states the cause in its
+      // stop reason, and the event states the time limit of the research.
+      const { run, last } = await clientReads(apiOf(worker), id);
+      expect(run).toMatchObject({ id, status: 'failed', stopReason: 'deadline' });
+      expect(Object.keys(run).filter((key) => /reason|error|cause/i.test(key))).toEqual(['stopReason']);
+      expect(last).toEqual({ type: 'run.terminal', payload: { status: 'failed', reason: TERMINAL_REASONS.researchDeadline } });
+      expectUserReason(last.payload.reason as string);
+    } finally {
+      if (!isTerminalStatus((await runOf(id)).status)) await worker.operations.cancelRun(CLIENT, id);
+    }
+  }, SLOW);
+
+  test('a research that the spend limit stops before it has evidence fails the run with the stop reason `budget`: the snapshot of the API and the event of the end state the limit', async () => {
+    // The limit of the spend is the least that a quick run accepts. No search of the run finds a source, and the plan
+    // states more searches than the research of the run can pay: the ledger refuses a search that does not fit.
+    const worker = await startInProcess({ providers: { fixtures: NOTHING_FIXTURES } });
+    const { id } = await worker.operations.createRun(CLIENT, requestOf({
+      topic: NOTHING_QUESTION,
+      harness: { type: 'massively_parallel', maxCostUsd: 0.036 },
+    }));
+    try {
+      const ended = await waitTerminal(id);
+      expect(ended).toMatchObject({ id, status: 'failed', stopReason: 'budget' });
+      const { ledger, draft, report } = await worker.operations.loadRun(id);
+      // The limit stopped the research before it had evidence: the run has no source and no claim.
+      expect(ledger?.sources).toEqual([]);
+      expect(ledger?.claims).toEqual([]);
+      expect(hasMeaningfulEvidence(ledger as EvidenceLedger)).toBe(false);
+      expect(ledger?.dossier).toMatchObject({ stopReason: 'budget' });
+      expect([draft, report]).toEqual([null, null]);
+      // The research made work: branches of the plan got their task. The limit refused part of that work.
+      const tasks = await tasksOf(id);
+      const branches = jobs(tasks, 'research.branch');
+      const opened = branches.filter((task) => task.input?.speculative !== true);
+      expect(opened.length).toBeGreaterThan(0);
+      expect(NOTHING_PLAN_BRANCHES.map((branch) => branch.id)).toEqual(expect.arrayContaining(opened.map((task) => String(task.input?.branchId))));
+      expect(branches.some((task) => task.error?.code === 'budget' || task.result?.outcome === 'budget' || Number(task.result?.refusedByBudget) > 0)).toBe(true);
+      expect(tasks.some((task) => task.taskType === 'research.synthesize' || task.taskType === 'research.verify')).toBe(false);
+      // The event of the end states the limit that stopped the research, and no event of a report comes.
+      const events = await eventsOf(id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.researchBudget });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+
+      // The client reads the snapshot of the run and the last event of its log. The snapshot states the cause in its
+      // stop reason, and the event states a limit on work or on spend.
+      const { run, last } = await clientReads(apiOf(worker), id);
+      expect(run).toMatchObject({ id, status: 'failed', stopReason: 'budget' });
+      expect(Object.keys(run).filter((key) => /reason|error|cause/i.test(key))).toEqual(['stopReason']);
+      expect(last).toEqual({ type: 'run.terminal', payload: { status: 'failed', reason: TERMINAL_REASONS.researchBudget } });
+      expectUserReason(last.payload.reason as string);
+    } finally {
+      if (!isTerminalStatus((await runOf(id)).status)) await worker.operations.cancelRun(CLIENT, id);
+    }
   }, SLOW);
 
   test('a draft that gives no report ends the run failed with a reason for a user: the verification gives up, and no event of a report comes', async () => {
@@ -3464,35 +3659,8 @@ describe('the report writer of the coordinator: a fake text model through the en
     await assertWriterFailsBeforeText('timeout');
   }, SLOW);
 
-  /** The owner of each client of the API of a deployment that has no key. */
-  const CLIENT = 'default';
   /** The reservation of the writer of the test for one call, in micro-USD. It is above the default limit of a quick run. */
   const RESERVATION_MICRO_USD = 400_000;
-
-  /** The API of a deployment that has no key. It serves the worker of the test. */
-  const apiOf = (worker: WorkerHandle): ((request: Request) => Promise<Response>) => createApiHandler({ apiKey: null, environment: 'test', service: worker.operations });
-
-  /**
-   * What a client reads for a run: the snapshot of `GET /v1/research-runs/{id}`, and the last event of its log. The
-   * client reads the events in pages of the largest size.
-   */
-  async function clientReads(api: (request: Request) => Promise<Response>, runId: string): Promise<{ run: Record<string, unknown>; last: { type: string; payload: Record<string, unknown> } }> {
-    const read = async (path: string): Promise<Record<string, unknown>> => {
-      const response = await api(new Request(`http://localhost${path}`));
-      expect(response.status, path).toBe(200);
-      return (await response.json()) as Record<string, unknown>;
-    };
-    const events: { type: string; payload: Record<string, unknown> }[] = [];
-    for (let after = 0; ; after += 100) {
-      const page = (await read(`/v1/research-runs/${runId}/events?after=${after}&limit=100`)).data as { type: string; payload: Record<string, unknown> }[];
-      events.push(...page.map(({ type, payload }) => ({ type, payload })));
-      if (page.length < 100) break;
-    }
-    const last = events.at(-1);
-    if (last === undefined) throw new Error(`The run "${runId}" has no event.`);
-    // The published run has the members of its document: the client reads the cause of a failure in the stop reason only.
-    return { run: await read(`/v1/research-runs/${runId}`), last };
-  }
 
   /**
    * A writer that makes its call through the ledger of a run that applies its budget, as an adapter does. Its call

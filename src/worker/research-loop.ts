@@ -40,6 +40,9 @@ export { MATERIAL_IMPORTANCE };
  */
 export const TERMINAL_REASONS = Object.freeze({
   noEvidence: 'The research found no meaningful evidence, so there is no report.',
+  /** A limit stopped the research before it found meaningful evidence. The snapshot of a run states the cause of its end in its stop reason alone. */
+  researchDeadline: 'The time limit of the research ended before it found meaningful evidence, so there is no report.',
+  researchBudget: 'The research reached a limit on work or on spend before it found meaningful evidence, so there is no report.',
   noReport: 'The report writer could not write the report.',
   /** The reason states the limit, because the stop reason of the run is its only other statement (spec.md §8.3). */
   writerBudget: 'The spend limit of the run refused the call of its report writer, so there is no report.',
@@ -158,6 +161,18 @@ export function terminalOf(run: ResearchRun, draft: ReportDraft, report: ReportA
   return { status: 'partial', reason: `The report is partial, because ${why}.` };
 }
 
+/**
+ * The reason of a run that fails because its dossier has no meaningful evidence (spec.md §7.3: "No meaningful
+ * evidence"). A limit that stopped the research is the cause of the failure, so the reason states that limit. The
+ * deadline of the research counts from the creation of the run, and it includes the time of the run in the queue. A
+ * run that no limit stopped fails with the reason of the evidence alone.
+ */
+export function noEvidenceReasonOf(stopReason: RunStopReason | undefined): string {
+  if (stopReason === 'deadline') return TERMINAL_REASONS.researchDeadline;
+  if (stopReason === 'budget') return TERMINAL_REASONS.researchBudget;
+  return TERMINAL_REASONS.noEvidence;
+}
+
 function latestOf(tasks: readonly StoredTask[]): StoredTask | undefined {
   return tasks.reduce<StoredTask | undefined>((last, task) => (last === undefined || task.attempt > last.attempt ? task : last), undefined);
 }
@@ -273,8 +288,9 @@ function evidenceOf(ledger: EvidenceLedger | null): { title: string; text: strin
  *    fits the limits. The admission closes at the stop. A branch task that no worker started is cancelled, because its
  *    searches can no longer change the coverage. A branch task that a worker started ends, and then the dossier
  *    freezes.
- * 4. A dossier without meaningful evidence fails the run. Each other run gets a draft and its verification, and the
- *    terminal status agrees with the report.
+ * 4. A dossier without meaningful evidence fails the run. Its reason states the limit that stopped the research, when
+ *    a limit stopped it. Each other run gets a draft and its verification, and the terminal status agrees with the
+ *    report.
  */
 export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
@@ -551,8 +567,9 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       await progress(context, { phase: 'checking', activeBranches: 0, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger ?? null) });
       return { action: 'again' };
     }
-    // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6).
-    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: TERMINAL_REASONS.noEvidence };
+    // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6). The run keeps the stop
+    // reason of its research, so a limit that stopped the research stays the cause that the snapshot states.
+    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: noEvidenceReasonOf(run.stopReason) };
     if (draft === null) {
       const deadline = synthesisDeadlineOf(run, synthesisStartedAt);
       const tasks = tasksOfType(context, 'research.synthesize');
