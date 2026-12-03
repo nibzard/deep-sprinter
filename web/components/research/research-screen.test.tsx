@@ -1,7 +1,7 @@
 import './test-dom';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
-import type { CreateResearchRunRequest, ResearchEvent, RunCapabilities, Source } from '../../lib/research-contract';
+import type { CreateResearchRunRequest, ResearchEvent, RunCapabilities, RunCoverage, Source, VerificationStatus } from '../../lib/research-contract';
 import { artifact, at, card, eventOf, runId, runPath, runsPath, snapshot } from '../../lib/research-test-fixtures';
 import { ResearchScreen } from './research-screen';
 
@@ -436,17 +436,102 @@ test('replaces a revised draft in the same scroller and copies the persisted Mar
   expect(await view.findByText('Research complete')).toBeTruthy();
 });
 
+const coverageCaveat = 'Coverage is limited. This report covers only part of the research question.';
+const verificationCaveat = 'Verification is limited. Some claims or coverage could not be fully checked.';
+const noCauseCaveat = 'This report is partial. The research service gave no cause.';
+const completeCoverage = { requiredQuestions: 3, covered: 3, partial: 0, missing: 0 };
+const gapCoverage = { requiredQuestions: 3, covered: 1, partial: 1, missing: 1 };
+const gapReason = 'The report is partial, because the research stopped at its time limit with a gap in the coverage.';
+const fallbackReason = 'The report is partial, because a report writer did not write it.';
+
 test('shows a coverage caveat for a partially covered run with a verified report', async () => {
   window.sessionStorage.setItem(currentRunKey, runId);
   mockRun((input) => {
-    if (input === `/api${runPath}`) return Response.json(snapshot({ status: 'partial', stopReason: 'deadline' }));
+    if (input === `/api${runPath}`) {
+      return Response.json(snapshot({
+        status: 'partial', stopReason: 'deadline', coverage: { requiredQuestions: 3, covered: 2, partial: 0, missing: 1 },
+      }));
+    }
     if (input === `/api${runPath}/report`) return Response.json(artifact({ status: 'partial' }));
   });
   const view = render(<ResearchScreen />);
   const panel = await view.findByRole('region', { name: 'Research report' });
-  expect(within(panel).getByRole('status').textContent).toStartWith('Coverage is limited.');
+  expect(within(panel).getByRole('status').textContent).toBe(coverageCaveat);
   expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
   expect(view.queryByText('Research complete')).toBeNull();
+});
+
+/**
+ * A page that follows a run from its start to its end `partial`, and a page that loads the run after its end.
+ * Each page reads the report of the run. The function gives the text of the banner of the report on each page.
+ */
+async function bannerOfEachPage(run: { coverage: RunCoverage; verificationStatus: VerificationStatus; reason?: string }): Promise<[string, string]> {
+  const terminal = eventOf(6, 'run.terminal', run.reason === undefined ? { status: 'partial' } : { status: 'partial', reason: run.reason });
+  const events = [...draftEvents(), eventOf(5, 'report.completed', {
+    artifactId: 'report_1', version: 1, revised: false, verificationStatus: run.verificationStatus,
+  }), terminal];
+  const ended = snapshot({ status: 'partial', phase: null, stopReason: 'sufficient', eventWatermark: 6, coverage: run.coverage, findings: [card(1)] });
+  const stream = runStream();
+  let afterEnd = false;
+  const fetch = mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    // After the end of the run, the snapshot, the log and the report are the ones of the ended run.
+    if (afterEnd && input === `/api${runPath}`) return Response.json(ended);
+    if (afterEnd && input === `/api${runPath}/events?after=0&limit=100`) return Response.json({ data: events });
+    if (input === `/api${runPath}/report`) return Response.json(artifact({ status: 'partial', verificationStatus: run.verificationStatus }));
+  });
+  const banner = (view: ReturnType<typeof render>): string =>
+    within(view.getByRole('region', { name: 'Research report' })).getByRole('status').textContent ?? '';
+  const snapshots = (): number => fetch.mock.calls.filter(([url]) => url === `/api${runPath}`).length;
+  const page = render(<ResearchScreen />);
+  submitRun(page);
+  stream.emit(...draftEvents());
+  await page.findByRole('heading', { name: 'Draft answer' });
+  // The page has the snapshot of the start of the run, which has no coverage. It reads the snapshot again at the end.
+  afterEnd = true;
+  stream.emit(events[4], terminal);
+  await page.findByText('Research ended with partial results');
+  const followed = banner(page);
+  expect(snapshots()).toBe(2);
+  page.unmount();
+
+  const reloaded = render(<ResearchScreen />);
+  await reloaded.findByText('Research ended with partial results');
+  const restored = banner(reloaded);
+  expect(snapshots()).toBe(3);
+  return [followed, restored];
+}
+
+test('states the limited coverage of a partial run with a gap in its coverage, before and after a reload', async () => {
+  const [followed, restored] = await bannerOfEachPage({ coverage: gapCoverage, verificationStatus: 'verified', reason: gapReason });
+  expect(followed).toBe(coverageCaveat);
+  expect(restored).toBe(coverageCaveat);
+});
+
+test('states the cause of the service for a report that a fallback built, and not a limited coverage, before and after a reload', async () => {
+  const [followed, restored] = await bannerOfEachPage({ coverage: completeCoverage, verificationStatus: 'verified', reason: fallbackReason });
+  expect(followed).toBe(fallbackReason);
+  expect(restored).toBe(fallbackReason);
+});
+
+test('states the limited verification of a partial report with a complete coverage, before and after a reload', async () => {
+  const [followed, restored] = await bannerOfEachPage({
+    coverage: completeCoverage, verificationStatus: 'partial', reason: 'The report is partial, because the writer stopped before the end of the draft.',
+  });
+  expect(followed).toBe(verificationCaveat);
+  expect(restored).toBe(verificationCaveat);
+});
+
+test('states each cause of a partial report when its coverage and its verification are limited', async () => {
+  const [followed, restored] = await bannerOfEachPage({ coverage: gapCoverage, verificationStatus: 'partial', reason: gapReason });
+  expect(followed).toBe(`${coverageCaveat} ${verificationCaveat}`);
+  expect(restored).toBe(`${coverageCaveat} ${verificationCaveat}`);
+});
+
+test('says that the report is partial when the service gives no cause and the coverage is complete', async () => {
+  const [followed, restored] = await bannerOfEachPage({ coverage: completeCoverage, verificationStatus: 'verified' });
+  expect(followed).toBe(noCauseCaveat);
+  expect(restored).toBe(noCauseCaveat);
 });
 
 test('shows a verification caveat as soon as a partially verified report arrives', async () => {

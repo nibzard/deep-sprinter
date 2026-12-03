@@ -4,7 +4,7 @@ import type { ResearchClient } from '../../lib/research-client';
 import type { RunPhase } from '../../lib/research-contract';
 import type { ResearchState } from '../../lib/research-state';
 import { Findings } from './findings';
-import { ReportPanel } from './report-panel';
+import { ReportPanel, reportCaveats } from './report-panel';
 
 const PHASE_LABELS: Record<RunPhase, string> = {
   discovering: 'Discovering',
@@ -107,7 +107,7 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
       </div>
       <div className={`research-results${hasSidebar ? ' has-sidebar' : ''}`}>
         {(draft !== null || report !== null) && (
-          <ReportPanel runId={state.runId} draft={draft} report={report} partial={state.status === 'partial'} listSources={listSources} />
+          <ReportPanel runId={state.runId} draft={draft} report={report} caveats={reportCaveats(state)} listSources={listSources} />
         )}
         {report === null && <Findings findings={state.findings} limit={draft !== null && state.phase === 'live' ? 3 : undefined} />}
       </div>
