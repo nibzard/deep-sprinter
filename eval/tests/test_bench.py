@@ -22,7 +22,7 @@ from eval.harness import __main__ as cli, batch, grading, runner, scoring
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget
 from eval.harness.client import RUNS, ApiProblem, ApiTransportError, Client
 from eval.tests.api_stub import ApiStub, CREATE_PROBLEMS, FAST, DEEP, TERMINAL
-from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, rows_of
+from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, outside_each_work_tree, rows_of
 from eval.tests.judge_stub import JudgeStub
 
 RETRIEVAL = "Parallel search with Exa as the complementary retrieval, in the test."
@@ -350,6 +350,22 @@ class HelperTests(unittest.TestCase):
         # and it is `None` when the command fails. Outside a work tree, the command prints nothing and fails.
         head = subprocess.run(["git", "-C", str(batch.EVAL), "rev-parse", "HEAD"], capture_output=True, text=True)
         self.assertEqual((batch.git_head(batch.EVAL), batch.git_head("/")), (head.stdout.strip() if head.returncode == 0 else None, None))
+
+    def test_git_finds_no_work_tree_above_the_directory_of_a_test(self):
+        # The directory of a test is in the work tree of another repository when `TMPDIR` is. Git gives the commit of
+        # that repository in that directory and in a checkout in it, until its search ends at the parent of the
+        # directory of the test.
+        work = Path(tempfile.mkdtemp(prefix="t121-ceiling-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        git = ["git", "-C", str(work)]
+        subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+        subprocess.run([*git, "-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"], check=True, capture_output=True)
+        root = work / "t031-bench-01234567"
+        (root / "checkout").mkdir(parents=True)
+        self.assertRegex(batch.git_head(work), r"^[0-9a-f]{40}$")
+        self.assertEqual((batch.git_head(root), batch.git_head(root / "checkout")), (batch.git_head(work),) * 2)
+        with outside_each_work_tree(root):
+            self.assertEqual((batch.git_head(root), batch.git_head(root / "checkout")), (None, None))
 
     def test_the_build_of_a_tree_counts_and_hashes_each_change_that_is_not_the_backlog(self):
         tree = Path(tempfile.mkdtemp(prefix="t031-tree-"))
@@ -957,8 +973,9 @@ class HttpBatchTests(BenchCase):
             self.run_batch(output=output)
         self.assertIn(f"The API at {self.stub.origin} refused a read before the batch: unauthorized: The API needs a key", str(caught.exception))
         self.assertEqual((len(self.stub.creates()), output.exists()), (0, False))
-        # The harness that is not in a Git work tree needs the commit of the build.
-        with mock.patch.object(batch, "EVAL", self.root), self.assertRaises(ValueError) as caught:
+        # The harness that is not in a Git work tree needs the commit of the build. The directory of the test is
+        # outside each work tree also when `TMPDIR` is inside the work tree of another repository.
+        with outside_each_work_tree(self.root), mock.patch.object(batch, "EVAL", self.root), self.assertRaises(ValueError) as caught:
             self.run_batch(output=output, build=None)
         self.assertIn("is not a Git work tree. Give the commit of the build with --build.", str(caught.exception))
         self.assertFalse(output.exists())
