@@ -20,7 +20,7 @@ src/
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract, architecture boundary & integration tests
-scripts/           # Verify command of a tree (verify.sh) and the check of the install of production (production-install.sh)
+scripts/           # Verify command of a tree (verify.sh), the check of the install of production (production-install.sh) and the command that starts the three processes (dev.sh)
 ```
 
 ## Quickstart
@@ -137,6 +137,26 @@ DEEP_SPRINTER_API_URL=http://127.0.0.1:3001 DEEP_SPRINTER_API_KEY=<key> bun run 
 
 Open `http://127.0.0.1:3000` in a browser. The web client sends the requests of its pages to the API through its route `/api/v1`. `DEEP_SPRINTER_API_URL` is the address of the API, and `http://127.0.0.1:3001` is the default. When the API has a key, set the same key in `DEEP_SPRINTER_API_KEY`: the web client sends the key to the API. The browser needs no key. Set the two variables in the command of the web client. The web client reads no variable from the `.env` file of the root directory.
 
+### Start the three processes with one command
+
+`bun run dev` starts the API, a worker in the fixture mode and the web client in one terminal. The API needs `DATABASE_URL` and the migrations of step 5 of the quickstart. The worker uses the stored fixtures, thus the command needs no key of a provider.
+
+```bash
+bun run dev
+```
+
+The command selects a free port of the loopback interface for the API and a second free port for the web client, then prints the two addresses. The web client sends its requests to `http://127.0.0.1:<port of the API>`. When you set `HOST` to another address, set `DEEP_SPRINTER_API_URL` to the address where the web client reaches the API. The command reads the key of the API as the API reads it: the environment first, then the `.env` file of the root directory. It gives the same key to the web client.
+
+Press Ctrl+C to stop the three processes. When one process ends, the command stops the other two and ends with the status 1. To stop one process alone, for example the API, start the three processes in three terminals as the two sections above describe.
+
+Set `PORT` to select the port of the API. An empty value or `0` selects a free port. Set `WEB_PORT` to select the port of the web client.
+
+`bun run dev:api-worker` starts only the API and a worker in the fixture mode. It starts no web client:
+
+```bash
+bun run dev:api-worker
+```
+
 ### The database of the tests
 
 `bun run test` also runs `tests/persistence.test.ts`, the tests of `spikes/absurd-coordinator` and the integration tests of `tests/integration`. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
@@ -194,7 +214,7 @@ bun run --cwd web typecheck
 bun run --cwd web test
 ```
 
-The root commands `bun run typecheck` and `bun run test` run the two web commands after the root checks. Use `bun run test`, because `bun test` starts the Bun test runner and does not run the `test` script of the root package. To run the web client with the API and a worker, see [Start the API, the worker and the web client](#start-the-api-the-worker-and-the-web-client).
+The root commands `bun run typecheck` and `bun run test` run the two web commands after the root checks. Use `bun run test`, because `bun test` starts the Bun test runner and does not run the `test` script of the root package. To run the web client with the API and a worker, see [Start the three processes with one command](#start-the-three-processes-with-one-command).
 
 ## Licensing & Attribution Notice
 

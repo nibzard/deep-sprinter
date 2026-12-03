@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { DELETE, GET, OPTIONS, PATCH, POST, PUT } from './route';
+import { DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT } from './route';
 
 const site = 'http://127.0.0.1:3000';
 const originalUrl = process.env.DEEP_SPRINTER_API_URL;
@@ -84,12 +84,38 @@ test('forwards both event cursors and streams the upstream body without waiting 
   upstream!.close();
 });
 
+test('proxies only GET sources and POST cancel for a run', async () => {
+  process.env.DEEP_SPRINTER_API_URL = 'https://api.example.test';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({ data: [] }));
+  const source = context('research-runs', 'run_001', 'sources');
+  const cancel = context('research-runs', 'run_001', 'actions', 'cancel');
+  const sourcesPath = '/api/v1/research-runs/run_001/sources';
+  const cancelPath = '/api/v1/research-runs/run_001/actions/cancel';
+
+  expect((await POST(serverRequest(sourcesPath, { method: 'POST' }), source)).status).toBe(405);
+  expect((await GET(serverRequest(cancelPath), cancel)).status).toBe(405);
+  expect((await POST(serverRequest(cancelPath, { method: 'POST' }), context('research-runs', 'run_001', 'actions', 'finalize'))).status).toBe(404);
+  expect((await POST(serverRequest(cancelPath, { method: 'POST' }), context('research-runs', '..', 'actions', 'cancel'))).status).toBe(404);
+  const incoming = serverRequest(cancelPath, { method: 'POST' });
+  incoming.headers.set('Origin', 'https://other.example.test');
+  expect((await POST(incoming, cancel)).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+
+  expect((await GET(serverRequest(`${sourcesPath}?ignored=1`), source)).status).toBe(200);
+  incoming.headers.set('Origin', site);
+  expect((await POST(incoming, cancel)).status).toBe(200);
+  expect(fetch.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([
+    ['https://api.example.test/v1/research-runs/run_001/sources', 'GET'],
+    ['https://api.example.test/v1/research-runs/run_001/actions/cancel', 'POST'],
+  ]);
+});
+
 test('restricts proxied routes and cross-origin submissions and refuses upstream HTML', async () => {
   const fetch = spyOnFetch().mockImplementation(async () => new Response('<script>ignored</script>', {
     headers: { 'Content-Type': 'text/html' },
   }));
   expect((await GET(serverRequest('/api/v1/healthz'), context('healthz'))).status).toBe(404);
-  expect((await GET(serverRequest('/api/v1/research-runs'), context('research-runs'))).status).toBe(404);
+  expect((await GET(serverRequest('/api/v1/research-runs'), context('research-runs'))).status).toBe(405);
   const incoming = serverRequest('/api/v1/research-runs', { method: 'POST', headers: { Origin: 'http://evil.example:3000' } });
   expect((await POST(incoming, context('research-runs'))).status).toBe(403);
   expect(fetch).not.toHaveBeenCalled();
@@ -175,11 +201,12 @@ test.each([
   ['PATCH', PATCH, 405],
 ] as const)('checks Host for %s and preserves the allowed-host response', async (method, handler, status) => {
   const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
-  const response = handler(serverRequest('/api/v1/capabilities', { method }));
+  const response = await handler(serverRequest('/api/v1/capabilities', { method }), context('capabilities'));
   expect(response.status).toBe(status);
-  if (method === 'OPTIONS') expect(response.headers.get('Allow')).toBe('GET, HEAD, OPTIONS, POST');
+  // The header `Allow` names the methods of the path, also in the answer to OPTIONS.
+  expect(response.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
 
-  const denied = handler(serverRequest('/api/v1/capabilities', { method }, 'evil.example:3000'));
+  const denied = await handler(serverRequest('/api/v1/capabilities', { method }, 'evil.example:3000'), context('capabilities'));
   expect(denied.status).toBe(403);
   expect((await denied.json()).detail).toContain('DEEP_SPRINTER_WEB_HOSTS');
   expect(fetch).not.toHaveBeenCalled();
@@ -204,14 +231,104 @@ test('proxies the report of a run and refuses a path that is not a route of the 
     const response = await GET(serverRequest('/api/v1/research-runs/run_001/report'), context(...path));
     expect(response.status).toBe(404);
   }
-  for (const [path, segments] of [
-    ['/api/v1/capabilities', ['capabilities']],
-    ['/api/v1/research-runs/run_001', ['research-runs', 'run_001']],
-    ['/api/v1/research-runs/run_001/stream', ['research-runs', 'run_001', 'stream']],
-  ] as const) {
-    expect((await POST(serverRequest(path, { method: 'POST' }), context(...segments))).status).toBe(404);
-  }
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+const readable = [
+  ['capabilities', ['capabilities'], '/api/v1/capabilities', 'application/json'],
+  ['a run', ['research-runs', 'run_001'], '/api/v1/research-runs/run_001', 'application/json'],
+  ['the stream', ['research-runs', 'run_001', 'stream'], '/api/v1/research-runs/run_001/stream', 'text/event-stream'],
+] as const;
+const refused = (): Response => { throw new Error('The route must not call the API for this request'); };
+
+test.each(readable)('answers HEAD to %s with the status and the headers of the API and no body', async (_, segments, path, contentType) => {
+  let stopped = 0;
+  let missing = false;
+  const fetch = spyOnFetch().mockImplementation(async () => missing
+    ? new Response(JSON.stringify({ title: 'Not Found', status: 404, detail: 'This run does not exist.' }), {
+      status: 404, headers: { 'Content-Type': 'application/problem+json' },
+    })
+    : new Response(new ReadableStream<Uint8Array>({ cancel: () => { stopped += 1; } }), {
+      headers: { 'Content-Type': contentType, 'Cache-Control': 'max-age=60' },
+    }));
+
+  const head = await HEAD(serverRequest(path, { method: 'HEAD' }), context(...segments));
+  expect(fetch.mock.calls[0][1]?.method).toBe('GET');
+  expect(head.status).toBe(200);
+  expect(await head.text()).toBe('');
+  expect(head.headers.get('Content-Type')).toBe(contentType);
+  expect(head.headers.get('Cache-Control')).toBe('no-store');
+  // The route closes the body of the API at once. A stream stays open until the run ends.
+  expect(stopped).toBe(1);
+  const get = await GET(serverRequest(path), context(...segments));
+  expect(get.status).toBe(head.status);
+  expect([...get.headers]).toEqual([...head.headers]);
+  await get.body?.cancel();
+
+  missing = true;
+  const absent = await HEAD(serverRequest(path, { method: 'HEAD' }), context(...segments));
+  expect(absent.status).toBe(404);
+  expect(absent.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(await absent.text()).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+test.each(readable)('answers 405 with Allow and a problem document to a method that %s does not accept', async (_, segments, path) => {
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  for (const [handler, method] of [[POST, 'POST'], [PUT, 'PUT'], [DELETE, 'DELETE'], [PATCH, 'PATCH']] as const) {
+    const response = await handler(serverRequest(path, { method }), context(...segments));
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      type: 'about:blank', title: 'Method not allowed', status: 405, detail: 'This route accepts GET, HEAD, OPTIONS.',
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['the collection of runs', ['research-runs'], '/api/v1/research-runs'],
+  ['the cancel action', ['research-runs', 'run_001', 'actions', 'cancel'], '/api/v1/research-runs/run_001/actions/cancel'],
+] as const)('answers 405 with Allow to a read of %s', async (_, segments, path) => {
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  for (const [handler, method] of [[GET, 'GET'], [HEAD, 'HEAD'], [PUT, 'PUT'], [DELETE, 'DELETE'], [PATCH, 'PATCH']] as const) {
+    const response = await handler(serverRequest(path, { method }), context(...segments));
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('POST, OPTIONS');
+    if (method === 'HEAD') {
+      // The answer to HEAD has no body also when the route refuses the method.
+      expect(response.body).toBeNull();
+    } else {
+      expect((await response.json()).detail).toBe('This route accepts POST, OPTIONS.');
+    }
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each([
+  ...readable.map(([name, segments]) => [name, segments, 'GET, HEAD, OPTIONS'] as const),
+  ['the collection of runs', ['research-runs'], 'POST, OPTIONS'],
+  ['the cancel action', ['research-runs', 'run_001', 'actions', 'cancel'], 'POST, OPTIONS'],
+] as const)('answers OPTIONS to %s with only the methods of that path', async (_, segments, allowed) => {
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  const response = await OPTIONS(serverRequest('/api/v1/any', { method: 'OPTIONS' }), context(...segments));
+  expect(response.status).toBe(204);
+  expect(response.headers.get('Allow')).toBe(allowed);
+  expect(await response.text()).toBe('');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('answers 404 to OPTIONS for a path that is not a route of the API', async () => {
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  for (const segments of [['healthz'], ['research-runs', 'run_001', 'tokens'], ['research-runs', 'run_001', 'actions', 'finalize']]) {
+    const response = await OPTIONS(serverRequest('/api/v1/any', { method: 'OPTIONS' }), context(...segments));
+    expect(response.status).toBe(404);
+    expect(response.headers.has('Allow')).toBe(false);
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json');
+  }
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test.each(['a..b:3000', '-start.example', 'end-.example', '[abcd]'])('refuses the Host %s that is configured but not valid', async (host: string) => {
