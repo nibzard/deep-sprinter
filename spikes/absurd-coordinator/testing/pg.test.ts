@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -16,8 +16,11 @@ import {
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Transform } from "node:stream";
 import pg from "pg";
 import {
+  applyAbsurdSchema,
+  clientWithErrorListener,
   createDatabaseStatement,
   createPrivateDatabase,
   freePort,
@@ -29,13 +32,37 @@ import {
   type PrivateDatabase,
   type PrivateDatabaseOptions,
 } from "./pg";
-import { resourcePrefix, sh } from "./resources";
+import { registerCleanup, resourcePrefix, sh } from "./resources";
 
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
+/** The schema that `absurd-coordinator.test.ts` applies to its database. */
+const SCHEMA = join(import.meta.dir, "..", "schema", "absurd-0.5.1.sql");
 /** A server for the checks: the cluster of this file, or the server of `TEST_DATABASE_URL`. */
 let server: PrivateDatabase;
+/**
+ * The servers that a hook before a test replaced, because they did not answer. A replaced server can still run: the
+ * statement that tests it can get no answer in time. So the hook `afterAll` closes each of them.
+ */
+const replacedServers: PrivateDatabase[] = [];
+/**
+ * The environment of the process at the start of this file. The hook before each test puts it back.
+ */
+const ENVIRONMENT_AT_START: Record<string, string | undefined> = { ...process.env };
+/** The function `Date.now` at the start of this file. A spy that a test left behind replaces it. */
+const DATE_NOW_AT_START = Date.now;
+/**
+ * The number of times that the hook before a test put the environment back. A call of `withEnvironment` that began
+ * before the last time belongs to a test that ended, so it must not put its values back.
+ */
+let environmentResets = 0;
 /** The checks start Bun and wait for a server. */
 const SLOW = 30_000;
+/**
+ * The time that the server of this file gets to accept a connection and to answer one statement before each test.
+ * It is the time of one attempt of the helper. A server that runs answers in a few milliseconds. A server that
+ * stopped refuses the connection at once, and a server that stops gives its error at once.
+ */
+const ANSWER_MS = 2_000;
 /**
  * The time before a server that delays its answer gives it. It is longer than the 2 seconds of one attempt of the
  * helper, so at least one attempt fails before the server answers.
@@ -87,14 +114,86 @@ beforeAll(async () => {
   server = await createPrivateDatabase({ suffix: "harness" });
 }, READY_MS + limitFor(2));
 
-// One statement: `drop database if exists` at `close`.
+// One statement: `drop database if exists` at `close`. A server that a hook replaced owns a cluster, so its `close`
+// only stops that cluster.
 afterAll(async () => {
+  for (const replaced of replacedServers) await replaced.close().catch(() => undefined);
   if (server) await server.close();
 }, limitFor(1));
 
-/** Sets variables of the environment for `run`. Each value before is put back at the end. */
+/**
+ * A test that ends at its limit leaves its state behind, and the tests after it must not fail for that state.
+ *
+ * Bun 1.4.4 sends SIGTERM to each child process of this file at the limit of a test, so the cluster of `beforeAll`
+ * stops also. The body of the test goes on while the tests after it run, and no block `finally` of that test ran
+ * yet. So this hook puts back the environment and the spies, and it gives the file a server that answers. On the
+ * base revision, 5 of the 27 tests failed after one test ended at its limit, with no stall of the disk (T123,
+ * 2026-12-03).
+ *
+ * The limit has the time for the statement that tests the server, and then the time of `beforeAll`: the wait for
+ * the first connection, `initdb` and `create database`.
+ */
+beforeEach(async () => {
+  putEnvironmentBack();
+  // A test can leave a spy behind, for example a clock that runs fast. It changes the helper for the next test.
+  mock.restore();
+  if (!server) return;
+  const next = await serverThatAnswers(server);
+  if (next !== server) {
+    replacedServers.push(server);
+    server = next;
+  }
+}, ANSWER_MS + READY_MS + REAL_CLUSTER_MS + limitFor(1));
+
+/**
+ * Puts back the environment of the start of the file. Each call says that a new test began: a call of
+ * `withEnvironment` that began before the last call belongs to a test that ended.
+ */
+function putEnvironmentBack(): void {
+  environmentResets += 1;
+  for (const name of Object.keys(process.env)) {
+    if (!(name in ENVIRONMENT_AT_START)) delete process.env[name];
+  }
+  for (const [name, value] of Object.entries(ENVIRONMENT_AT_START)) process.env[name] = value;
+}
+
+/**
+ * True when the server at `adminUrl` accepts a connection and answers one statement in `ANSWER_MS`.
+ */
+async function answers(adminUrl: string): Promise<boolean> {
+  const client = clientWithErrorListener({ connectionString: adminUrl, connectionTimeoutMillis: ANSWER_MS });
+  try {
+    await client.connect();
+    await client.query("select 1");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+/**
+ * The server for the next test: `current` when it answers, or a new cluster. Only a cluster of this file stops at
+ * the limit of a test, because its supervisor is a child process of this file. A server of `TEST_DATABASE_URL` is
+ * not, so the function does not test it: when that server stopped, a new private database on it is no help.
+ *
+ * Each new cluster has a new name, so its start does not touch the directory of the cluster that stops.
+ */
+async function serverThatAnswers(current: PrivateDatabase): Promise<PrivateDatabase> {
+  if (!current.ownsServer || (await answers(current.adminUrl))) return current;
+  return createPrivateDatabase({ suffix: `harness-again-${replacedServers.length + 1}` });
+}
+
+/**
+ * Sets variables of the environment for `run`. Each value before is put back at the end.
+ *
+ * When the hook before a test puts the environment back after the call began, this call puts nothing back. It
+ * belongs to a test that ended at its limit, and the test that runs now has the environment.
+ */
 async function withEnvironment<T>(variables: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
   const before = Object.keys(variables).map((name) => [name, process.env[name]] as const);
+  const resets = environmentResets;
   for (const [name, value] of Object.entries(variables)) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -102,9 +201,12 @@ async function withEnvironment<T>(variables: Record<string, string | undefined>,
   try {
     return await run();
   } finally {
-    for (const [name, value] of before) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+    // No `return` in this block: a `return` in `finally` hides the error of `run`.
+    if (resets === environmentResets) {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   }
 }
@@ -132,9 +234,18 @@ async function withScratch(run: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
+/** A promise that the test resolves by hand. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 /** A connection to the server of this file. */
 async function withServer(run: (client: pg.Client) => Promise<void>): Promise<void> {
-  const client = new pg.Client({ connectionString: server.adminUrl, connectionTimeoutMillis: 10_000 });
+  const client = clientWithErrorListener({ connectionString: server.adminUrl, connectionTimeoutMillis: 10_000 });
   await client.connect();
   try {
     await run(client);
@@ -284,20 +395,52 @@ interface HoldingServer {
   /** The URL of the server of this file, with the port of the proxy. */
   url: string;
   /**
-   * From then on, the proxy keeps each message that a client sends to the server. It also keeps the end of the
-   * connection of a client.
+   * From then on, the proxy keeps each message that a client sends after the start of its session. So a client
+   * that connects after `hold` connects all the same. The proxy also keeps the end of the connection of a client.
    */
   hold(): void;
+  /** The number of messages and ends that the proxy keeps. */
+  held(): number;
   /** Gives the server each message and each end that the proxy kept. */
   release(): void;
+  /** Ends each connection of the proxy. A client of the proxy then sees the end of its connection. The proxy keeps nothing after that. */
+  cut(): void;
   close(): Promise<void>;
 }
 
 /**
+ * A stream between the server and a client. It calls `onReady` when the server ends the start of the session: it
+ * sends `ReadyForQuery` (`Z`) for the first time. Before that, the client and the server authenticate the session,
+ * and the client sends messages of that authentication.
+ */
+function untilFirstReadyForQuery(onReady: () => void): Transform {
+  let rest = Buffer.alloc(0);
+  let ready = false;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      this.push(chunk);
+      rest = Buffer.concat([rest, chunk]);
+      let position = 0;
+      // Each message of the server has one byte for its type and four bytes for its length, which has those four.
+      while (!ready && rest.length - position >= 5) {
+        const length = rest.readUInt32BE(position + 1) + 1;
+        if (rest.length - position < length) break;
+        position += length;
+        if (rest[position - length] === 0x5a) ready = true;
+      }
+      rest = rest.subarray(position);
+      if (ready) onReady();
+      done();
+    },
+  });
+}
+
+/**
  * A server that can hold the messages of its clients: a proxy in front of the server of this file, at a new port.
- * The server answers each client at once. After `hold`, the proxy keeps what each client sends, until `release`.
- * The server ends the session of a client when it reads the end message of that client. So a client whose end
- * message is kept has no connection in the list of its pool, but its session is open on the server.
+ * The server answers each client at once. After `hold`, the proxy keeps what each client sends after the start of
+ * its session, until `release`. The start of a session ends when the server is ready for the first query of the
+ * client. The server ends the session of a client when it reads the end message of that client. So a client whose
+ * end message is kept has no connection in the list of its pool, but its session is open on the server.
  */
 async function serverThatHoldsClientMessages(serverUrl: string): Promise<HoldingServer> {
   const target = new URL(serverUrl);
@@ -311,14 +454,18 @@ async function serverThatHoldsClientMessages(serverUrl: string): Promise<Holding
     socket.on("error", () => undefined);
     socket.on("close", () => sockets.delete(socket));
     sockets.add(socket);
+    let started = false;
     const upstream = connect({ host: target.hostname, port: Number(target.port) });
     upstream.on("close", () => sockets.delete(upstream));
     upstream.on("error", () => socket.destroy());
     sockets.add(upstream);
     const give = (forward: () => void) => (holding ? kept.push(forward) : forward());
-    socket.on("data", (chunk: Buffer) => give(() => upstream.write(chunk)));
+    socket.on("data", (chunk: Buffer) => {
+      if (started) give(() => upstream.write(chunk));
+      else upstream.write(chunk);
+    });
     socket.on("end", () => give(() => upstream.end()));
-    upstream.pipe(socket);
+    upstream.pipe(untilFirstReadyForQuery(() => (started = true))).pipe(socket);
   });
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
@@ -331,6 +478,11 @@ async function serverThatHoldsClientMessages(serverUrl: string): Promise<Holding
     hold: () => {
       holding = true;
     },
+    held: () => kept.length,
+    cut: () => {
+      kept.length = 0;
+      for (const socket of sockets) socket.destroy();
+    },
     release: () => {
       holding = false;
       for (const forward of kept.splice(0)) forward();
@@ -340,6 +492,13 @@ async function serverThatHoldsClientMessages(serverUrl: string): Promise<Holding
       await new Promise<void>((done) => proxy.close(() => done()));
     },
   };
+}
+
+/** Waits until `holding` keeps at least one message or one end of a client. */
+async function untilHeld(holding: HoldingServer): Promise<void> {
+  const until = Date.now() + SLOW;
+  while (holding.held() === 0 && Date.now() < until) await Bun.sleep(5);
+  expect(holding.held()).toBeGreaterThan(0);
 }
 
 describe("the private test database", () => {
@@ -385,7 +544,7 @@ describe("the private test database", () => {
         // The database URL is the server URL with the private database in its path.
         expect([url.username, url.host, url.pathname]).toEqual([admin.username, admin.host, `/${probe.name}`]);
         expect(await ownerComment(probe.name)).toBe(`${OWNER_PREFIX}:${resourcePrefix()}`);
-        const client = new pg.Client({ connectionString: probe.url });
+        const client = clientWithErrorListener({ connectionString: probe.url });
         await client.connect();
         try {
           expect((await client.query<{ name: string }>(`select current_database() as name`)).rows[0].name).toBe(probe.name);
@@ -474,7 +633,7 @@ describe("the private test database", () => {
         // A server that refuses the credentials is running, so the entry must report the database.
         const refusedUrl = new URL(server.adminUrl);
         refusedUrl.password = "not-the-password";
-        const refused = new pg.Client({ connectionString: refusedUrl.toString(), connectionTimeoutMillis: 10_000 });
+        const refused = clientWithErrorListener({ connectionString: refusedUrl.toString(), connectionTimeoutMillis: 10_000 });
         const refusesPassword = await refused.connect().then(
           () => false,
           (error: unknown) => (error as { code?: string }).code === "28P01",
@@ -658,6 +817,222 @@ describe("the private test database", () => {
   }, READY_MS + limitFor(3));
 });
 
+// The two tests that follow need their order, which is the order of this file. The first leaves the state of a test
+// that ended at its limit. The hook before the second must put that state back.
+/** The end of the body of the first test. The test after it calls this, and it waits for what the call returns. */
+let endOfTheBodyBefore: () => Promise<void> = async () => {};
+
+describe("the tests after a test that ends at its limit", () => {
+  test("a test that ends at its limit leaves its environment, its clock and its blocks finally behind", async () => {
+    const stateIsThere = deferred();
+    const bodyEnds = deferred();
+    // The calls of the two helpers in that test: its body waits, and no block `finally` of it ran.
+    const state = withEnvironment({ SPIKE_PG_BIN: "/of/the/test/before" }, () =>
+      withFastClock(FAST_CLOCK, async () => {
+        // The end of the body makes the blocks `finally` of the two helpers run.
+        endOfTheBodyBefore = () => {
+          bodyEnds.resolve();
+          return state;
+        };
+        stateIsThere.resolve();
+        await bodyEnds.promise;
+      }),
+    );
+    await stateIsThere.promise;
+    // The test ends here, as Bun ends a test at its limit. The state stays.
+  });
+
+  test("before each test after that, the hook puts the environment and the clock back, and the end of the body before does not undo the environment of this test", async () => {
+    expect(process.env.SPIKE_PG_BIN).toBe(ENVIRONMENT_AT_START.SPIKE_PG_BIN);
+    expect(Date.now).toBe(DATE_NOW_AT_START);
+    await withEnvironment({ SPIKE_PG_BIN: "/of/the/test/now" }, async () => {
+      // The body of the test before gets its turn again now, and its blocks `finally` run.
+      await endOfTheBodyBefore();
+      expect(process.env.SPIKE_PG_BIN).toBe("/of/the/test/now");
+      expect(Date.now).toBe(DATE_NOW_AT_START);
+    });
+    expect(process.env.SPIKE_PG_BIN).toBe(ENVIRONMENT_AT_START.SPIKE_PG_BIN);
+  });
+
+  // The limit has the time of the hook before a test: the statement that tests the server, and then the start of a
+  // cluster with its statement.
+  test("the hook before a test keeps the server that answers, and it gives a new server for a cluster of this file that stopped", async () => {
+    expect(await serverThatAnswers(server)).toBe(server);
+    // Nothing listens at the port of a cluster that stopped. Only a cluster of this file can stop at the limit of
+    // a test, so the server that stopped owns one.
+    const stopped: PrivateDatabase = {
+      ...server,
+      adminUrl: `postgresql://postgres@127.0.0.1:${await freePort()}/postgres`,
+      ownsServer: true,
+    };
+    const next = await serverThatAnswers(stopped);
+    try {
+      expect(next).not.toBe(stopped);
+      // The new server has a new name. It is of the same kind as the server of this file: a cluster, or a database.
+      expect([next.name === server.name, next.ownsServer === server.ownsServer]).toEqual([false, true]);
+      expect(await answers(next.adminUrl)).toBe(true);
+    } finally {
+      // `stopped` is a copy of the server of this file, so its `close` must not run here.
+      if (next !== stopped) await next.close();
+    }
+  }, ANSWER_MS + READY_MS + REAL_CLUSTER_MS + limitFor(1));
+
+  // The five tests that follow end the connection of a client while a statement runs. The stop of a cluster does the
+  // same to its clients: a client can see the end of its connection with no error message of the server before it.
+  // `pg` gives an error to the statement, and the client emits the same error. A client with no listener for `error`
+  // throws then, and Bun fails the test that runs at that moment.
+
+  test("a client with a listener for error gives the error of the connection that ended to the statement that ran, and to nobody else", async () => {
+    const holding = await serverThatHoldsClientMessages(server.url);
+    try {
+      const client = clientWithErrorListener({ connectionString: holding.url });
+      await client.connect();
+      holding.hold();
+      const statement = client.query("select pg_sleep(30)");
+      await untilHeld(holding);
+      holding.cut();
+      await expect(statement).rejects.toThrow("Connection terminated unexpectedly");
+      await client.end();
+    } finally {
+      await holding.close();
+    }
+  }, SLOW);
+
+  // The limit has `READY_MS` for the wait of the helper. The statement that the proxy keeps never reaches the server.
+  test("when the server ends the connection while the helper creates a database, the helper gives the error to the caller and makes no database", async () => {
+    const holding = await serverThatHoldsClientMessages(server.adminUrl);
+    try {
+      await withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          holding.hold();
+          const creating = attempt({ serverUrl: holding.url, suffix: "cut-create" });
+          await untilHeld(holding);
+          holding.cut();
+          const outcome = await creating;
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toBe("Connection terminated unexpectedly");
+          expect(await ownerComment(`${resourcePrefix()}_cut-create`)).toBeNull();
+        }),
+      );
+    } finally {
+      await holding.close();
+    }
+  }, READY_MS + SLOW);
+
+  // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and `drop
+  // database` at the second `close`. The first `close` sends no statement to the server.
+  test("when the server ends the connection while close drops the database, close reports the error and the database stays", async () => {
+    const holding = await serverThatHoldsClientMessages(server.adminUrl);
+    try {
+      await withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          const probe = await createPrivateDatabase({ serverUrl: holding.url, suffix: "cut-close" });
+          const report = spyOn(console, "error").mockImplementation(() => undefined);
+          try {
+            holding.hold();
+            const closing = probe.close();
+            await untilHeld(holding);
+            holding.cut();
+            await closing;
+            expect(report).toHaveBeenCalledTimes(1);
+            expect(report.mock.calls[0][0]).toBe(`cannot drop ${probe.name}: Error: Connection terminated unexpectedly`);
+          } finally {
+            report.mockRestore();
+            holding.release();
+            await probe.close();
+          }
+        }),
+      );
+    } finally {
+      await holding.close();
+    }
+  }, READY_MS + limitFor(3));
+
+  // Two statements: `create database` and `drop database` at `close`.
+  test("when the server ends the connection while the helper applies the schema, the helper gives the error to the caller", async () => {
+    const holding = await serverThatHoldsClientMessages(server.adminUrl);
+    try {
+      await withScratch((dir) =>
+        withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: join(dir, "cleanup.sh") }, async () => {
+          const probe = await createPrivateDatabase({ serverUrl: server.adminUrl, suffix: "cut-schema" });
+          try {
+            const url = new URL(probe.url);
+            url.port = new URL(holding.url).port;
+            holding.hold();
+            const applying = applyAbsurdSchema({ ...probe, url: url.toString() }, SCHEMA);
+            await untilHeld(holding);
+            holding.cut();
+            await expect(applying).rejects.toThrow("Connection terminated unexpectedly");
+          } finally {
+            holding.release();
+            await probe.close();
+          }
+        }),
+      );
+    } finally {
+      await holding.close();
+    }
+  }, READY_MS + limitFor(2));
+
+  // Two statements: `create database` and `drop database` at `close`. The statement of the entry never reaches the
+  // server.
+  test("the entry of the cleanup passes at once and prints nothing when the server ends its connection", async () => {
+    const holding = await serverThatHoldsClientMessages(server.adminUrl);
+    try {
+      await withScratch(async (dir) => {
+        const probe = await createPrivateDatabase({ serverUrl: server.adminUrl, suffix: "cut-entry" });
+        try {
+          const bin = toolsWithoutPsql(join(dir, "bin"));
+          holding.hold();
+          const entry = runWithoutPsql(
+            [
+              "bun",
+              "run",
+              DROP_ENTRY,
+              "--server",
+              holding.url,
+              "--database",
+              probe.name,
+              "--owner",
+              `${OWNER_PREFIX}:${resourcePrefix()}`,
+            ],
+            bin,
+          );
+          await untilHeld(holding);
+          holding.cut();
+          // The error has no code of the server, so the entry treats the server as one that stopped. The block of the
+          // cleanup passes.
+          expect(await entry).toEqual({ code: 0, output: "" });
+        } finally {
+          holding.release();
+          await probe.close();
+        }
+      });
+    } finally {
+      await holding.close();
+    }
+  }, READY_MS + limitFor(2));
+
+  test("registerCleanup makes the directory of a new cleanup file, and it refuses a cleanup file that is gone", async () => {
+    await withScratch(async (dir) => {
+      const file = join(dir, "made", "cleanup.sh");
+      await withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: file }, async () => {
+        registerCleanup("first", "true");
+        registerCleanup("first", "true");
+        expect(readFileSync(file, "utf8").match(/# BEGIN first/g)).toHaveLength(1);
+        // The directory of the file is gone, as it is after a test ended at its limit: a rule removed it, and the
+        // variable of the environment still names the file in it. A new directory would keep each block that
+        // follows, and no rule could remove it.
+        rmSync(dirname(file), { recursive: true });
+        expect(() => registerCleanup("second", "true")).toThrow(
+          `The cleanup file ${file} is gone, so the cleanup of second is not registered.`,
+        );
+        expect(existsSync(dirname(file))).toBe(false);
+      });
+    });
+  });
+});
+
 /** True when the machine has the PostgreSQL server binaries for a new cluster. */
 const HAS_SERVER_BINARIES = postgresBinDir() !== null;
 
@@ -735,7 +1110,7 @@ interface ClusterState {
 
 /** Reads the state of the cluster at `url` through one connection. */
 async function readClusterState(url: string): Promise<ClusterState> {
-  const client = new pg.Client({ connectionString: url });
+  const client = clientWithErrorListener({ connectionString: url });
   await client.connect();
   try {
     const server = (
