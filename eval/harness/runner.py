@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 import time
 
-from . import batch, client as client_module, grading, legacy
+from . import batch, client as client_module, grading, judges, legacy
 from .budget import MICRO_USD, RESEARCH, BatchBudget, to_micro
 from .client import ApiProblem, ApiTransportError, Client, TERMINAL_STATUSES
 
@@ -63,6 +63,7 @@ class HttpOptions:
     depth: str = "quick"
     optimize_for: str = "balanced"
     writer_mode: str = "default"
+    sota_writer_label: str | None = None
     max_cost_usd: float | None = None
     max_wall_clock_ms: int | None = None
     budget_usd: float = batch.DEFAULT_BUDGET_USD
@@ -114,6 +115,10 @@ def check_options(options: HttpOptions) -> None:
         raise ValueError(f"optimize_for must be one of {', '.join(OPTIMIZE_FOR)}.")
     if options.writer_mode not in WRITER_MODES:
         raise ValueError(f"writer_mode must be one of {', '.join(WRITER_MODES)}.")
+    if options.writer_mode == "sota" and not (options.sota_writer_label or "").strip():
+        # `/v1/capabilities` names the default writer only. Without the label of the frontier writer, no later
+        # comparison can state whether the judge is of another family than that writer.
+        raise ValueError("--writer-mode sota needs --sota-writer-label: the model that writes the reports.")
     if not options.retrieval.strip():
         raise ValueError("State the retrieval conditions of the batch in --retrieval.")
     if options.concurrency < 1:
@@ -520,6 +525,7 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
         document = client.openapi()
     except (ApiProblem, ApiTransportError):
         document = None
+    label = options.sota_writer_label.strip() if options.writer_mode == "sota" else plan.capabilities.get("defaultWriterLabel")
     return {
         "version": batch.VERSION,
         "kind": "http",
@@ -538,7 +544,10 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
         "depth": plan.depth,
         "optimize_for": plan.optimize_for,
         "writer_mode": plan.writer_mode,
-        "writer_label": plan.capabilities.get("defaultWriterLabel"),
+        # The model that writes the reports: the frontier writer in the mode `sota`, and the research model otherwise.
+        # A comparison needs the family of that model (spec.md §13.3).
+        "writer_label": label,
+        "writer_family": judges.family_of(label, judges.Registry()),
         "limits": {"max_cost_usd": plan.max_cost_usd, "max_wall_clock_ms": plan.max_wall_clock_ms},
         "ceiling_limits": plan.capabilities["limits"][plan.mode],
         "request": plan.request("<the prompt of the task>"),

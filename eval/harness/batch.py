@@ -30,6 +30,8 @@ DEFAULT_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
 DEFAULT_OUTPUT = EVAL / "out" / "bench"
 """ The budget of a routine candidate run (spec.md §13.3). """
 DEFAULT_BUDGET_USD = 6.0
+""" What that budget leaves for grading and for the remaining charges. It is the budget of a batch that only grades. """
+GRADING_ALLOWANCE_USD = 1.80
 
 VERSION = 1
 RUN_FILE = "run.json"
@@ -148,6 +150,21 @@ def tasks_of(manifest_path, cache_dir, limit: int | None = None):
     for _, _, task in selected:
         file_name(task.id)
     return manifest, hashlib.sha256(data).hexdigest(), selected
+
+
+def tasks_of_run(run: dict, manifest_path, cache_dir, limit: int | None = None):
+    """
+    The tasks of the batch that `run` records, read again from a manifest. The record of a batch states the digest of
+    its manifest and its tasks. The manifest and the limit must give the same tasks.
+    """
+    manifest, sha256, entries = tasks_of(manifest_path, cache_dir, limit)
+    stated = [(item["benchmark"], item["id"]) for item in run["tasks"]]
+    if run["manifest"]["sha256"] != sha256 or stated != [(benchmark, task.id) for benchmark, _, task in entries]:
+        raise ValueError(
+            f"{manifest_path} with --limit {limit} does not give the tasks of the batch {run['batch_id']}. "
+            "Pass the manifest and the limit of that batch."
+        )
+    return entries
 
 
 def prepare_output(path, *, resume: bool = False) -> Path:
