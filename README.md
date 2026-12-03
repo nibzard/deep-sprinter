@@ -126,6 +126,24 @@ A run that a client creates starts at once: the API puts the first task of the r
 
 A proxy or a load balancer in front of the API must not buffer `text/event-stream`. `X-Accel-Buffering: no` is the switch of nginx, and the API sends this header with each stream. The proxy must also have a timeout of inactivity above 5 seconds, because the API sends a heartbeat after 5 seconds without an event.
 
+### Limit variables of a run
+
+The build of Milestone 1 enforces three limit variables for each mode, `fast` and `deep`. `<MODE>` is `FAST` or `DEEP` in the name of a variable:
+
+- `RESEARCH_<MODE>_MAX_COST_USD` is the most that one run spends, in dollars.
+- `RESEARCH_<MODE>_WALL_CLOCK_MS` is the time of one run, from its creation, in milliseconds.
+- `RESEARCH_<MODE>_EVIDENCE_DEADLINE_MS` is the latest time at which the research of a run stops, in milliseconds from its creation.
+
+The values in `.env.example` are the values of the presets. The six variables work in this way:
+
+1. The API reads them at its start, from its environment. Set them in the environment of the API. The worker reads none of them, because each run has its limits in its configuration.
+2. A cost is digits, with an optional decimal part. A duration is digits only. Each must be above 0. A different value stops the API at its start, and the message names the variable. An empty variable or a missing variable leaves the value of the preset.
+3. `GET /v1/capabilities` publishes the limits in `limits.fast` and `limits.deep`.
+4. The API seals the limits into each new run. A request can lower a limit with `harness.maxCostUsd`, `harness.maxWallClockMs` or `harness.researchDeadlineMs`. A request cannot raise a limit above the value of the deployment.
+5. The worker enforces the limits of the run. The budget refuses a provider call that needs more spend than the run has left. The research stops at its deadline. A run with no final report at the end of its wall clock fails with the stop reason `deadline`.
+
+The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_PROVIDER`, `DECISION_MODEL`, `TYPESAFE_API_KEY` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it.
+
 ### Start the API, the worker and the web client
 
 Start the API and the worker as in the section above. Then start the web client in a third terminal:
