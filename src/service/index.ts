@@ -11,7 +11,7 @@ import type {
   SourceSnapshot,
   VerdictInput,
 } from '../research/evidence/index';
-import type { ReportArtifact, ReportDraft, VerificationStatus } from '../research/reports/index';
+import type { ClaimPass, ReportArtifact, ReportDraft, UnsupportedClaim, VerificationStatus } from '../research/reports/index';
 import type {
   ApiDepth,
   DossierStopReason,
@@ -296,6 +296,20 @@ export interface WriterReportInput {
   artifact: ReportArtifact;
 }
 
+/** The result of the pass of the claims of a draft, for the verification of the report. */
+export interface ClaimPassInput {
+  /** The version of the draft that the pass read. */
+  version: number;
+  /** The text of the draft with the controlled patches of the pass. It is the text of the draft when the pass patched nothing. */
+  text: string;
+  /** The claims that the pass found, for the section of the caveats of the report. */
+  unsupported: readonly UnsupportedClaim[];
+  /** The judgment of each statement that the pass checked, and the latency of the pass. */
+  claims: ClaimPass;
+  /** The record of the task that did the pass. It names the record when the report gets a new version. */
+  taskKey: string;
+}
+
 /**
  * The operations of the coordinator and of the workers (spec.md §9: "Workers use application operations for task
  * completion, evidence freeze and report verification"). They have no owner, because the worker acts for the system.
@@ -383,8 +397,14 @@ export interface ResearchOperations {
    * Checks the citations of the latest draft against the frozen dossier, builds the report artifact and stores it with
    * its event `report.completed`, in one transaction. A draft that already has the report of its version gives that
    * report, so a second delivery changes nothing.
+   *
+   * With `input`, the pass of the claims of `research.verify` ended: the result goes with the draft of its version. A
+   * draft that has no report gets the artifact of its version. When the pass changes the text or the verification
+   * status of a report that exists, the report gets a new version: `report.started` names it, its chunks and its
+   * `report.completed` follow. It refuses with `conflict` (`path` is `LATE_DELIVERY`) when the record of the task
+   * ended, and with `conflict` when the draft of `input.version` is no longer the latest draft.
    */
-  verifyReport(runId: Id): Promise<ReportArtifact>;
+  verifyReport(runId: Id, input?: ClaimPassInput): Promise<ReportArtifact>;
 }
 
 export {

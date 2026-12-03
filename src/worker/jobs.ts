@@ -12,7 +12,7 @@ import {
   type SourceCapture,
   type SourceSnapshot,
 } from '../research/evidence/index';
-import type { ReportChunk } from '../research/reports/index';
+import { buildReportArtifact, frameFromDossier, type ReportArtifact, type ReportChunk } from '../research/reports/index';
 import {
   PLAN_CAPS,
   cappedPlan,
@@ -58,6 +58,7 @@ import {
 import type { GenerationModel } from '../providers/generation/index';
 import type { JobTaskType } from './keys';
 import { classifyIntake, rateGapBatch, type WorkerDecisions } from './decisions';
+import { checkClaims, claimPassSummary, type CheckedDraft, type ClaimPassWork } from './report-verification';
 import { isVerificationTask, verifyEvidence, type ReviewFlag } from './verification';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
@@ -119,6 +120,8 @@ const COMPARED_CLAIMS = 200;
 const REPORT_DELTA_BATCH_MS = 100;
 /** The largest number of code points of the text of one batch of `report.delta`. */
 const REPORT_DELTA_BATCH_CHARS = 16_000;
+/** The time that the run needs after a call of the writer for a repair, to check and to store the report before its wall clock ends. */
+const REPAIR_MARGIN_MS = 2_000;
 
 /** The identifier of the branch of the speculative search of a run (spec.md §4.2). */
 export const SPECULATIVE_BRANCH_ID = 'speculative';
@@ -775,11 +778,113 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
   };
 };
 
-/** The verification: the service checks the citations of the latest draft and stores the report with its event. */
-const verifyJob: Job = async ({ run, operations, call, now }) => {
+/**
+ * The verification of the report (spec.md §5.3, §7.3): the checks of the claims of the latest draft, with one repair
+ * of the writer or with a controlled patch.
+ *
+ * - The pass of the claims (`checkClaims`) starts from the draft and from the result of its citation checks. It
+ *   screens the statements of the material claims, sends the ones that the screening did not settle to the research
+ *   model, and patches the text.
+ * - A process without an entailment screening of a citation makes the citation checks of the report domain only.
+ * - A statement that the checks found gets one repair when the time allows and the draft came from a writer: a new
+ *   call of the writer with the statements that the checks found. The writer streams the next version of the draft,
+ *   and the pass reads that version. A repair that fails changes nothing: the pass ends with the patch of the first
+ *   draft.
+ * - The service stores the result. The report gets a new version when the pass changed its text or its status.
+ *
+ * A refusal of the budget of the run is the outcome of the task, and the coordinator fails the run with the stop
+ * reason of that limit.
+ */
+const verifyJob: Job = async ({ run, task, operations, providers, call, now }) => {
   if (now() >= call().deadlineMs) throw new ServiceError('report_refused', 'The time limit for verification passed.');
-  const report = await operations.verifyReport(run.id);
-  return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
+  const { decisions, judge, writers } = providers;
+  if (decisions?.checkCitations === undefined && decisions?.checkCitation === undefined) {
+    const report = await operations.verifyReport(run.id);
+    return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
+  }
+  const { ledger, draft, report, synthesisStartedAt } = await operations.loadRun(run.id);
+  const dossier = ledger?.dossier;
+  if (draft === null || dossier === undefined) {
+    throw new ServiceError('conflict', `Run "${run.id}" has no draft of the report, so there is nothing to verify.`);
+  }
+  const outcomeOf = (stored: ReportArtifact, claims: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => ({
+    artifactId: stored.id,
+    version: stored.version,
+    verificationStatus: stored.verificationStatus,
+    revised: stored.revised,
+    claims,
+  });
+  // A delivery that comes after another delivery of the record ended gives the report that it stored.
+  if (draft.verification?.status === 'finished' && draft.verification.claims !== undefined && report !== null) return outcomeOf(report, { stored: true });
+
+  // The report domain gives no artifact for a draft with an unknown citation or with an address of no captured source.
+  // That is an error before the pass: no provider reads that draft.
+  const before = buildReportArtifact(draft, frameFromDossier(dossier), { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() });
+  if (!before.success) throw new ServiceError('report_refused', before.error.message, { path: before.error.code });
+
+  const verificationStartedAt = now();
+  const passWork: ClaimPassWork = { dossier, decisions, judge, call, now };
+  const checked = await checkClaims(passWork, draft);
+  const summaryOf = (result: CheckedDraft, repaired: boolean): Readonly<Record<string, unknown>> =>
+    claimPassSummary(result, { repaired, verificationLatencyMs: now() - verificationStartedAt });
+
+  /** `true` when the wall clock of the run admits one more call of the writer and the checks of the draft that it writes. */
+  const timeForRepair = async (): Promise<boolean> => {
+    // The time of the call that wrote the draft runs from the start of its version to its last chunk.
+    const started = await operations.lastEvent(run.id, ['report.started']);
+    const last = await operations.lastEvent(run.id, ['report.delta']);
+    if (started?.type !== 'report.started' || last?.type !== 'report.delta' || started.version !== draft.version || last.version !== draft.version) return false;
+    const writingMs = Date.parse(last.createdAt) - Date.parse(started.createdAt);
+    return writingMs > 0 && now() + writingMs + checked.pass.latencyMs + REPAIR_MARGIN_MS <= finalizationDeadlineOf(run, synthesisStartedAt);
+  };
+
+  /** One repair: the writer streams the next version of the draft, the pass reads it, and the service stores its report. */
+  const repair = async (reportWriters: ReportWriters): Promise<{ readonly checked: CheckedDraft; readonly stored: ReportArtifact }> => {
+    const writer = selectReportWriter(reportWriters, run.configuration.writer);
+    const version = await operations.startReportDraft(run.id, { version: draft.version + 1, taskKey: task.taskKey });
+    const deltas = new ReportDeltas((events) => operations.publishEvents(run.id, events), REPORT_DELTA_BATCH_MS, REPORT_DELTA_BATCH_CHARS);
+    const written = await writeReport({
+      writer: storableWriter(writer),
+      dossier,
+      // A new context of a call. Its deadline is the wall clock that remains for the run.
+      context: call(),
+      draft: { mode: run.request.mode, version, repair: checked.found.map(({ text }) => text) },
+      identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
+      onChunk: deltas.push,
+    });
+    await deltas.close();
+    if (!written.success) {
+      throw written.error instanceof ProviderError ? written.error : new ServiceError('report_refused', written.error.message, { path: written.error.code });
+    }
+    if (written.value.draft.completion !== 'complete') {
+      throw new ServiceError('report_refused', 'The repair of the report writer stopped before the end of its text.');
+    }
+    const repaired = await checkClaims(passWork, written.value.draft);
+    const artifact = buildReportArtifact(repaired.draft, frameFromDossier(dossier), { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() });
+    if (!artifact.success) throw new ServiceError('report_refused', artifact.error.message, { path: artifact.error.code });
+    return { checked: repaired, stored: await operations.storeWriterReport(run.id, { draft: repaired.draft, artifact: artifact.value }) };
+  };
+
+  if (writers !== null && draft.origin === 'writer' && checked.found.length > 0 && (await timeForRepair())) {
+    try {
+      const repaired = await repair(writers);
+      return outcomeOf(repaired.stored, summaryOf(repaired.checked, true));
+    } catch (error) {
+      // The repair is one attempt (spec.md §7.3): a writer that failed leaves the first draft to the patch. A newer
+      // delivery of the record that superseded this one, a cancelled run, or an error with no type of the application
+      // ends the job.
+      if (isSuperseded(error) || (error instanceof ProviderError && error.code === 'cancelled')) throw error;
+      if (!(error instanceof ProviderError || error instanceof ServiceError)) throw error;
+    }
+  }
+  const stored = await operations.verifyReport(run.id, {
+    version: draft.version,
+    text: checked.result.text,
+    unsupported: checked.result.unsupported,
+    claims: checked.pass,
+    taskKey: task.taskKey,
+  });
+  return outcomeOf(stored, summaryOf(checked, false));
 };
 
 const JOBS: Readonly<Record<JobTaskType, Job>> = {
@@ -804,10 +909,7 @@ function outcomeOf(task: StoredTask): TaskOutcome {
   return { ok: false, error: task.error ?? { code: task.state } };
 }
 
-function isBudgetRefusal(error: unknown): boolean {
-  return error instanceof ProviderError && error.code === 'ledger_unavailable' &&
-    error.cause instanceof ProviderError && error.cause.detail === 'run_budget';
-}
+const isBudgetRefusal = (error: unknown): boolean => error instanceof ProviderError && error.budgetRefused;
 
 /**
  * The outcome of a failure. The record keeps codes and locations. It keeps no text of an answer of a provider.

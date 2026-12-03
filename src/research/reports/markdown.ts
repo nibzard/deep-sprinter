@@ -54,6 +54,16 @@ function scanLines(text: string): { readonly lines: readonly Line[]; readonly op
   return { lines, openFence: open };
 }
 
+/** For each line of a Markdown text: `true` when the line is a part of a code block. The two fences are parts of the code block. */
+export function codeBlockLines(text: string): boolean[] {
+  return scanLines(text).lines.map((line) => line.inCode);
+}
+
+/** The positions of the inline code of one line, as `[start, end)` in the line. */
+export function inlineCodeSpans(line: string): [number, number][] {
+  return [...line.matchAll(INLINE_CODE)].map((match) => [match.index, match.index + match[0].length]);
+}
+
 /** Finds the ATX headings of a Markdown text and says whether a code block stays open at its end. */
 export function outline(text: string): Outline {
   const { lines, openFence } = scanLines(text);

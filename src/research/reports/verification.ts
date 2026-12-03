@@ -18,7 +18,7 @@ export function withVerification(draft: ReportDraft, result: VerificationResult)
  * The result of the citation checks of the text of a draft. The pass of `research.verify` starts from these checks and
  * adds the claims that it finds unsupported.
  */
-export function citationVerification(draft: ReportDraft, sources: readonly ReportSource[]): VerificationResult {
+export function citationVerification(draft: ReportDraft, sources: readonly ReportSource[]): FinishedVerification {
   return {
     status: 'finished',
     text: draft.text,
@@ -32,19 +32,36 @@ export function unresolvedMaterialClaims(result: FinishedVerification): readonly
   return result.unsupported.filter((claim) => claim.material && !claim.resolved);
 }
 
+/** The claims of the executive summary that the pass hedged or removed. A patch of one of them changes a conclusion of the report. */
+export function changedConclusions(result: FinishedVerification): readonly UnsupportedClaim[] {
+  return result.unsupported.filter((claim) => claim.conclusion === true && claim.resolved);
+}
+
+/**
+ * The claims of a finished result that make its report `partial` (spec.md §7.3): a material claim that the pass did
+ * not hedge or remove, and a conclusion of the executive summary that the pass changed.
+ */
+export function blockingClaims(result: FinishedVerification): readonly UnsupportedClaim[] {
+  return result.unsupported.filter((claim) => (claim.material && !claim.resolved) || claim.conclusion === true);
+}
+
 /**
  * The verification status of a draft (spec.md §5.3, §7.3). The status is a function of the result and of the completion
  * of the text, so a draft is `verified` only when all these hold:
  * - the verification result is finished;
- * - no material unsupported claim stays open;
+ * - no material claim that the pass did not hedge or remove stays open, and the pass changed no conclusion of the
+ *   executive summary;
  * - each citation resolves;
  * - the text is complete.
+ *
+ * A claim that the pass hedged or removed in another section does not block verification: the text qualifies the
+ * statement where it stands.
  */
 export function verificationStatus(draft: ReportDraft): ReportVerificationStatus {
   const result = draft.verification;
   // A value that is not a known result is not a verification.
   if (result?.status !== 'finished') return result?.status === 'pending' ? 'pending' : 'unverified';
-  if (result.unknownCitations.length > 0 || unresolvedMaterialClaims(result).length > 0) return 'partial';
+  if (result.unknownCitations.length > 0 || blockingClaims(result).length > 0) return 'partial';
   return draft.completion === 'complete' ? 'verified' : 'partial';
 }
 

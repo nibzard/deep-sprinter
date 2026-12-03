@@ -233,6 +233,12 @@ export interface WriterDraft {
   readonly mode: ResearchMode;
   /** The number of the draft. A retry of the writer starts the next number. */
   readonly version: number;
+  /**
+   * The statements of the draft before this one that the checks of the claims found unsupported or contradicted. The
+   * writer then writes the report again (spec.md §7.3): it states each point only when a passage of the context
+   * supports it. Absent for a draft that is no repair.
+   */
+  readonly repair?: readonly string[];
 }
 
 /**

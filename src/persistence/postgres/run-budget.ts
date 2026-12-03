@@ -27,18 +27,31 @@ type AdmissionRow = RunRow & { attempts: AttemptRow[] };
 const sent = (attempt: ProviderAttempt): boolean => attempt.status !== 'failed' || attempt.error?.sent !== false;
 
 /**
+ * Where a call spends the limit of the run.
+ * - `search` and `research`: a call of the research. It leaves the reserve of the writer and of the verification.
+ * - `writer`: the call that writes the report. The writer and the verification share their reserve, so a writer that
+ *   reserves more than its part has the limit of the run as its only bound.
+ * - `check`: a call that checks the claims of the report. It spends the reserve of the verification and protects
+ *   nothing after it: the pass stops at the first refusal, and the statements that it did not check stay unsettled.
+ * - `repair`: a new call of the writer for a repair. It leaves the reserve of the verification whole, for the checks
+ *   of the draft that it writes.
+ */
+type Stage = 'search' | 'research' | 'writer' | 'check' | 'repair';
+
+/**
  * `true` when the limit of the run admits a call that reserves `cost`. Recorded charges, estimates, uncertain charges
  * and the reservations of the calls in flight count as spend. The research leaves the reserve of the selected writer
- * and of the verification. The writer and the verification share that reserve, so a writer that reserves more than its
- * part has the limit of the run as its only bound. The searches count the calls in flight, and a call that ended
- * before its request left the process counts no search.
+ * and of the verification. The searches count the calls in flight, and a call that ended before its request left the
+ * process counts no search.
  */
-function fits(attempts: readonly ProviderAttempt[], run: ResearchRun, cost: number, stage: 'search' | 'research' | 'writer'): boolean {
+function fits(attempts: readonly ProviderAttempt[], run: ResearchRun, cost: number, stage: Stage): boolean {
   const usage = usageTotalsOf(attempts);
   const { writerCostUsd, verificationCostUsd } = finalizationReserveOf(run);
   const limit = usdToMicroUsd(run.configuration.limits.maxCostUsd);
   const used = usage.reportedCostMicroUsd + usage.estimatedCostMicroUsd + usage.uncertainCostMicroUsd + usage.pendingReservationMicroUsd;
-  const protectedCost = stage === 'writer' ? 0 : usdToMicroUsd(writerCostUsd) + usdToMicroUsd(verificationCostUsd);
+  const protectedCost = stage === 'writer' || stage === 'check' ? 0
+    : stage === 'repair' ? usdToMicroUsd(verificationCostUsd)
+    : usdToMicroUsd(writerCostUsd) + usdToMicroUsd(verificationCostUsd);
   if (stage === 'search') {
     const requests = attempts.reduce((count, attempt) => count + (attempt.operation === 'search' && sent(attempt) ? attempt.reservation.requests : 0), 0);
     if (requests >= run.configuration.limits.maxSearchRequests) return false;
@@ -104,6 +117,15 @@ export function budgetedProviderAttempts(store: PostgresStore, now: () => number
         if (claimed !== null) return claimed;
         if (await tx.providerAttempts.hasSearchReservation(input.runId, input.reservationId) ||
             !fits(attempts, run, input.reservation.costMicroUsd, 'search')) throw refusal(input);
+        return tx.providerAttempts.startAttempt(input);
+      }
+      if (run.status === 'verifying') {
+        // The checks of the claims of the report (spec.md §5.3): the screening of the decision provider and the
+        // escalation to the research model read the reserve of the verification. A new call of the writer is the
+        // targeted repair of a statement that the checks found. Each other operation is a call of the research.
+        const check = input.operation === 'judge' || input.operation === 'analyze';
+        if (!check && input.operation !== 'synthesize') throw refusal(input);
+        if (!fits(attempts, run, input.reservation.costMicroUsd, check ? 'check' : 'repair')) throw refusal(input);
         return tx.providerAttempts.startAttempt(input);
       }
       const writer = input.operation === 'synthesize';

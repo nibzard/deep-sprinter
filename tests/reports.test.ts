@@ -1850,7 +1850,7 @@ describe('module boundary', () => {
   );
 
   test('the report domain has the expected files', () => {
-    expect(files.sort()).toEqual(['artifact.ts', 'citations.ts', 'drafts.ts', 'fallback.ts', 'index.ts', 'markdown.ts', 'types.ts', 'verification.ts']);
+    expect(files.sort()).toEqual(['artifact.ts', 'citations.ts', 'claims.ts', 'drafts.ts', 'fallback.ts', 'index.ts', 'markdown.ts', 'types.ts', 'verification.ts']);
     expect(imports.length).toBeGreaterThanOrEqual(12);
   });
 

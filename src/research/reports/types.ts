@@ -1,3 +1,4 @@
+import type { JudgmentSource } from '../evidence/index';
 import type { Id, ISODateTime, RunStopReason } from '../runs/index';
 
 /** The verification status of a persisted report in the `/v1` contract (spec.md §8.2, §8.3). */
@@ -58,16 +59,66 @@ export interface ReportDraft {
   readonly verification?: VerificationResult;
 }
 
-/** A claim that the verification pass found unsupported or contradicted. */
+/** A claim that the verification pass found unsupported, contradicted or unsettled. */
 export interface UnsupportedClaim {
   /** The claim as the pass extracted it from the draft. */
   readonly text: string;
-  /** `unsupported`: the cited passages do not support the claim. `contradicted`: a cited passage contradicts the claim. */
-  readonly relation: 'unsupported' | 'contradicted';
+  /**
+   * `unsupported`: the cited passages do not support the claim. `contradicted`: a cited passage contradicts the claim.
+   * `unsettled`: no judgment settled the claim, because a limit or a failed provider stopped its check.
+   */
+  readonly relation: 'unsupported' | 'contradicted' | 'unsettled';
   /** A material claim changes an answer or a conclusion of the report. */
   readonly material: boolean;
   /** The pass hedged or removed the claim in the text that it checked. */
   readonly resolved: boolean;
+  /**
+   * `true` when the claim is a statement of the executive summary. A patch of the claim then changes a conclusion of
+   * the report, and the report is `partial` (spec.md §7.3).
+   */
+  readonly conclusion?: boolean;
+}
+
+/** What a statement of a draft states. `single`: it cites one source and states no calculation. `synthesis`: it cites more than one source. `calculated`: it states the output of a calculation of the dossier. */
+export type StatementKind = 'single' | 'synthesis' | 'calculated';
+
+/** A statement of a draft with the citations that follow it. */
+export interface DraftStatement {
+  /** The statement without its citations and without the other text of its sentence. */
+  readonly text: string;
+  /** The citations of the statement, each once, in the order of their appearance. */
+  readonly citations: readonly string[];
+  readonly kind: StatementKind;
+  /** `true` when a line of the statement is in the executive summary or in the direct answer. */
+  readonly material: boolean;
+  /** `true` when a line of the statement is in the executive summary. */
+  readonly conclusion: boolean;
+}
+
+/** What the checks of the claims state about a statement of a draft. `unsettled`: no judgment settled it. */
+export type ClaimVerdict = 'supported' | 'unsupported' | 'contradicted' | 'unsettled';
+
+/** The judgment of one statement of a draft. */
+export interface StatementJudgment extends DraftStatement {
+  /** Where the judgment comes from: the decision provider, a rule in code, the research model, or no one. */
+  readonly source: JudgmentSource;
+  /** `entailed` or `not_entailed` by the judge that settled the statement. `skipped` when no one judged it. */
+  readonly label: 'entailed' | 'not_entailed' | 'skipped';
+  /** `false` when the judge states no calibrated strength for its label. */
+  readonly certain: boolean;
+  readonly verdict: ClaimVerdict;
+}
+
+/** The checks of the claims of a draft, after the pass ended. */
+export interface ClaimPass {
+  readonly status: 'finished';
+  /** The judgment of each statement of the material claims, in the order of their first appearance in the draft. */
+  readonly judgments: readonly StatementJudgment[];
+  /**
+   * The time of the checks of the claims, in milliseconds. It includes the repair of the writer, the screening and
+   * the escalation to the research model.
+   */
+  readonly latencyMs: number;
 }
 
 export interface PendingVerification {
@@ -82,6 +133,11 @@ export interface FinishedVerification {
   readonly unsupported: readonly UnsupportedClaim[];
   /** The citations in `text` that resolve to no captured source, such as `[S99]`. The report shows each one as it is here. */
   readonly unknownCitations: readonly string[];
+  /**
+   * The checks of the claims of the material statements. Absent until the pass of `research.verify` ends: the result
+   * then states the citation checks alone.
+   */
+  readonly claims?: ClaimPass;
 }
 
 /** The result of the verification pass of a report (spec.md §5.3). The pass supplies it, and the report domain applies its rules to it. */

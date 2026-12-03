@@ -6,11 +6,11 @@ import { gapsOf } from './followup';
 /**
  * The decisions that the providers of a worker process make about a plan and about evidence: the class of the
  * question, the ratings of the gaps, the relevance and the type of a source, the relation of a passage to a claim, the
- * comparison of two statements and the screening of a claim. A process without a decision provider has none, and the
- * rules supply each value, or the evidence states that no one judged it.
+ * comparison of two statements, the screening of a claim and the entailment of a citation. A process without a decision
+ * provider has none, and the rules supply each value, or the evidence states that no one judged it.
  */
 export type WorkerDecisions = Partial<
-  DecisionProvider & Pick<ResearchDecisions, 'classifyIntent' | 'scoreGap' | 'scoreGaps' | 'judgeSources' | 'judgeClaims' | 'judgeDuplicate' | 'screenAnswer'>
+  DecisionProvider & Pick<ResearchDecisions, 'classifyIntent' | 'scoreGap' | 'scoreGaps' | 'judgeSources' | 'judgeClaims' | 'judgeDuplicate' | 'screenAnswer' | 'checkCitation' | 'checkCitations'>
 >;
 
 /**
