@@ -3,12 +3,15 @@ import type {
   ResearchEvent,
   ResearchRun,
   ResearchRunReport,
+  RunCoverage,
   RunPhase,
   RunStats,
   RunStatus,
   StopReason,
   VerificationStatus,
 } from './research-contract';
+
+const NO_COVERAGE: RunCoverage = Object.freeze({ requiredQuestions: 0, covered: 0, partial: 0, missing: 0 });
 
 export type ResearchViewPhase = 'idle' | 'live' | 'report' | 'failed' | 'cancelled';
 
@@ -44,6 +47,8 @@ export interface ResearchState {
   reason: string | null;
   lastEventId: number;
   stats: RunStats;
+  /** The counts of the required questions of the plan by the state of their coverage. Only the snapshot gives them. */
+  coverage: RunCoverage;
   findings: readonly FindingCard[];
   findingVersions: ReadonlyMap<string, number>;
   draft: ResearchDraft | null;
@@ -62,6 +67,7 @@ export const initialResearchState: ResearchState = {
   reason: null,
   lastEventId: 0,
   stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+  coverage: NO_COVERAGE,
   findings: [],
   findingVersions: new Map(),
   draft: null,
@@ -93,6 +99,7 @@ export function stateFromSnapshot(snapshot: ResearchRun): ResearchState {
     stopReason: snapshot.stopReason,
     lastEventId: snapshot.eventWatermark,
     stats: snapshot.stats,
+    coverage: snapshot.coverage,
     findings: orderFindings(snapshot.findings),
     findingVersions: new Map(snapshot.findings.map((card) => [card.id, card.version])),
   };

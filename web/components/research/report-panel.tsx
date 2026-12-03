@@ -1,10 +1,28 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ResearchClient } from '../../lib/research-client';
-import type { ResearchDraft, ResearchReport } from '../../lib/research-state';
+import type { ResearchDraft, ResearchReport, ResearchState } from '../../lib/research-state';
 import { ReportMarkdown } from './report-markdown';
 
 const NO_SOURCES: ReadonlySet<string> = new Set();
+const COVERAGE_CAVEAT = 'Coverage is limited. This report covers only part of the research question.';
+const VERIFICATION_CAVEAT = 'Verification is limited. Some claims or coverage could not be fully checked.';
+const NO_CAUSE_CAVEAT = 'This report is partial. The research service gave no cause.';
+
+/**
+ * The sentences of the banner of a report. Each one states a cause that applies to the run (spec.md §2.1):
+ * - A `partial` run with a gap in its coverage states the limited coverage.
+ * - A report whose verification is partial states the limited verification, also before its run ends.
+ * - A `partial` run with neither of these states the cause that the service gives in the reason of `run.terminal`,
+ *   for example a report that a fallback built. It does not state a limited coverage that the run does not have.
+ */
+export function reportCaveats({ status, coverage, reason, report }: Pick<ResearchState, 'status' | 'coverage' | 'reason' | 'report'>): string[] {
+  const caveats: string[] = [];
+  if (status === 'partial' && coverage.partial + coverage.missing > 0) caveats.push(COVERAGE_CAVEAT);
+  if (report?.verificationStatus === 'partial') caveats.push(VERIFICATION_CAVEAT);
+  if (status === 'partial' && caveats.length === 0) caveats.push(reason ?? NO_CAUSE_CAVEAT);
+  return caveats;
+}
 
 function CopyReport({ markdown }: { markdown: string }): ReactElement {
   const [message, setMessage] = useState<string | null>(null);
@@ -26,11 +44,12 @@ function CopyReport({ markdown }: { markdown: string }): ReactElement {
   );
 }
 
-export function ReportPanel({ runId, draft, report, partial, listSources }: {
+export function ReportPanel({ runId, draft, report, caveats, listSources }: {
   runId: string | null;
   draft: ResearchDraft | null;
   report: ResearchReport | null;
-  partial: boolean;
+  /** One sentence for each cause that qualifies the report. See `reportCaveats`. */
+  caveats: readonly string[];
   listSources: ResearchClient['listSources'];
 }): ReactElement {
   const [captured, setCaptured] = useState<{
@@ -52,7 +71,6 @@ export function ReportPanel({ runId, draft, report, partial, listSources }: {
 
   const sources = captured?.runId === runId && captured.report === report ? captured.urls : NO_SOURCES;
   const markdown = report?.markdown ?? draft?.text ?? '';
-  const limitedVerification = report?.verificationStatus === 'partial';
 
   return (
     <section className="report-panel" aria-labelledby="report-heading">
@@ -64,13 +82,7 @@ export function ReportPanel({ runId, draft, report, partial, listSources }: {
         </div>
         {report !== null && <CopyReport markdown={report.markdown} />}
       </div>
-      {report !== null && (partial || limitedVerification) && (
-        <p className="report-caveat" role="status">
-          {limitedVerification
-            ? 'Verification is limited. Some claims or coverage could not be fully checked.'
-            : 'Coverage is limited. This report covers only part of the research question.'}
-        </p>
-      )}
+      {report !== null && caveats.length > 0 && <p className="report-caveat" role="status">{caveats.join(' ')}</p>}
       <div className="report-document" role="region" aria-label="Report content" tabIndex={0}>
         <ReportMarkdown markdown={markdown} sources={sources} />
       </div>

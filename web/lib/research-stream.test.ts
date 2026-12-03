@@ -258,20 +258,55 @@ test.each([
   { revised: false, verificationStatus: 'partial', status: 'partial' },
   { revised: false, verificationStatus: 'verified', status: 'completed' },
 ] as const)('replaces draft Markdown with the persisted artifact when completion is %j', async ({ revised, verificationStatus, status }) => {
+  const partial = status === 'partial';
   const s = script(
     Response.json(snapshot()),
     stream(heartbeat + frames(start(1, 1), delta(2, 1, 0, '# Draft'),
       eventOf(3, 'report.completed', { artifactId: 'artifact_1', version: 1, revised, verificationStatus }),
       ended(4, status))),
     Response.json(artifact({ status, verificationStatus })),
+    // A partial report ends the run with a new read of the snapshot, for the coverage of the run.
+    ...(partial ? [Response.json(snapshot({ status, phase: null, eventWatermark: 4 }))] : []),
   );
 
   const state = await s.subscribe();
-  expect(s.requests.map(({ path }) => path)).toEqual([runPath, `${streamPath}?after=0`, reportPath]);
+  expect(s.requests.map(({ path }) => path)).toEqual(partial ? [runPath, `${streamPath}?after=0`, reportPath, runPath] : [runPath, `${streamPath}?after=0`, reportPath]);
   expect(s.states[2].draft?.text).toBe('# Draft');
   // The report on screen is the artifact of `GET /v1/research-runs/:id/report` at each completion.
   expect(s.states[3]).toMatchObject({ phase: 'report', draft: null, report: { markdown: '# Persisted report', version: 1, revised, verificationStatus } });
   expect(state.report).toBe(s.states[3].report);
+});
+
+test('reads the snapshot when a partial report ends the run, so that the view has the coverage of the run', async () => {
+  const reason = 'The report is partial, because a report writer did not write it.';
+  const coverage = { requiredQuestions: 3, covered: 3, partial: 0, missing: 0 };
+  const final = snapshot({ status: 'partial', phase: null, stopReason: 'sufficient', eventWatermark: 4, coverage });
+  // The read fails one time. The client tries again and publishes the end of the run one time, with the coverage.
+  const s = script(
+    Response.json(snapshot()),
+    stream(heartbeat + frames(start(1, 1), delta(2, 1, 0, '# Draft'), completed(3), ended(4, 'partial', reason))),
+    Response.json(artifact({ status: 'partial' })),
+    new Response(null, { status: 503 }),
+    Response.json(final),
+  );
+  const state = await s.subscribe();
+  expect(s.requests.map(({ path }) => path)).toEqual([runPath, `${streamPath}?after=0`, reportPath, runPath, runPath]);
+  expect(s.states.map(({ lastEventId }) => lastEventId)).toEqual([0, 1, 2, 3, 4]);
+  expect(s.states[3].coverage).toEqual({ requiredQuestions: 0, covered: 0, partial: 0, missing: 0 });
+  expect(state).toMatchObject({ phase: 'report', status: 'partial', reason, coverage });
+  // The snapshot of the end gives its coverage only. The other members stay the ones of the events that the view applied.
+  expect(state.stopReason).toBeNull();
+
+  // Each other end of a run reads no snapshot. A completed run reads its report, because no completion announced it here.
+  for (const [status, reason, paths] of [
+    ['completed', undefined, [runPath, `${streamPath}?after=0`, reportPath]],
+    ['failed', 'Writer timed out', [runPath, `${streamPath}?after=0`]],
+    ['cancelled', undefined, [runPath, `${streamPath}?after=0`]],
+  ] as const) {
+    const other = script(Response.json(snapshot()), stream(heartbeat + frames(ended(1, status, reason))), Response.json(artifact()));
+    expect((await other.subscribe()).status).toBe(status);
+    expect(other.requests.map(({ path }) => path)).toEqual([...paths]);
+  }
 });
 
 test('restores the live draft at the snapshot watermark and finishes an unrevised report', async () => {
