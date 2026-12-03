@@ -21,7 +21,7 @@ export class ApiStartError extends Error {
 const FRONTIER_PLACEHOLDER = '<deployment-selected-model-id>';
 /** A cost in dollars: digits, with an optional decimal part. */
 const DECIMAL = /^\d+(?:\.\d+)?$/;
-/** A duration in milliseconds: digits only. */
+/** A duration in milliseconds: digits only. A duration is an integer of the contract, and that is a safe integer. */
 const INTEGER = /^\d+$/;
 const label = text(CONTRACT_LIMITS.writerLabelChars);
 
@@ -38,7 +38,10 @@ function numberAboveZero(environment: DeploymentEnvironment, name: string, fallb
   const value = valueOf(environment, name);
   if (value === undefined) return fallback;
   const number = Number(value);
-  if (!pattern.test(value) || !Number.isFinite(number) || number <= 0) throw invalid(name, value, expected);
+  // An integer above the range of the contract would make the schema refuse each answer that states the limit.
+  if (!pattern.test(value) || !Number.isFinite(number) || number <= 0 || (pattern === INTEGER && !Number.isSafeInteger(number))) {
+    throw invalid(name, value, expected);
+  }
   return number;
 }
 

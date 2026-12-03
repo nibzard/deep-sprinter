@@ -290,6 +290,23 @@ describe('the listen address of the API', () => {
     { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with text that is not a number', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: 'abc' }, refusal: 'Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "abc" is not an integer above 0.' },
     { name: 'an empty RESEARCH_DEEP_WALL_CLOCK_MS', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '' }, published: { 'limits.deep.maxWallClockMs': RESEARCH_MODE_PRESETS.deep.maxWallClockMs } },
     { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '130000' }, published: { 'limits.deep.maxWallClockMs': 130_000 } },
+    // An integer of the contract is a safe integer. A duration above that range makes the schema of each answer refuse the limit.
+    {
+      name: 'RESEARCH_FAST_WALL_CLOCK_MS above the range of the integers of the contract',
+      variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER + 1) },
+      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${Number.MAX_SAFE_INTEGER + 1}" is not an integer above 0.`,
+    },
+    {
+      name: 'RESEARCH_DEEP_EVIDENCE_DEADLINE_MS far above the range of the integers of the contract',
+      variables: { RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: '99999999999999999999' },
+      refusal: 'Invalid RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: "99999999999999999999" is not an integer above 0.',
+    },
+    // The refusal starts above the range: the last integer of the contract is valid, and the capabilities publish it.
+    {
+      name: 'RESEARCH_FAST_WALL_CLOCK_MS with the last integer of the contract',
+      variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER) },
+      published: { 'limits.fast.maxWallClockMs': Number.MAX_SAFE_INTEGER },
+    },
     // A model is a name, so text is a valid value of `RESEARCH_MODEL`. The capabilities publish it as the label of the default writer.
     { name: 'RESEARCH_MODEL with text', variables: { RESEARCH_MODEL: 'abc' }, published: { defaultWriterLabel: 'abc' } },
     {

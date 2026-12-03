@@ -49,6 +49,7 @@ import {
   type RunEvent,
   type RunEventPayload,
   type RunIdentity,
+  type RunScheduling,
   type RunStore,
   type RunView,
 } from '../src/service/index';
@@ -3771,6 +3772,47 @@ describe('the adapter of the service port', () => {
     // The same key is free for another owner.
     const other = await service.createRun('owner_bob', input);
     expect([other.id === created.id, other.topic]).toEqual([false, created.topic]);
+  });
+
+  it('a new run whose snapshot its schema refuses leaves no row of the run, of its key or of its first task', async () => {
+    // The cause is a ceiling of the deployment above the range of the integers of the contract: the admission accepts
+    // the limit, and the schema of the snapshot refuses it. The service validates the snapshot before the commit.
+    const UNSAFE: RunPolicy = { ...POLICY, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } };
+    const dispatched: StoredTask[] = [];
+    const scheduling: RunScheduling = {
+      firstTask: (run) => ({ runId: run.id, taskType: 'research.run', taskKey: `coord:${run.id}:1`, attempt: 1, input: { note: 'The first round.' } }),
+      dispatch: async (task) => {
+        dispatched.push(task);
+      },
+    };
+    const cases: [name: string, suffix: string, options: { scheduling?: RunScheduling }][] = [
+      ['without scheduling', 'alone', {}],
+      ['with scheduling', 'task', { scheduling }],
+    ];
+    for (const [name, suffix, options] of cases) {
+      let refusedId = '';
+      const store = PostgresRunStore.open(pool);
+      const service = createResearchService({
+        store,
+        configuration: UNSAFE,
+        identity: {
+          newRunId: () => (refusedId = nextId('run_service_')),
+          now: () => AT,
+        },
+        ...options,
+      });
+      const input: CreateRunInput = { ...REQUEST, depth: 'quick', idempotencyKey: `key-service-refused-${suffix}` };
+      const error = await refusal(() => service.createRun(CLIENT, input));
+      expect([error.code, error.issues], name).toEqual(['internal_error', [expect.objectContaining({ path: 'limits.maxWallClockMs', reason: 'too_big' })]]);
+      // A connection outside the transaction of the service sees no run, no row for the key and no task.
+      expect(refusedId, name).toMatch(/^run_service_\d+$/);
+      const runs = await fresh.query('select id from research_runs where idempotency_key = $1', [input.idempotencyKey]);
+      expect([runs.rows.length, await rowCount('research_run_tasks', refusedId), dispatched.length], name).toEqual([0, 0, 0]);
+      // The key made no run. A deployment with valid ceilings makes a new run with that key on the same store.
+      const madeId = `run_service_made_${suffix}`;
+      const made = await serviceOn(store, { newRunId: () => madeId }).createRun(CLIENT, input);
+      expect([made.id, made.status], name).toEqual([madeId, 'queued']);
+    }
   });
 
   it('the store of one owner refuses each read and each write of a run of another owner', async () => {
