@@ -7,14 +7,14 @@ import { TaskQueue } from '../worker/pools';
 import { firstCoordinatorTaskOf, spawnTask } from '../worker/reconcile';
 import { WORKER_SETTINGS, consoleLog, type WorkerLog } from '../worker/settings';
 import { API_KEY_VARIABLE, type ApiAuth } from './auth';
-import { ApiStartError, deploymentCapabilities, deploymentConfiguration, type DeploymentEnvironment } from './configuration';
+import { ApiStartError, deploymentCapabilities, deploymentConfiguration, unservedFrontierWriter, type DeploymentEnvironment } from './configuration';
 import { problemResponse } from './problems';
 import { problemOf } from './responses';
 import { dispatchRequest } from './router';
 import { createRouteHandlers } from './routes';
 import { STREAM_TIMING, idleTimeoutOf, type StreamTiming } from './stream';
 
-export { ApiStartError, deploymentCapabilities, deploymentConfiguration, type DeploymentEnvironment } from './configuration';
+export { ApiStartError, deploymentCapabilities, deploymentConfiguration, unservedFrontierWriter, type DeploymentEnvironment } from './configuration';
 
 export interface ApiHandlerOptions {
   /**
@@ -80,6 +80,12 @@ export interface ApiOptions {
   readonly scheduling?: RunScheduling | null;
   /** The clock of the process. The creation time of each run reads it. The default is the clock of the system. */
   readonly now?: () => number;
+  /**
+   * The providers with an adapter of a frontier writer in the build. The API offers the mode `sota` for a model of one
+   * of these providers only. The default is the list of the build (`FRONTIER_WRITER_PROVIDERS`). A test gives the list
+   * of another build.
+   */
+  readonly frontierProviders?: readonly string[];
   readonly log?: WorkerLog;
 }
 
@@ -164,7 +170,9 @@ function coordinatorScheduling(store: PostgresRunStore, queue: TaskQueue, log: W
  * Starts one API process: the composition root of the HTTP adapter (spec.md §3.2, §7.1, §8.3).
  *
  * 1. The process reads the configuration of the deployment from its variables. A value that is not valid stops the
- *    start, and the message names the variable. The service seals the configuration into each new run.
+ *    start, and the message names the variable. The service seals the configuration into each new run. A frontier
+ *    writer that no worker of this build can make stops nothing: the process offers the default writer only, and the
+ *    log names the writer.
  * 2. The process needs `DATABASE_URL`, and that database needs each migration. The pool opens no connection before the
  *    read of the migrations.
  * 3. The store of the process has the queue of the coordinator as its signal queue: a request to finalize a run wakes
@@ -177,7 +185,7 @@ function coordinatorScheduling(store: PostgresRunStore, queue: TaskQueue, log: W
 export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
   const variables = options.variables ?? process.env;
   // The configuration comes first. Its error needs no connection, so a process without a database reports it too.
-  const configuration = deploymentConfiguration(variables);
+  const configuration = deploymentConfiguration(variables, options.frontierProviders);
   // Without `hostname`, Bun listens on each interface. An empty `HOST` keeps the API on loopback, so only this machine reaches it.
   const hostname = options.hostname ?? (variables.HOST?.trim() || '127.0.0.1');
   const port = options.port ?? portOf(variables);
@@ -187,6 +195,15 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
   }
   const now = options.now ?? Date.now;
   const log = options.log ?? consoleLog();
+  // A frontier writer that no worker of this build can make stops nothing: the process offers the default writer only,
+  // and its start says why.
+  const unserved = unservedFrontierWriter(variables, configuration);
+  if (unserved !== null) {
+    log.warn(
+      `FRONTIER_MODEL names the frontier writer "${unserved.model}" of the provider "${unserved.provider}", and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.`,
+      { provider: unserved.provider, model: unserved.model },
+    );
+  }
 
   const pool = new Pool({ connectionString: databaseUrl, max: options.poolSize ?? API_POOL_SIZE, connectionTimeoutMillis: CONNECT_MS });
   pool.on('error', (error) => log.error('A connection of the API pool ended with an error.', { error: error.message }));

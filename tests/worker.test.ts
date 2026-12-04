@@ -16,6 +16,7 @@ import {
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
   FIXTURE_DECISION_CALIBRATION,
   FIXTURE_MODE_LABEL,
+  FRONTIER_WRITER_PROVIDERS,
   FixtureModeRefusedError,
   InMemoryProviderAttemptLedger,
   MEASURED_CEREBRAS_CONFIGURATION,
@@ -28,6 +29,7 @@ import {
   excerptSnapshotOf,
   jevCalibrationOf,
   normalizeQuery,
+  reportWritersOf,
   uniqueQueries,
   writeReport,
   type AttemptStart,
@@ -39,6 +41,7 @@ import {
   type ParallelSearchProvider,
   type ProviderAttemptLedger,
   type ProviderOperation,
+  type ReportWriters,
   type RetrievalRequest,
   type SearchProvider,
   type SearchRequest,
@@ -1224,6 +1227,130 @@ describe('the composition root of the worker process', () => {
     }
   }, DATABASE);
 
+  test('the API offers only the report writers that a worker of the same deployment makes', async () => {
+    const network = stubFetch(503);
+    // This build has no adapter of a frontier writer. The list names the providers with an adapter, and the API reads
+    // it. T061 (round m4) adds the adapter and its provider.
+    expect(FRONTIER_WRITER_PROVIDERS).toEqual([]);
+    const frontierKey = 'frontier-key-of-the-worker-test-0001';
+    /** A deployment that names a frontier writer. No worker of this build can write with it. */
+    const NAMED: { variables: Record<string, string>; model: string; provider: string }[] = [
+      { variables: { FRONTIER_MODEL: 'claude-test-writer' }, model: 'claude-test-writer', provider: 'anthropic' },
+      { variables: { FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: frontierKey }, model: 'claude-test-writer', provider: 'anthropic' },
+      { variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai', OPENAI_API_KEY: frontierKey }, model: 'gpt-test-writer', provider: 'openai' },
+    ];
+    const modesOf = (writers: ReportWriters | null): readonly string[] | null => writers?.map(({ selection }) => selection.mode) ?? null;
+
+    // The worker of the live mode in the same deployment. It reads no variable of a frontier writer, so its writers are
+    // the same for the three deployments: the default writer on its research model.
+    const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
+    expect(modesOf(worker.providers.writers)).toEqual(['default']);
+
+    for (const { variables, model, provider } of NAMED) {
+      // The API starts and offers the default writer only: it offers no mode that the worker cannot write. A request
+      // for `sota` gets `400 harness_unavailable`.
+      const captured = captureLog();
+      const api = await startApi({ databaseUrl: database.url, variables, port: 0, log: captured.log });
+      try {
+        expect([api.configuration.writerModes, api.configuration.frontier]).toEqual([['default'], null]);
+        expect(modesOf(worker.providers.writers)).toEqual(api.configuration.writerModes);
+        const capabilities: { sotaAvailable: boolean; writerModes: string[] } = await (await fetch(`${api.server.url.origin}/v1/capabilities`)).json();
+        expect([capabilities.sotaAvailable, capabilities.writerModes]).toEqual([false, ['default']]);
+        const refused = await fetch(`${api.server.url.origin}/v1/research-runs`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'Idempotency-Key': randomUUID() },
+          body: JSON.stringify({ topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel', reportWriterMode: 'sota' } }),
+        });
+        expect([refused.status, ((await refused.json()) as { type: string }).type]).toEqual([400, 'https://durable-researcher.local/problems/harness_unavailable']);
+        // The start of the API names the writer with one line of the level `warn`. No line names a key.
+        const warns = captured.lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.level === 'warn');
+        expect(warns).toEqual([
+          {
+            level: 'warn',
+            message: `FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.`,
+            provider,
+            model,
+          },
+        ]);
+        expect(captured.text()).not.toContain(frontierKey);
+      } finally {
+        await api.close();
+      }
+    }
+
+    // A build that has the adapter of a provider. T061 adds the adapter and the provider in the list. The test gives the
+    // list of that build to the API. The API offers `sota` for a model of that provider with its key, and its start
+    // writes no line for a writer that it offers.
+    const adapters = ['anthropic'];
+    const servedLog = captureLog();
+    const served = await startApi({ databaseUrl: database.url, variables: { FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: frontierKey }, frontierProviders: adapters, port: 0, log: servedLog.log });
+    try {
+      expect([served.configuration.writerModes, served.configuration.frontier]).toEqual([['default', 'sota'], { provider: 'anthropic', model: 'claude-test-writer' }]);
+      const capabilities: { sotaAvailable: boolean; writerModes: string[] } = await (await fetch(`${served.server.url.origin}/v1/capabilities`)).json();
+      expect([capabilities.sotaAvailable, capabilities.writerModes]).toEqual([true, ['default', 'sota']]);
+      // A worker that has the adapter of each provider of the list makes a writer for each mode that the API offers.
+      // The adapters here make no call.
+      const adapter = (provider: string, model: string): TextModel => ({
+        provider,
+        model,
+        async *streamText(): AsyncGenerator<string, void, void> {
+          throw new Error('The test makes no call.');
+        },
+      });
+      expect(modesOf(reportWritersOf(served.configuration, { research: adapter('cerebras', served.configuration.research.model), frontier: adapter('anthropic', 'claude-test-writer') }))).toEqual([
+        ...served.configuration.writerModes,
+      ]);
+      const servedLines = servedLog.lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(servedLines.filter((line) => line.level === 'warn')).toEqual([]);
+      expect(servedLog.text()).not.toContain(frontierKey);
+    } finally {
+      await served.close();
+    }
+
+    // In that build, a provider without an adapter gets no offer, with its key. The start names its model.
+    const otherLog = captureLog();
+    const other = await startApi({ databaseUrl: database.url, variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai', OPENAI_API_KEY: frontierKey }, frontierProviders: adapters, port: 0, log: otherLog.log });
+    try {
+      expect([other.configuration.writerModes, other.configuration.frontier]).toEqual([['default'], null]);
+      const otherLines = otherLog.lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(otherLines.filter((line) => line.level === 'warn')).toEqual([
+        {
+          level: 'warn',
+          message:
+            'FRONTIER_MODEL names the frontier writer "gpt-test-writer" of the provider "openai", and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.',
+          provider: 'openai',
+          model: 'gpt-test-writer',
+        },
+      ]);
+      expect(otherLog.text()).not.toContain(frontierKey);
+    } finally {
+      await other.close();
+    }
+
+    // In that build, the API does not start without the key of the provider: it would offer a writer that cannot write.
+    const missing = await errorOf(() => startApi({ databaseUrl: database.url, variables: { FRONTIER_MODEL: 'claude-test-writer' }, frontierProviders: adapters, port: 0, log: captureLog().log }));
+    expect(missing).toBeInstanceOf(ApiStartError);
+    expect((missing as Error).message).toBe(
+      'ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic", and that writer needs the key of its provider. Set the key, or remove FRONTIER_MODEL to offer the default writer only.',
+    );
+
+    // A policy that offers `sota` is a defect of the configuration of a worker of this build: the process has no adapter
+    // for that writer, and it sends nothing. So the API of this build offers the mode to no deployment.
+    const defect = await errorOf(() =>
+      makeProviders({
+        mode: 'live',
+        environment: 'test',
+        ledger: new InMemoryProviderAttemptLedger(),
+        now: Date.now,
+        researchApiKey: TEST_KEY,
+        searchApiKey: TEST_KEY,
+        decisionApiKey: TEST_KEY,
+        writerPolicy: served.configuration,
+      }),
+    );
+    expect(defect).toMatchObject({ code: 'adapter_error', sent: false, message: 'The process has no adapter for the sota report writer, and the policy names anthropic with the model claude-test-writer.' });
+  }, DATABASE);
+
   test('invalid decision settings stop the worker before it opens a queue', async () => {
     const network = stubFetch(503);
     const pool = spyOn(WorkerPools, 'open');
@@ -1818,8 +1945,16 @@ describe('the composition root of the worker process', () => {
     // The key of Exa is optional, and the example states what the worker does without it.
     expect(example).toMatch(/^EXA_API_KEY=$/m);
     expect(example).toContain('Without `EXA_API_KEY`');
+    // No worker of this build has the adapter of a frontier writer. The API reads the provider and the model of that
+    // writer, so their lines are active. No code reads the key of that provider until T061 adds the adapter, so the
+    // lines of the keys are comments that name the round and the task.
+    expect(example).toMatch(/^FRONTIER_PROVIDER=anthropic$/m);
+    expect(example).toMatch(/^FRONTIER_MODEL=<deployment-selected-model-id>$/m);
+    expect(example).toMatch(/^# ANTHROPIC_API_KEY=$/m);
+    expect(example).toMatch(/^# OPENAI_API_KEY=$/m);
+    expect(example).toContain('Round m4 adds the adapter: T061');
     // The example has no key.
-    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY)=\S+/m);
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY|ANTHROPIC_API_KEY)=\S+/m);
   });
 });
 

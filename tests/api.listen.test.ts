@@ -64,6 +64,8 @@ interface RunningApi {
   pid: number;
   /** The port that the start-up line names. */
   port: number;
+  /** The standard error of the process so far. */
+  stderr(): string;
 }
 
 /** The database of the API processes of the test, with each migration. The entry needs one. */
@@ -124,13 +126,40 @@ async function startApi(variables: Record<string, string>, port = 0): Promise<Ru
   const deadline = Date.now() + REFUSAL_LIMIT;
   for (;;) {
     const match = STARTUP_LINE.exec(record.stdout.join(''));
-    if (match) return { line: match[0], pid: record.child.pid, port: Number(new URL(match[1]).port) };
+    if (match) return { line: match[0], pid: record.child.pid, port: Number(new URL(match[1]).port), stderr: () => record.stderr.join('') };
     if (record.child.exitCode !== null) {
       // The collectors of the streams end after the process. A short wait gives them its last lines.
       await Bun.sleep(100);
       throw new Error(`The API ended before its start-up line.\nstdout: ${record.stdout.join('')}\nstderr: ${record.stderr.join('')}`);
     }
     if (Date.now() > deadline) throw new Error(`The API gave no start-up line in ${REFUSAL_LIMIT} ms.\nstdout: ${record.stdout.join('')}\nstderr: ${record.stderr.join('')}`);
+    await Bun.sleep(10);
+  }
+}
+
+/** Each complete line of JSON that a running API wrote to its standard error so far. */
+function objectsOf(api: RunningApi): Record<string, unknown>[] {
+  const objects: Record<string, unknown>[] = [];
+  for (const line of api.stderr().split('\n')) {
+    try {
+      objects.push(JSON.parse(line) as Record<string, unknown>);
+    } catch {
+      // The line is not JSON, or the process did not write its end.
+    }
+  }
+  return objects;
+}
+
+/**
+ * Waits for a line of the level `warn` on the standard error of a running API, and gives each line of that level. The
+ * process writes the line before its start-up line, but the two streams are separate, so the line can come later.
+ */
+async function warnLinesOf(api: RunningApi): Promise<Record<string, unknown>[]> {
+  const deadline = Date.now() + TIME_LIMIT;
+  for (;;) {
+    const lines = objectsOf(api).filter((line) => line.level === 'warn');
+    if (lines.length > 0) return lines;
+    if (Date.now() > deadline) throw new Error(`The process wrote no line of the level "warn" to its standard error.\nstderr: ${api.stderr()}`);
     await Bun.sleep(10);
   }
 }
@@ -235,8 +264,6 @@ describe('the listen address of the API', () => {
     { name: 'with a duration that is not an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '12.5' }, error: ['Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "12.5" is not an integer above 0.'] },
     { name: 'with a deadline that is not a number', variables: { RESEARCH_FAST_EVIDENCE_DEADLINE_MS: '8s' }, error: ['Invalid RESEARCH_FAST_EVIDENCE_DEADLINE_MS: "8s" is not an integer above 0.'] },
     { name: 'with a port that is not a port', variables: { PORT: 'abc' }, error: ['Invalid PORT: "abc" is not a port, an integer from 0 to 65535.'] },
-    { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
-    { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
     { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
     { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 5 migrations. Run `bun run db:migrate` before the API.'] },
   ];
@@ -280,8 +307,21 @@ describe('the listen address of the API', () => {
     refusal?: string;
     /** The API starts, and `GET /v1/capabilities` states these members, at their path. */
     published?: Record<string, unknown>;
+    /**
+     * The API starts, and its standard error gets one line of the level `warn` with these members. Without it, the
+     * standard error names no frontier model.
+     */
+    warning?: Record<string, unknown>;
   }
   const INVISIBLE = '\u200b';
+  const FRONTIER_KEY = 'frontier-test-key-that-no-output-must-name';
+  const DEFAULT_WRITER_ONLY = { sotaAvailable: false, writerModes: ['default'] };
+  /** The members of the line that the API writes when `FRONTIER_MODEL` names a model that no worker of this build can use. */
+  const namedWriter = (model: string, provider: string): Record<string, unknown> => ({
+    message: `FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.`,
+    provider,
+    model,
+  });
   const VALUES: Value[] = [
     { name: 'RESEARCH_FAST_MAX_COST_USD with text that is not a number', variables: { RESEARCH_FAST_MAX_COST_USD: 'abc' }, refusal: 'Invalid RESEARCH_FAST_MAX_COST_USD: "abc" is not a number above 0.' },
     { name: 'an empty RESEARCH_FAST_MAX_COST_USD', variables: { RESEARCH_FAST_MAX_COST_USD: '' }, published: { 'limits.fast.maxCostUsd': RESEARCH_MODE_PRESETS.fast.maxCostUsd } },
@@ -315,10 +355,29 @@ describe('the listen address of the API', () => {
       refusal: `Invalid RESEARCH_MODEL: ${JSON.stringify(INVISIBLE)} is not a name with at least one visible character and at most ${CONTRACT_LIMITS.writerLabelChars} code points.`,
     },
     { name: 'an empty RESEARCH_MODEL', variables: { RESEARCH_MODEL: '' }, published: { defaultWriterLabel: 'qwen-3.8-27b' } },
+    // No worker of this build has the adapter of a frontier writer (T061 adds it). For each value of `FRONTIER_MODEL`, the
+    // entry starts and the capabilities offer the default writer only: the API offers no writer that a worker cannot
+    // make (T126). A model that no worker can use gets one line on the standard error.
+    { name: 'the placeholder of a frontier model', variables: { FRONTIER_MODEL: '<deployment-selected-model-id>' }, published: DEFAULT_WRITER_ONLY },
+    { name: 'an empty FRONTIER_MODEL', variables: { FRONTIER_MODEL: '' }, published: DEFAULT_WRITER_ONLY },
+    { name: 'a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, published: DEFAULT_WRITER_ONLY, warning: namedWriter('claude-test-writer', 'anthropic') },
+    { name: 'a frontier model with the key of its provider', variables: { FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: FRONTIER_KEY }, published: DEFAULT_WRITER_ONLY, warning: namedWriter('claude-test-writer', 'anthropic') },
+    {
+      name: 'a frontier model of another provider with its key',
+      variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai', OPENAI_API_KEY: FRONTIER_KEY },
+      published: DEFAULT_WRITER_ONLY,
+      warning: namedWriter('gpt-test-writer', 'openai'),
+    },
+    // The entry validates the name of the provider also when no worker has the adapter of that provider.
+    {
+      name: 'FRONTIER_PROVIDER with a name that has no visible character',
+      variables: { FRONTIER_MODEL: 'claude-test-writer', FRONTIER_PROVIDER: INVISIBLE },
+      refusal: `Invalid FRONTIER_PROVIDER: ${JSON.stringify(INVISIBLE)} is not a name with at least one visible character and at most ${CONTRACT_LIMITS.writerLabelChars} code points.`,
+    },
   ];
   const memberAt = (body: unknown, path: string): unknown => path.split('.').reduce((node: any, member: string) => node[member], body);
 
-  for (const { name, variables, refusal, published } of VALUES) {
+  for (const { name, variables, refusal, published, warning } of VALUES) {
     test(`the entry and GET /v1/capabilities handle ${name}`, async () => {
       if (refusal !== undefined) {
         const ended = await runEntry(variables);
@@ -333,6 +392,17 @@ describe('the listen address of the API', () => {
       // The limits and the label are the values of the configuration that the entry validated, and an empty variable gives the default.
       for (const [path, value] of Object.entries(published ?? {})) expect(memberAt(body, path), `${name}: ${path}`).toEqual(value);
       expect(body, name).toEqual(deploymentCapabilities(variables));
+      // The process writes a line for a frontier model that no worker can use, and no line for the other values.
+      if (warning === undefined) {
+        await Bun.sleep(100);
+        expect(api.stderr(), name).not.toContain('FRONTIER_MODEL');
+      } else {
+        expect(await warnLinesOf(api), name).toEqual([{ level: 'warn', at: expect.any(String), ...warning }]);
+      }
+      // The standard error names no key of the variables.
+      for (const [variable, value] of Object.entries(variables)) {
+        if (variable.endsWith('_API_KEY') && value !== '') expect(api.stderr(), name).not.toContain(value);
+      }
     }, REFUSAL_LIMIT + 2 * 60_000);
   }
 

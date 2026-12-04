@@ -123,7 +123,13 @@ PROVIDER_MODE=fixture bun run dev:worker
 curl -H "Authorization: Bearer <key>" http://127.0.0.1:<port>/v1/capabilities
 ```
 
-`GET /v1/capabilities` names the writer modes of the deployment. The API offers the mode `sota` only when the deployment has a frontier writer. With `.env.example` as `.env`, the response has `sotaAvailable false` and `writerModes ["default"]`, and a request with `reportWriterMode "sota"` gets `400 harness_unavailable` with the modes that are available. To offer `sota`, set `FRONTIER_MODEL` to a model and set the key of `FRONTIER_PROVIDER`.
+`GET /v1/capabilities` names the writer modes of the deployment. The API offers the mode `sota` only when a worker of the deployment can write with it. Three conditions make `sota` available:
+
+1. A worker of the build has the adapter of the frontier provider. The list `FRONTIER_WRITER_PROVIDERS` in `src/providers/writing/selection.ts` names each provider with an adapter. **The list is empty in this build.** No worker can write a report with `sota`, so the API offers `default` only. T061 in round m4 adds the adapter, adds its provider to the list, and makes the lines of the keys in `.env.example` active.
+2. `FRONTIER_MODEL` names a model. An empty value and the placeholder `<deployment-selected-model-id>` name no model.
+3. The key of the provider that `FRONTIER_PROVIDER` names has a value. The default provider is `anthropic`, and its key is `ANTHROPIC_API_KEY`. When conditions 1 and 2 are true and the key has no value, the API does not start. The message names the variable of the key.
+
+In this build, condition 1 is false for each value of `FRONTIER_MODEL`. The response has `sotaAvailable false` and `writerModes ["default"]`, and a request with `reportWriterMode "sota"` gets `400 harness_unavailable` with the modes that are available. The web client shows no option **SOTA**. The API starts without an error, also when the key has no value. When `FRONTIER_MODEL` names a model, the log of the API gets one line of the level `warn`. The line names the model and the provider, and it names no key.
 
 A run that a client creates starts at once: the API puts the first task of the run in the queue of the coordinator, and the worker starts the research in less than a second.
 
@@ -145,7 +151,7 @@ The values in `.env.example` are the values of the presets. The six variables wo
 4. The API seals the limits into each new run. A request can lower a limit with `harness.maxCostUsd`, `harness.maxWallClockMs` or `harness.researchDeadlineMs`. A request cannot raise a limit above the value of the deployment.
 5. The worker enforces the limits of the run. The budget refuses a provider call that needs more spend than the run has left. The research stops at its deadline. A run with no final report at the end of its wall clock fails with the stop reason `deadline`.
 
-The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_BASE_URL` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it. The worker and the API read `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment.
+The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_BASE_URL`, `STEEL_API_KEY` and `ANTHROPIC_API_KEY`: each line becomes active when its task adds the code that reads it. The worker and the API read `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment. The API reads `FRONTIER_PROVIDER` and `FRONTIER_MODEL`, so their lines are active.
 
 ### Start the API, the worker and the web client
 
@@ -198,7 +204,7 @@ The integration tests prove these points:
 - Each response and each event agrees with the OpenAPI document that the API publishes on `/v1/openapi.json`.
 - The stream stays open when a run has no event: the client receives one heartbeat in each interval of 5 seconds.
 - The worker starts in the live mode only with its three keys, and it starts in the fixture mode without a key.
-- A deployment that copies `.env.example` as `.env` offers no writer mode `sota`.
+- No deployment of this build offers the writer mode `sota`. `GET /v1/capabilities` states `sotaAvailable false` and `writerModes ["default"]` when `.env` is a copy of `.env.example`, and also when `FRONTIER_MODEL` names a model, with the key of its provider or without it. A create request with `reportWriterMode "sota"` then gets `400 harness_unavailable`. The log of the start of the API names a frontier model that no worker can use.
 - An install of the packages of production alone runs the migration, the worker and the API (`scripts/production-install.sh`).
 
 `bun run test` runs these files too. CI runs the integration command as its own step, with a PostgreSQL service.

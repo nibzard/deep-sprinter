@@ -21,6 +21,8 @@ import {
   SETUP_MS,
   spawnEntry,
   started,
+  START_MS,
+  until,
   WORKER_ENTRY,
   workerStarted,
 } from './support/processes';
@@ -418,13 +420,20 @@ describe('the headless workflow: the API, one worker and no web client', () => {
   }, 60_000);
 });
 
-describe('a deployment that copied .env.example to .env', () => {
+describe('the offer of the writer mode sota', () => {
   const writerRequest = requestOf('quick', 'sota');
+  const REFUSED_DETAIL = 'reportWriterMode "sota" is not available in this deployment. Available modes: default.';
+  /** A key of a frontier provider of the test. No output of a process may name it. */
+  const FRONTIER_KEY = 'frontier-test-key-that-no-output-must-name';
+  /** The end of the line that the API writes when the deployment names a frontier writer that no worker of this build can make. */
+  const UNSERVED = 'and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.';
 
-  test('offers the default writer only, and refuses the sota mode with the modes that it has', async () => {
-    // The environment has no key of the deployment: the API is open. The line of the frontier writer has its placeholder.
+  test('a deployment that copied .env.example to .env offers the default writer only, and refuses the sota mode with the modes that it has', async () => {
+    // The environment has no key of the deployment: the API is open. The line of the frontier writer has its placeholder,
+    // and the line of the key of its provider is a comment. No worker of this build can write with the mode `sota`.
     const example = exampleEnvironment();
-    expect(example.FRONTIER_MODEL).toBe('<deployment-selected-model-id>');
+    expect(example).toMatchObject({ FRONTIER_PROVIDER: 'anthropic', FRONTIER_MODEL: '<deployment-selected-model-id>' });
+    expect(example.ANTHROPIC_API_KEY).toBeUndefined();
     expect(example.DEEP_SPRINTER_API_KEY).toBeUndefined();
     const plain = await startApi('api-of-the-example', example);
     const anonymous = new Client(plain.origin, plain.contract, '');
@@ -433,30 +442,67 @@ describe('a deployment that copied .env.example to .env', () => {
     expect([capabilities.status, capabilities.body.sotaAvailable, capabilities.body.writerModes]).toEqual([200, false, ['default']]);
 
     const refused = await anonymous.create(writerRequest, { auth: 'none' });
-    expect([refused.status, refused.body.type]).toEqual([400, HARNESS_UNAVAILABLE]);
-    expect(refused.body.detail).toBe('reportWriterMode "sota" is not available in this deployment. Available modes: default.');
+    expect([refused.status, refused.body.type, refused.body.detail]).toEqual([400, HARNESS_UNAVAILABLE, REFUSED_DETAIL]);
     // The refused request made no run.
     const runs = await anonymous.call('GET', '/v1/research-runs', { auth: 'none' }, { limit: 100 });
     expect(runs.body.data.filter((run: Record<string, any>) => run.params.harness.reportWriterMode === 'sota')).toEqual([]);
+    // The placeholder names no model, so the start of the API names no frontier writer.
+    await Bun.sleep(200);
+    expect(plain.child.stderr()).not.toContain('FRONTIER_MODEL');
     await plain.child.stop();
   }, 180_000);
 
-  test('admits the sota mode when the deployment names the model of the frontier writer and has the key of its provider', async () => {
-    const frontier = await startApi('api-with-a-frontier-writer', { ...exampleEnvironment(), DEEP_SPRINTER_API_KEY: KEY, FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: 'a-test-key-that-no-output-must-name' });
-    const client = new Client(frontier.origin, frontier.contract, KEY);
-    const capabilities = await client.call('GET', '/v1/capabilities');
-    expect([capabilities.body.sotaAvailable, capabilities.body.writerModes]).toEqual([true, ['default', 'sota']]);
+  /** A deployment that names a frontier writer. No worker of this build has the adapter of its provider: T061 (round m4) adds it. */
+  const NAMED: { name: string; variables: Record<string, string>; model: string; provider: string }[] = [
+    { name: 'a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, model: 'claude-test-writer', provider: 'anthropic' },
+    { name: 'a frontier model with the key of its provider', variables: { FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: FRONTIER_KEY }, model: 'claude-test-writer', provider: 'anthropic' },
+    {
+      name: 'a frontier model of another provider with its key',
+      variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai', OPENAI_API_KEY: FRONTIER_KEY },
+      model: 'gpt-test-writer',
+      provider: 'openai',
+    },
+  ];
 
-    const created = await client.create(writerRequest, { idempotencyKey: newIdempotencyKey() });
-    expect([created.status, created.body.params.harness.reportWriterMode, created.body.status]).toEqual([202, 'sota', 'queued']);
-    expect((await client.call('GET', '/v1/capabilities', { auth: 'none' })).status).toBe(401);
-    await frontier.child.stop();
-  }, 180_000);
+  for (const [index, { name, variables, model, provider }] of NAMED.entries()) {
+    test(`offers the default writer only, and refuses the sota mode, when the deployment has ${name}`, async () => {
+      // The API starts without an error. Its start writes one line on its standard error: the line names the writer and
+      // its provider, and it names no key. The API offers no writer that a worker of this build cannot make.
+      const api = await startApi(`api-with-a-frontier-writer-${index}`, variables);
+      const anonymous = new Client(api.origin, api.contract, '');
+      const capabilities = await anonymous.call('GET', '/v1/capabilities', { auth: 'none' });
+      expect([capabilities.status, capabilities.body.sotaAvailable, capabilities.body.writerModes]).toEqual([200, false, ['default']]);
+
+      const refused = await anonymous.create(writerRequest, { auth: 'none' });
+      expect([refused.status, refused.body.type, refused.body.detail]).toEqual([400, HARNESS_UNAVAILABLE, REFUSED_DETAIL]);
+
+      await until(() => (api.child.stderr().includes(UNSERVED) ? true : undefined), START_MS, `the line of the frontier writer on the standard error of the API "${api.child.name}"`);
+      const lines = api.child.stderr().split('\n').filter((line) => line.includes(UNSERVED));
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] as string)).toEqual({
+        level: 'warn',
+        at: expect.any(String),
+        message: `FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", ${UNSERVED}`,
+        provider,
+        model,
+      });
+      expect(api.child.stdout() + api.child.stderr()).not.toContain(FRONTIER_KEY);
+
+      // The deployment still writes with the default writer: a request for it makes a run. No run has the mode `sota`.
+      const created = await anonymous.create(requestOf('quick'), { auth: 'none' });
+      expect([created.status, created.body.params.harness.reportWriterMode]).toEqual([202, 'default']);
+      expect((await anonymous.call('POST', `${runPath(created.body.id)}/actions/cancel`, { auth: 'none' })).status).toBe(200);
+      const runs = await anonymous.call('GET', '/v1/research-runs', { auth: 'none' }, { limit: 100 });
+      expect(runs.body.data.filter((run: Record<string, any>) => run.params.harness.reportWriterMode === 'sota')).toEqual([]);
+      await api.child.stop();
+    }, 180_000);
+  }
 });
 
 test('each response and each event agreed with the contract that the API publishes', () => {
   const count = (name: 'responses' | 'events'): number => contracts.reduce((sum, contract) => sum + contract.counters[name], 0);
-  expect(contracts).toHaveLength(3);
+  // The API of the workflow, the API of the example, and the three APIs of the deployments that name a frontier writer.
+  expect(contracts).toHaveLength(5);
   expect(count('responses')).toBeGreaterThan(40);
   expect(count('events')).toBeGreaterThan(20);
   // Each operation of the document answered with each status that this workflow uses, and the document describes

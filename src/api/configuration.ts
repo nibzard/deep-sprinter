@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
+import { FRONTIER_WRITER_PROVIDERS } from '../providers/writing/selection';
 import { RESEARCH_MODE_PRESETS, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
 import { capabilitiesOf, type DeploymentConfiguration } from '../service/index';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
@@ -71,21 +72,47 @@ function labelOf(environment: DeploymentEnvironment, name: string, fallback: str
 }
 
 /**
- * The frontier writer of the deployment (spec.md §5.3), or `null` when the deployment configures none.
- *
- * The writer is a model of a provider and the key of that provider. `FRONTIER_MODEL` without a value, or with the
- * placeholder of `.env.example`, configures no writer. A model without its key stops the start: the API would offer a
- * writer that cannot write.
+ * The frontier writer that the variables of the deployment name (spec.md §5.3), or `null` when they name none.
+ * `FRONTIER_MODEL` without a value, or with the placeholder of `.env.example`, names no writer.
  */
-function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
+function namedFrontier(environment: DeploymentEnvironment): ModelSelection | null {
   const model = valueOf(environment, 'FRONTIER_MODEL');
   if (model === undefined || model === FRONTIER_PLACEHOLDER) return null;
-  const provider = labelOf(environment, 'FRONTIER_PROVIDER', 'anthropic');
-  const key = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+  return { provider: labelOf(environment, 'FRONTIER_PROVIDER', 'anthropic'), model };
+}
+
+/**
+ * The frontier writer that the API offers (spec.md §5.3), or `null` when it offers none.
+ *
+ * The offer needs the two sides of the writer:
+ * - A worker of the build can make the adapter of the writer: `frontierProviders` names the provider of the writer.
+ * - The deployment configures the writer: `FRONTIER_MODEL` names a model, and the key of `FRONTIER_PROVIDER` has a
+ *   value. A model without its key stops the start: the API would offer a writer that cannot write.
+ *
+ * A writer that no worker of the build can make stops nothing: the API offers the default writer only, and
+ * `unservedFrontierWriter` names that writer.
+ */
+function offeredFrontier(environment: DeploymentEnvironment, frontierProviders: readonly string[]): ModelSelection | null {
+  const selection = namedFrontier(environment);
+  if (selection === null || !frontierProviders.includes(selection.provider)) return null;
+  const key = `${selection.provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
   if (valueOf(environment, key) === undefined) {
-    throw new ApiStartError(`${key} is not set. FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", and that writer needs the key of its provider. Set the key, or remove FRONTIER_MODEL to offer the default writer only.`);
+    throw new ApiStartError(
+      `${key} is not set. FRONTIER_MODEL names the frontier writer "${selection.model}" of the provider "${selection.provider}", and that writer needs the key of its provider. Set the key, or remove FRONTIER_MODEL to offer the default writer only.`,
+    );
   }
-  return { provider, model };
+  return selection;
+}
+
+/**
+ * The frontier writer that the variables of the deployment name and that the API does not offer, or `null`. The API
+ * offers the default writer only. The entry of the API reports the writer at its start.
+ *
+ * `configuration` is the configuration that `deploymentConfiguration` made from the same variables.
+ */
+export function unservedFrontierWriter(environment: DeploymentEnvironment, configuration: DeploymentConfiguration): ModelSelection | null {
+  const selection = namedFrontier(environment);
+  return selection === null || configuration.frontier !== null ? null : selection;
 }
 
 /**
@@ -106,13 +133,19 @@ function checkDecisionProvider(environment: DeploymentEnvironment): void {
  * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`). The worker
  * makes the same calibration from the same variables, so a run that the API admits gets the decision provider of a
  * worker of the same deployment without an error of the adapter (T109).
+ *
+ * `frontierProviders` are the providers with an adapter of a frontier writer in the build. The default is the list of
+ * this build (`FRONTIER_WRITER_PROVIDERS`). A test gives the list of another build.
  */
-export function deploymentConfiguration(environment: DeploymentEnvironment): DeploymentConfiguration {
+export function deploymentConfiguration(
+  environment: DeploymentEnvironment,
+  frontierProviders: readonly string[] = FRONTIER_WRITER_PROVIDERS,
+): DeploymentConfiguration {
   const research = {
     provider: labelOf(environment, 'RESEARCH_PROVIDER', 'cerebras'),
     model: labelOf(environment, 'RESEARCH_MODEL', 'qwen-3.8-27b'),
   };
-  const frontier = frontierOf(environment);
+  const frontier = offeredFrontier(environment, frontierProviders);
   checkDecisionProvider(environment);
   return {
     writerModes: frontier === null ? ['default'] : ['default', 'sota'],

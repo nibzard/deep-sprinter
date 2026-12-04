@@ -11,6 +11,16 @@ export interface ConfiguredWriter {
 
 export type ReportWriters = readonly ConfiguredWriter[];
 
+/**
+ * The providers for which this build has an adapter of a frontier writer, a `TextModel` for the `sota` report writer
+ * (spec.md §5.3).
+ *
+ * The API offers the mode `sota` for a provider of this list only (`src/api/configuration.ts`). So it offers no writer
+ * that a worker of this build cannot make. The list is empty. T061 (round m4) adds the name of a provider here and the
+ * adapter of that provider in the worker: the two changes make the offer of the API and the writers of the worker meet.
+ */
+export const FRONTIER_WRITER_PROVIDERS: readonly string[] = Object.freeze([]);
+
 const sameModel = (left: ModelSelection, right: ModelSelection): boolean =>
   left.provider === right.provider && left.model === right.model && left.version === right.version;
 

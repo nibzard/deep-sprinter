@@ -326,7 +326,8 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     return made;
   };
   // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
-  // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
+  // adapter of a frontier provider: `FRONTIER_WRITER_PROVIDERS` is empty, and the API offers `sota` for a provider of
+  // that list only. So a policy that offers `sota` refuses the start before the process opens a queue.
   const textModels = options.textModels ?? {};
   const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model, jevCalibrationOf(jevConfiguration?.model));
   const writers = reportWritersOf(policy, {

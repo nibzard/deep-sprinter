@@ -781,7 +781,7 @@ Layout:
 - `src/providers/writing/limits.ts` has `WRITER_BUDGETS` and `desiredWords`.
 - `src/providers/writing/writer.ts` has `reportChunksOf` and `createModelReportWriter`.
 - `src/providers/writing/report.ts` has `writeReport`: the draft and the artifact of one call of a writer.
-- `src/providers/writing/selection.ts` has `reportWritersOf` and `selectReportWriter`.
+- `src/providers/writing/selection.ts` has `reportWritersOf`, `selectReportWriter` and `FRONTIER_WRITER_PROVIDERS`. The last is the list of the providers with an adapter of a frontier writer in the build (since 2026-12-04, T126).
 - `src/providers/index.ts` has the ports `TextModel`, `TextRequest`, `WriterDraft` and `ReportWriter`, and `caller.stream` is in `src/providers/call.ts`.
 - `src/research/reports/citations.ts` has `checkUrls` and `withoutTrailingPunctuation`. `src/research/reports/fallback.ts` has `claimLinksByClaim`.
 - `tests/writers.test.ts` has 102 tests in 9 blocks. Its last block keeps the chunks of a draft on a private database of PostgreSQL. `tests/reports.test.ts` has 9 tests on the addresses that a writer wrote.
@@ -790,7 +790,7 @@ Decisions:
 
 - `TextModel` has `provider`, `model`, the optional `version` and `streamText(request, context)`. The adapter of Cerebras has `streamText` since T024. The request has no `response_format`.
 - The `default` writer is `createModelReportWriter(research)`. The research model of Cerebras has the text call `streamText` since T024. The request of that call has no `response_format`. It reads `delta.content` of the stream.
-- The `sota` writer is `createModelReportWriter(frontier)` on any `TextModel`. No adapter of a hosted frontier provider exists. A deployment that names a frontier writer needs that adapter.
+- The `sota` writer is `createModelReportWriter(frontier)` on any `TextModel`. No adapter of a hosted frontier provider exists. A deployment that names a frontier writer needs that adapter. Since 2026-12-04 (T126), the API offers the mode `sota` only when a worker of the build has the adapter of the provider. See "The offer of the mode `sota` and the writers of the worker (T126)".
 - `reportWritersOf(policy, { research, frontier })` makes the writers of a process. `selectReportWriter(writers, run.configuration.writer)` gives the writer of the selection of a run. The process writes with no other model after a restart.
 - Fast sends the effort `low` and 4,096 completion tokens. Deep sends the effort `medium` and 12,288 completion tokens. The desired output is 1,000 to 2,500 tokens for Fast and 2,500 to 6,000 tokens for Deep. The instructions ask for 750 to 1,900 words and for 1,900 to 4,500 words.
 - The context of the writer has a budget by research mode (T041, 2026-12-03). Fast gets 15,000 tokens and Deep gets 50,000 tokens (`WRITER_CONTEXT_TOKENS`). One token is 3 characters, so the budget is 45,000 characters for Fast and 150,000 characters for Deep. A character of another script counts as 6 characters, because the estimate of the adapter counts 2 tokens for it. A dossier with less evidence gives a shorter context. `writerContextOf(dossier, mode)` takes the research mode. A call without a mode gets the budget of Deep. The contested claims are always in the context. The tables, the calculations and the unresolved items take at most one half of the budget, or as much as the contested claims took when those took more than one half. A part that the budget cut states how many items stayed out. The question, the plan and the citation index of the context are not in the budget, as in T024. One cited source adds about 25 tokens to the request by the estimate of the adapter.
@@ -838,7 +838,7 @@ Work for later tasks:
 - T023: the coordinator calls `selectReportWriter` and `writeReport`, and it publishes each chunk as a `report.delta` event. The ledger of PostgreSQL refuses the operation `synthesize` until a migration adds it.
 - T027: a `report.delta` event has the number of the draft in `version`. A new number starts a new draft.
 - T041 is done (2026-12-03). The findings of the context follow the rank of their evidence. See "Decisions" above.
-- T061 and T066: the frontier writer and the local writer need an adapter that implements `TextModel`.
+- T061 and T066: the frontier writer and the local writer need an adapter that implements `TextModel`. T061 also puts the provider of its adapter in `FRONTIER_WRITER_PROVIDERS`. From then on, the API offers `sota` for a model of that provider with its key (T126).
 
 ### Jev decision adapter
 
@@ -1601,6 +1601,19 @@ Built on 2026-12-04 (task T109). The [research note](/notes/2026-12-04-t109-deci
 - **A request constant with one idempotency key replays the first run.** `createRun` with the same owner, the same idempotency key and the same request gives the first run. A test helper that makes the input must give a new key at each call. The first version of the tests of T109 shared one key, and a worker of the live mode got a run with the calibration of the fixture mode.
 - **A test that gives live providers to a run of the fixture policy now gets an error of the adapter.** The run has the calibration `fixture`, and the Jev adapter refuses it. The test must make the run with the policy of the live process (`providers.writerPolicy`).
 - `tests/worker.test.ts` has 156 tests and 0 fail. A mutation check of 10 mutations found no hole: each change of a rule of T109 made at least one test fail. `bun run verify` passes on a copy of the tree.
+
+### The offer of the mode `sota` and the writers of the worker (T126)
+
+Built on 2026-12-04 (task T126). The [research note](/notes/2026-12-04-t126-sota-offer-and-worker-writers.md) has the sources, the commands and the open parts. The logs are in `evidence/` of the session `work-00-session-a7ebcc86683fde5f` of `task-714c19aef6dcd411`. They are not in Git.
+
+- **Direction A: the API offers a mode only when a worker of the build can write with it.** Before T126, `FRONTIER_MODEL` with the key of `FRONTIER_PROVIDER` made the API offer `sota`. No worker of the build had an adapter for that writer. The worker in the fixture mode wrote the degraded report, and the run ended `partial`. The worker in the live mode refused a policy with `sota` at its start. From T126, the API offers `default` only, until a worker of the build has the adapter.
+- **One list makes the two sides meet.** `FRONTIER_WRITER_PROVIDERS` (`src/providers/writing/selection.ts`) names the providers with an adapter of a frontier writer in the build. The list is empty. `deploymentConfiguration` (`src/api/configuration.ts`) reads it. T061 (round m4) adds the adapter in the worker, and it adds the name of the provider in the list.
+- **The offer of `sota` needs three conditions, and the API reads them in this order.** First, `FRONTIER_MODEL` names a model. An empty value and the placeholder `<deployment-selected-model-id>` name no model. Second, the provider that `FRONTIER_PROVIDER` names is in the list. Third, the key of that provider has a value. A model of a provider in the list without its key stops the start of the API with `ApiStartError`, as before T126. A model of a provider that is not in the list stops nothing, with the key or without it.
+- **A model that no worker can use stops nothing, and the start of the API names it.** `startApi` writes one line of the level `warn` to its standard error. The message is `FRONTIER_MODEL names the frontier writer "<model>" of the provider "<provider>", and this build has no adapter for it. No worker can write with it, so the API offers the default writer only.` The fields `provider` and `model` complete the line. The line names no key.
+- **`.env.example` states the rule.** `FRONTIER_PROVIDER` and `FRONTIER_MODEL` are active lines, because the API reads them. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are comments that name round m4 and T061, because no code reads them in this build.
+- **A test can give the list of another build.** `startApi({ frontierProviders })` and `deploymentConfiguration(environment, frontierProviders)` take the list. The default is the list of the build. With the list `['anthropic']`, the API offers `['default', 'sota']` for a model of Anthropic with its key. It refuses the start without the key. It offers `default` for a provider that is not in the list. It writes no line for a writer that it offers. `reportWritersOf` then makes one writer for each offered mode, when the process has the adapter of each provider of the list.
+- **A policy that offers `sota` is a defect for a worker of this build.** `makeProviders` with that policy throws `adapter_error` with `sent: false`, and the message starts with `The process has no adapter for the sota report writer`. So an API that offers the mode admits a run that no worker can write.
+- **The tests prove the rules.** The block "the offer of the writer mode sota" of `tests/integration/headless.test.ts` sends the requests over HTTP to the documented entry. `tests/api.listen.test.ts` has the frontier variables in its entries of values. The test "the API offers only the report writers that a worker of the same deployment makes" is in `tests/worker.test.ts`, next to the test of T109. A mutation check of 7 mutations found no hole. The counts are in the research note.
 
 ## Method of work
 

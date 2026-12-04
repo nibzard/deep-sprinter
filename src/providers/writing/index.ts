@@ -17,4 +17,4 @@ export { WRITER_RANK_FACTORS, WRITER_RANK_WEIGHTS, type WriterRank, type WriterR
 export { WRITER_RULES, WRITER_SYSTEM, repairTask, writerMessages, writerTask } from './prompts';
 export { WRITER_OPERATION, createModelReportWriter, reportChunksOf } from './writer';
 export { writeReport, type WriteReportInput, type WriteReportResult } from './report';
-export { reportWritersOf, selectReportWriter, type ConfiguredWriter, type ReportWriters } from './selection';
+export { FRONTIER_WRITER_PROVIDERS, reportWritersOf, selectReportWriter, type ConfiguredWriter, type ReportWriters } from './selection';
