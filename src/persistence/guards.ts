@@ -21,7 +21,7 @@ const SECRET_PARTS = [
 ];
 
 // These names are a secret or a prompt only when they are the complete name.
-const SECRET_NAMES = new Set(['key', 'auth', 'messages']);
+const SECRET_NAMES: ReadonlySet<string> = new Set(['key', 'auth', 'messages']);
 
 // The counts of tokens that a model reports, for example `maxTokens` or `cacheReadTokens`. They are not credentials.
 // A name that is only `token` or `tokens`, or that has another word before it, can be a credential.

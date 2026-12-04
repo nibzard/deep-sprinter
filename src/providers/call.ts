@@ -1,5 +1,5 @@
 import type { Id } from '../research/runs/index';
-import type { ProviderAttemptLedger, ProviderOperation } from './attempt-ledger';
+import { responseKeyOf, type ProviderAttemptLedger, type ProviderOperation, type StoredResponse } from './attempt-ledger';
 import { createCallContext } from './call-context';
 import { ProviderError, toProviderError, type ProviderCallSite, type ProviderErrorCode } from './errors';
 import type { CallContext } from './index';
@@ -19,8 +19,17 @@ export interface ProviderAnswer<T> extends ProviderStated {
   value: T;
 }
 
+/**
+ * What names one logical call of an adapter. A repeated delivery of the task of the call gives the same key, when
+ * the adapter states the `request` of the call. An adapter sends the key to its provider only when the documentation
+ * of that provider names an idempotency key.
+ */
+export interface ProviderCallIdentity {
+  readonly idempotencyKey: string;
+}
+
 /** The request of an adapter to its provider. The signal ends when the call is cancelled or too late. */
-export type ProviderSend<T> = (signal: AbortSignal) => Promise<ProviderAnswer<T>>;
+export type ProviderSend<T> = (signal: AbortSignal, identity?: ProviderCallIdentity) => Promise<ProviderAnswer<T>>;
 
 /**
  * The source of the pieces of one streamed call. It yields each piece of the answer once, as the provider sends it.
@@ -30,13 +39,19 @@ export type ProviderSend<T> = (signal: AbortSignal) => Promise<ProviderAnswer<T>
 export type ProviderStreamSource<T> = AsyncGenerator<T, ProviderStated | void, void>;
 
 /** Opens the source of the pieces of one streamed call. The signal ends when the call is cancelled or too late. */
-export type ProviderOpen<T> = (signal: AbortSignal) => ProviderStreamSource<T>;
+export type ProviderOpen<T> = (signal: AbortSignal, identity?: ProviderCallIdentity) => ProviderStreamSource<T>;
 
 export interface ProviderCallSpec {
   /** The adapter that makes the call, for example `fixture`, `local_corpus` or `cerebras`. */
   provider: string;
   operation: ProviderOperation;
   model?: string;
+  /**
+   * What the adapter sends to its provider, as JSON. A call with the same `request` in the same task is the same
+   * logical call: it gets the key of the first call, and the ledger answers it from the stored response of the first
+   * call when that call succeeded. A call without `request` has no key.
+   */
+  request?: unknown;
   /** What the call reserves. The ledger records it before the adapter sends the request. */
   reservation: Readonly<ReservationAmounts>;
   /**
@@ -49,9 +64,11 @@ export interface ProviderCallSpec {
 /**
  * Runs one provider call for an adapter. Each call of an adapter goes through it:
  * 1. It checks the `CallContext`.
- * 2. It records the attempt and its reservation in the ledger.
- * 3. It ends the call at the deadline of the stage or at the limit of the adapter, the earlier one.
- * 4. It records the outcome, the error and the usage in the ledger.
+ * 2. When the adapter states its request and the ledger keeps the answer of that request for the task, it gives that
+ *    answer. The call makes no attempt.
+ * 3. It records the attempt and its reservation in the ledger.
+ * 4. It ends the call at the deadline of the stage or at the limit of the adapter, the earlier one.
+ * 5. It records the outcome, the error and the usage in the ledger, and the answer of a successful call.
  * It does not retry, queue or schedule a call.
  *
  * `stated` reads what the provider stated so far in a call that streams. The caller reads it when the signal ends the
@@ -231,6 +248,8 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
   ): Promise<T> {
     const site: ProviderCallSite = { provider: spec.provider, operation: spec.operation };
     const callContext = createCallContext(context, site);
+    const key = responseKeyOf(spec);
+    const identity: ProviderCallIdentity | undefined = key === undefined ? undefined : { idempotencyKey: key };
     checkCounts(spec.reservation, RESERVATION_MEMBERS, 'reservation', site);
     if (spec.timeoutMs !== undefined && !(Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0)) {
       throw adapterFault(
@@ -254,6 +273,34 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
     // spec.md §7.2: an external call gets a timeout that is not longer than the remaining stage budget.
     const timeoutMs = Math.min(callContext.deadlineMs - startedAtMs, spec.timeoutMs ?? LONGEST_TIMER_MS);
     const reservedMicroUsd = spec.reservation.costMicroUsd;
+
+    // spec.md §7.1: cache reusable successful responses. A repeated delivery of a task makes the call of the first
+    // delivery again. The ledger keeps the answer of that call.
+    if (key !== undefined && ledger.findResponse !== undefined) {
+      let stored: StoredResponse<T> | null;
+      try {
+        stored = await ledger.findResponse<T>({
+          runId: callContext.runId,
+          taskId: callContext.taskId,
+          provider: spec.provider,
+          operation: spec.operation,
+          request: spec.request,
+        });
+      } catch (cause) {
+        throw new ProviderError('ledger_unavailable', {
+          ...site,
+          message: `The attempt ledger did not say whether it keeps the answer of the call, so the adapter did not call the provider: ${describe(cause)}`,
+          sent: false,
+          cause,
+        });
+      }
+      if (stored !== null) {
+        // The call makes no attempt, so the reservation of its budget ends. When that end fails, the reservation
+        // stays in the ledger and the budget stays conservative.
+        await ledger.releaseReservation?.(callContext.runId, callContext.reservationId).catch(() => undefined);
+        return stored.value;
+      }
+    }
 
     let attempt;
     try {
@@ -338,7 +385,7 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
 
       let answer: ProviderAnswer<T>;
       try {
-        answer = checkedAnswer(await Promise.race([send(signal), ended]), site);
+        answer = checkedAnswer(await Promise.race([send(signal, identity), ended]), site);
       } catch (error) {
         // What the provider stated before the signal fired stays in the record: on the error of the adapter, or on the
         // source of a stream.
@@ -369,6 +416,7 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
           reportedCostMicroUsd: answer.reportedCostMicroUsd,
           estimatedCostMicroUsd: answer.estimatedCostMicroUsd,
         }),
+        ...(key === undefined ? {} : { response: { request: spec.request, value: answer.value } }),
       });
       return answer.value;
     } finally {
@@ -383,16 +431,21 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
     const stopped = new AbortController();
     const streamContext: CallContext = { ...context, signal: AbortSignal.any([context.signal, stopped.signal]) };
     let stated: ProviderStated | undefined;
+    // The adapter sets it when it opens its source. It stays `false` when the ledger answers from a stored response.
+    let opened = false;
 
-    const send: ProviderSend<undefined> = async (signal) => {
-      const source = open(signal);
+    // The answer of the call is the list of its pieces, so that the ledger keeps it for a repeated delivery of the task.
+    const send: ProviderSend<readonly T[]> = async (signal, identity) => {
+      const source = open(signal, identity);
+      opened = true;
+      const pieces: T[] = [];
       try {
         for (;;) {
           const step = await source.next();
           if (step.done) {
             stated = step.value ?? undefined;
             return {
-              value: undefined,
+              value: pieces,
               ...(stated?.usage === undefined ? {} : { usage: stated.usage }),
               ...(stated?.reportedCostMicroUsd === undefined ? {} : { reportedCostMicroUsd: stated.reportedCostMicroUsd }),
               ...(stated?.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: stated.estimatedCostMicroUsd }),
@@ -400,6 +453,7 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
           }
           // The attempt stays pending until the consumer has read this piece.
           await handoff.put(step.value);
+          pieces.push(step.value);
         }
       } catch (error) {
         if (error instanceof ProviderError) stated = error;
@@ -411,11 +465,19 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
     };
 
     return (async function* streamed(): AsyncGenerator<T, void, void> {
-      const call = callProvider(streamContext, spec, send, () => stated);
-      call.then(
-        () => handoff.end(),
-        (reason: unknown) => handoff.end({ reason }),
-      );
+      const call = callProvider<readonly T[]>(streamContext, spec, send, () => stated);
+      call
+        // A stored response sent nothing, so its pieces go to the consumer here.
+        .then(async (pieces) => {
+          for (const piece of opened ? [] : pieces) {
+            if (stopped.signal.aborted) return;
+            await handoff.put(piece);
+          }
+        })
+        .then(
+          () => handoff.end(),
+          (reason: unknown) => handoff.end({ reason }),
+        );
       try {
         for (;;) {
           const step = await handoff.next();
@@ -426,6 +488,8 @@ export function createProviderCaller(options: ProviderCallerOptions): ProviderCa
         stopped.abort();
         // The attempt is recorded once. A consumer that returned early waits here for that record.
         await call.catch(() => undefined);
+        // A stored piece that waits for the consumer ends the wait, because the consumer stopped.
+        handoff.end();
       }
     })();
   }

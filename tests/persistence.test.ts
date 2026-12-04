@@ -114,7 +114,14 @@ const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot', '0005_evidence_verdicts'];
+const MIGRATION_IDS = [
+  '0001_initial_schema',
+  '0002_absurd_0.5.1',
+  '0003_provider_attempts_synthesize',
+  '0004_run_snapshot',
+  '0005_evidence_verdicts',
+  '0006_provider_responses',
+];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -136,6 +143,7 @@ const CHILD_TABLES = [
   'evidence_passages',
   'finding_cards',
   'provider_attempts',
+  'provider_responses',
   'research_artifacts',
   'research_claims',
   'research_run_events',
@@ -235,6 +243,11 @@ const DONE: AttemptOutcome = {
   endedAtMs: 1_400,
   usage: { inputTokens: 12, outputTokens: 30, cacheReadTokens: 3 },
   charge: { kind: 'reported', costMicroUsd: 180 },
+};
+/** A success whose answer the ledger keeps for a repeated delivery of the task. */
+const ANSWERED: AttemptOutcome = {
+  ...DONE,
+  response: { request: { query: 'settled' }, value: { answer: 1 } },
 };
 const LOST: AttemptOutcome = {
   status: 'failed',
@@ -702,7 +715,7 @@ async function populate(run: ResearchRun): Promise<{ report: ReportArtifact; set
   await system.tasks.complete(id, 'task-a', { ok: true });
   await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-b' });
   const settled = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_settled' });
-  await system.providerAttempts.finishAttempt(settled.id, DONE);
+  await system.providerAttempts.finishAttempt(settled.id, ANSWERED);
   const pending = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_pending' });
   return { report, settled, pending };
 }
@@ -892,8 +905,8 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth, fifth] = readMigrations(MIGRATIONS);
-    expect([first, second, third, fourth, fifth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
+    const [first, second, third, fourth, fifth, sixth] = readMigrations(MIGRATIONS);
+    expect([first, second, third, fourth, fifth, sixth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -903,6 +916,7 @@ describe('the migration runner', () => {
       { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
       { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
       { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
+      { id: sixth.id, checksum: sixth.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -930,6 +944,7 @@ describe('the migration runner', () => {
       expect(first.stdout).toContain('applied 0002_absurd_0.5.1 in');
       expect(first.stdout).toContain('applied 0003_provider_attempts_synthesize in');
       expect(first.stdout).toContain('applied 0005_evidence_verdicts in');
+      expect(first.stdout).toContain('applied 0006_provider_responses in');
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
@@ -3329,6 +3344,10 @@ describe('the records of the tasks', () => {
     const again = await system.tasks.markDispatched(id, 'queued', { queueName: 'deep', absurdTaskId: 'absurd-y' });
     expect(again).toMatchObject({ state: 'queued', queueName: 'deep', absurdTaskId: 'absurd-y' });
     expect(await fresh.tasks.get(id, 'queued')).toEqual(again);
+    // A dispatch that names the task of the queue again changes nothing: two dispatchers that spawn one task leave the
+    // time of the first dispatch.
+    await sleep(5);
+    expect(await system.tasks.markDispatched(id, 'queued', { queueName: 'deep', absurdTaskId: 'absurd-y' })).toEqual(again);
   });
 
   it('gives each completion of a run its own sequence, and a reader misses no completion', async () => {
@@ -4330,7 +4349,8 @@ describe('the adapter of the service port', () => {
     await service.publishEvents(id, [{ type: 'report.started', version: 1 }]);
     await port.reports.saveReport(reportOf(id, 1));
     await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-a', input: { step: 1 } });
-    await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
+    const answered = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
+    await system.providerAttempts.finishAttempt(answered.id, ANSWERED);
     for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBeGreaterThan(0);
     expect(await service.getReport(CLIENT, id)).toMatchObject({ runId: id, version: 1 });
     // Another owner cannot delete the run.

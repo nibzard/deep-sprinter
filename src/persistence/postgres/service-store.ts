@@ -31,6 +31,19 @@ const OPEN_RUNS_PAGE_SIZE = 50;
 /** The statement of Absurd 0.5.1 that emits an event, as the migration `0002` defines it. */
 const EMIT_EVENT = `select absurd.emit_event($1::text, $2::text, $3::jsonb)`;
 
+/**
+ * The records of the tasks on PostgreSQL. The reconciler of the worker reads the intended tasks in a page of their
+ * own; the port `RunStore` needs only `listOpen`.
+ */
+export interface PostgresTaskRecords extends TaskRecords {
+  listIntended(options?: { limit?: number }): Promise<StoredTask[]>;
+  /**
+   * Records the dispatch of a task as `markDispatched` does, and states whether the store wrote. `changed` is `false`
+   * when the record already names that dispatch: a second dispatcher that spawned the same Absurd task changes nothing.
+   */
+  recordDispatch(runId: Id, taskKey: string, dispatch: { queueName: string; absurdTaskId: string }): Promise<{ task: StoredTask; changed: boolean }>;
+}
+
 /** `true` when the database ended a statement because the lock timeout passed (SQLSTATE `55P03`). */
 export function isLockTimeout(error: unknown): boolean {
   if (!(error instanceof PersistenceError) || error.code !== 'unavailable') return false;
@@ -63,7 +76,7 @@ export class PostgresRunStore implements RunStore {
   readonly events: EventRecords;
   readonly evidence: EvidenceRecords;
   readonly reports: ReportRecords;
-  readonly tasks: TaskRecords;
+  readonly tasks: PostgresTaskRecords;
   /**
    * The cursor of the coordinator on the run row. It is not a part of the port `RunStore`: only the kernel and the
    * reconciler of the worker (`src/worker`) use it.
@@ -128,8 +141,10 @@ export class PostgresRunStore implements RunStore {
       get: (runId, taskKey) => this.store.tasks.get(runId, taskKey),
       list: (runId, options) => this.store.tasks.list(runId, options),
       listOpen: (options) => this.store.tasks.listOpen(options),
+      listIntended: (options) => this.store.tasks.listIntended(options),
       listSucceededAfter: (runId, afterSeq, limit) => this.store.tasks.listSucceededAfter(runId, afterSeq, limit),
       markDispatched: (runId, taskKey, dispatch) => this.store.tasks.markDispatched(runId, taskKey, dispatch),
+      recordDispatch: (runId, taskKey, dispatch) => this.store.tasks.recordDispatch(runId, taskKey, dispatch),
       start: (runId, taskKey) => this.store.tasks.start(runId, taskKey),
       // The outcome of a task and its wake event commit together. The coordinator reads the outcomes above its cursor
       // before it waits for the event of a generation, so no completion is lost between the two.

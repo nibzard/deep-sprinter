@@ -1676,9 +1676,13 @@ describe('the Parallel search adapter', () => {
     });
 
     test('the provider states no charge, so each call states an estimate and no reported charge', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const { provider, ledger } = setup({ steps: [recorded('search-success'), recorded('search-429')] });
-      await provider.search({ query: QUERY }, context());
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      await provider.search({ query: QUERY }, own());
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
       const summary = await ledger.summarize(RUN_ID);
       expect([summary.reportedCostMicroUsd, summary.estimatedCostMicroUsd, summary.uncertainCostMicroUsd]).toEqual([
         0,
@@ -2737,6 +2741,10 @@ describe('the Parallel search adapter', () => {
     });
 
     test('the state is that of the last answer, also of an error answer and of an extraction', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const custom = configuration((value) => {
         value.headers.rateLimit = ['ratelimit-limit', 'ratelimit-remaining', 'ratelimit-reset'];
       });
@@ -2745,14 +2753,14 @@ describe('the Parallel search adapter', () => {
         configuration: custom,
         steps: [json(200, searchBody([]), headers), recorded('search-429'), recorded('extract-429')],
       });
-      await provider.search({ query: QUERY }, context());
+      await provider.search({ query: QUERY }, own());
       expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 200, rateLimit: headers, quota: {} });
       // The live answer with 429 has no header of a rate limit and no `retry-after` (T021).
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
       expect(provider.lastHeaders()).toEqual({ operation: 'search', status: 429, rateLimit: {}, quota: {} });
       // The built answer with 429 states the headers and a delay of 30 seconds. The adapter reads the delay of
       // `retry-after` on each answer.
-      await rejectionOf(() => provider.extract({ urls: [UN_URL] }, context()));
+      await rejectionOf(() => provider.extract({ urls: [UN_URL] }, own()));
       const extraction: ParallelHeaders = {
         operation: 'extract',
         status: 429,
@@ -2841,6 +2849,10 @@ describe('the Parallel search adapter', () => {
 
   describe('the key of the account', () => {
     test('the key is in the header of each request and in no message and no record', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const echo = refusal(`Invalid API key: ${API_KEY}.`);
       // A provider can state the key that it refuses in its message, and an error of the client can state the value
       // of a header. The adapter replaces the key in each message.
@@ -2856,7 +2868,7 @@ describe('the Parallel search adapter', () => {
           interrupted(200),
         ],
       });
-      expect(await provider.search({ query: QUERY }, context())).toHaveLength(10);
+      expect(await provider.search({ query: QUERY }, own())).toHaveLength(10);
       const errors: ProviderError[] = [];
       for (const request of [
         { query: QUERY },
@@ -2869,7 +2881,7 @@ describe('the Parallel search adapter', () => {
         { query: OVERLONG(PROVIDER_LIMITS.queryChars) },
         { query: '   ' },
       ]) {
-        errors.push(await rejectionOf(() => provider.search(request, context())));
+        errors.push(await rejectionOf(() => provider.search(request, own())));
       }
       // Each kind of failure that can state text from outside occurred: a limit, an error status, a message that is
       // not JSON, a connection that failed and a body that stopped.

@@ -1621,7 +1621,27 @@ describe('provider adapters', () => {
       await outputsOf(second);
       expect(plain(await first.ledger.listAttempts(RUN_ID))).toEqual(plain(await second.ledger.listAttempts(RUN_ID)));
       expect(plain(await first.ledger.summarize(RUN_ID))).toEqual(plain(await second.ledger.summarize(RUN_ID)));
-      expect((await first.ledger.listAttempts(RUN_ID)).length).toBeGreaterThan(30);
+      // The calls make 30 logical calls. A call that repeats the request of an earlier call of the task gets the
+      // stored answer of that call, and it records no attempt (spec.md §7.1). The repeated calls are the searches, the
+      // extraction of the content and the plans that the calls of the claims and of the analyses make again.
+      expect((await first.ledger.listAttempts(RUN_ID)).length).toBe(30);
+    });
+
+    test('a call that repeats the request of an earlier call of the task gets the stored answer and records no attempt', async () => {
+      const providers = fixture();
+      const before = await providers.search.search({ query: 'cost model' }, context());
+      const limited = await providers.search.search({ query: 'cost model', maxResults: 2 }, context());
+      const recorded = await providers.ledger.listAttempts(RUN_ID);
+      expect(recorded).toHaveLength(2);
+      // The same request in the same task: the ledger answers, and the adapter sends nothing.
+      expect(await providers.search.search({ query: 'cost model' }, context())).toEqual(before);
+      // A request with the same members in another order is the same request, also with another trace and reservation.
+      expect(await providers.search.search({ maxResults: 2, query: 'cost model' }, { ...context(), traceId: 'trace_2', reservationId: 'reservation_2' })).toEqual(limited);
+      expect(await providers.ledger.listAttempts(RUN_ID)).toEqual(recorded);
+      // Another request, and the same request in another task, make a call.
+      await providers.search.search({ query: 'cost model', maxResults: 1 }, context());
+      await providers.search.search({ query: 'cost model' }, { ...context(), taskId: 'task_2' });
+      expect(await providers.ledger.listAttempts(RUN_ID)).toHaveLength(recorded.length + 2);
     });
 
     test('the clock of the set is the only source of the retrieval time', async () => {

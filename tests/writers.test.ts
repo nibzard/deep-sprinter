@@ -3102,15 +3102,17 @@ describe('the text call of the adapter of Cerebras', () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ status: 'succeeded', usage: USAGE_OF_ANSWER, charge: { kind: 'estimated', costMicroUsd: CHARGE_OF_ANSWER } });
 
+    // The request is the request of the call that succeeded. In another task it makes a call: in the same task, the
+    // ledger answers it from the stored response of that call.
     script.push({ status: 200, headers: JSON_HEADERS, body: 'not an answer' });
-    const error = await rejectionOf(() => collect(model.streamText(requestOf('deep'), context())));
+    const error = await rejectionOf(() => collect(model.streamText(requestOf('deep'), context({ taskId: 'task_synthesis_2' }))));
     expect([error.code, error.sent]).toEqual(['invalid_response', true]);
     expect((await ledger.listAttempts(RUN))[1]).toMatchObject({ status: 'failed', error: { code: 'invalid_response' } });
 
     // An answer that is not a stream and that stopped at the limit gives its text, then the error of an answer that
     // is not complete. The provider charged for its tokens.
     script.push({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(completion('# A report that stops here', 'length')) });
-    const pieces = model.streamText(requestOf('deep'), context());
+    const pieces = model.streamText(requestOf('deep'), context({ taskId: 'task_synthesis_3' }));
     expect((await pieces.next()).value).toBe('# A report that stops here');
     const truncated = await rejectionOf(() => pieces.next());
     expect([truncated.code, truncated.detail, truncated.usage, truncated.estimatedCostMicroUsd]).toEqual([

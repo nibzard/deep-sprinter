@@ -29,11 +29,14 @@ function priceOf(call: RetrievalCall, options: WorkerProviderOptions): SearchRes
 /**
  * The hooks of the budget for the retrieval policy of one process: each search reserves its estimate in the ledger
  * before it starts (spec.md §7.2). The ledger refuses the call when the limit of the run admits no such reservation.
+ * A search whose answer the ledger keeps reserves nothing: a repeated delivery of the task gets the answer of its
+ * first delivery.
  */
 export function searchBudgetOf(
   ledger: BudgetedProviderAttempts,
   options: WorkerProviderOptions,
-): Pick<RetrievalPolicyOptions, 'reserve' | 'release'> {
+): Pick<RetrievalPolicyOptions, 'reserve' | 'release' | 'stored'> {
+  const find = ledger.findResponse;
   return {
     reserve: async (call, context) => {
       const price = priceOf(call, options);
@@ -49,6 +52,12 @@ export function searchBudgetOf(
       }
     },
     release: ledger.releaseSearch,
+    ...(find === undefined ? {} : {
+      stored: async (call, context) => {
+        const kept = await find({ runId: context.runId, taskId: context.taskId, provider: call.provider, operation: 'search', request: call.request });
+        return kept === null ? null : { answeredAtMs: kept.answeredAtMs };
+      },
+    }),
   };
 }
 

@@ -136,6 +136,9 @@ export function budgetedProviderAttempts(store: PostgresStore, now: () => number
     // The settlement of an attempt takes no lock of the budget: it would change no decision. An admission counts the
     // reservation of a call in flight, and an admission that holds the lock decides before the settlement commits.
     finishAttempt: (id, outcome) => ledger.finishAttempt(id, outcome),
+    findResponse: (request) => ledger.findResponse(request),
+    // A call that the ledger answered from a stored response made no attempt. Its reservation is a search that did not start.
+    releaseReservation: (runId, reservationId) => ledger.releaseSearch(runId, reservationId, now()),
     getAttempt: (id) => ledger.getAttempt(id),
     listAttempts: (id) => ledger.listAttempts(id),
     summarize: (id) => ledger.summarize(id),

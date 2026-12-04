@@ -1264,6 +1264,10 @@ describe('the Exa search adapter', () => {
     });
 
     test('the estimate after the call counts the results above the included results', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       // [the results of the answer, the charge in micro-USD]
       const CASES: readonly [number, number][] = [
         [0, 7_000],
@@ -1273,7 +1277,7 @@ describe('the Exa search adapter', () => {
         [20, 17_000],
       ];
       const { provider, ledger } = setup({ steps: CASES.map(([count]) => json(200, answerBody(textResults(count)))) });
-      for (const [count] of CASES) expect(await provider.search({ query: QUERY }, context())).toHaveLength(count);
+      for (const [count] of CASES) expect(await provider.search({ query: QUERY }, own())).toHaveLength(count);
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts.map((attempt) => attempt.charge)).toEqual(
         CASES.map(([, charge]) => ({ kind: 'estimated', costMicroUsd: charge })),
@@ -1563,20 +1567,24 @@ describe('the Exa search adapter', () => {
     });
 
     test('the state is that of the last answer, also of an error answer', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const headers = { 'x-exa-queued': 'true', 'x-exa-queue-ms': '1500' };
       const { provider } = setup({
         steps: [json(200, answerBody([]), headers), recorded('search-429'), recorded('search-401')],
       });
-      await provider.search({ query: QUERY }, context());
+      await provider.search({ query: QUERY }, own());
       expect(provider.lastHeaders()).toEqual({
         status: 200,
         rateLimit: { 'x-exa-queued': 'true', 'x-exa-queue-ms': '1500' },
         quota: {},
       });
       // The built answer with 429 states no header of the queue and no `retry-after`.
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
       expect(provider.lastHeaders()).toEqual({ status: 429, rateLimit: {}, quota: {} });
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
       expect(provider.lastHeaders()).toEqual({ status: 401, rateLimit: {}, quota: {} });
     });
 
@@ -1591,6 +1599,10 @@ describe('the Exa search adapter', () => {
     });
 
     test('a call that reached no answer keeps the state of the last answer', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const limited = configuration((value) => {
         value.timeouts.fastMs = 40;
       });
@@ -1598,15 +1610,19 @@ describe('the Exa search adapter', () => {
         configuration: limited,
         steps: [recorded('search-success'), disconnected('fetch failed'), recorded('search-timeout')],
       });
-      await provider.search({ query: QUERY }, context());
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
-      await rejectionOf(() => provider.search({ query: QUERY }, context()));
+      await provider.search({ query: QUERY }, own());
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
+      await rejectionOf(() => provider.search({ query: QUERY }, own()));
       expect(provider.lastHeaders()?.status).toBe(200);
     });
   });
 
   describe('the key of the account', () => {
     test('the key is in the header of each request and in no message and no record', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const echo = refusal(`Invalid API key: ${API_KEY}.`, 'INVALID_API_KEY');
       // A provider can state the key that it refuses in its message, and an error of the client can state the value
       // of a header. The adapter replaces the key in each message.
@@ -1622,7 +1638,7 @@ describe('the Exa search adapter', () => {
           interrupted(200),
         ],
       });
-      expect(await provider.search({ query: QUERY }, context())).toHaveLength(2);
+      expect(await provider.search({ query: QUERY }, own())).toHaveLength(2);
       const errors: ProviderError[] = [];
       for (const request of [
         { query: QUERY },
@@ -1635,7 +1651,7 @@ describe('the Exa search adapter', () => {
         { query: OVERLONG(PROVIDER_LIMITS.queryChars) },
         { query: '   ' },
       ]) {
-        errors.push(await rejectionOf(() => provider.search(request, context())));
+        errors.push(await rejectionOf(() => provider.search(request, own())));
       }
       // Each kind of failure that can state text from outside occurred: a limit, an error status, a message that is
       // not JSON, a connection that failed and a body that stopped.

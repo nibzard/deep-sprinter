@@ -161,7 +161,7 @@ export function createLocalCorpusSearchProvider(options: LocalCorpusOptions): Lo
     async search(request, context): Promise<SearchResult[]> {
       createCallContext(context, SEARCH_SITE);
       const parsed = parseSearchRequest(request, SEARCH_SITE);
-      return caller(context, { ...SEARCH_SITE, reservation: RESERVATION }, async () => {
+      return caller(context, { ...SEARCH_SITE, request, reservation: RESERVATION }, async () => {
         const terms = termsOf(parsed.query);
         const results = rankEntries(entries, parsed.query, parsed.maxResults ?? defaultMaxResults).map((entry) => ({
           url: entry.url,
@@ -179,7 +179,7 @@ export function createLocalCorpusSearchProvider(options: LocalCorpusOptions): Lo
     async extract(request, context): Promise<SourceSnapshot[]> {
       const callContext = createCallContext(context, EXTRACT_SITE);
       const urls = parseExtractRequest(request, EXTRACT_SITE);
-      return caller(context, { ...EXTRACT_SITE, reservation: RESERVATION }, async () => {
+      return caller(context, { ...EXTRACT_SITE, request, reservation: RESERVATION }, async () => {
         const retrievedAt = isoTimeOf(now());
         const snapshots: SourceSnapshot[] = [];
         const captured = new Set<string>();

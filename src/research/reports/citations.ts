@@ -44,7 +44,7 @@ export function checkCitations(text: string, sources: readonly ReportSource[]): 
 // A URL in the text of a report: `http` or `https`, a colon, two slashes, and a run of characters without whitespace, angle brackets, a backslash or a control character.
 const URL_IN_TEXT = /https?:\/\/[^\s<>\p{C}\\]+/giu;
 // The punctuation that can end a URL in a sentence, as in "See https://example.org/a.".
-const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', "'", '"', '*', '_', '~', ')', ']', '}']);
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set(['.', ',', ';', ':', '!', '?', "'", '"', '*', '_', '~', ')', ']', '}']);
 const OPENING_BRACKET: Readonly<Record<string, string>> = { ')': '(', ']': '[', '}': '{' };
 
 function occurrences(text: string, character: string): number {
