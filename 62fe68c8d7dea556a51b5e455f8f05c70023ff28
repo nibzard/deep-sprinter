@@ -1,0 +1,25 @@
+# Context
+
+## Background
+The user ordered "push all to main" at ~10:30 UTC on 2026-12-04. The delegate
+push tool pushline.py was gone, so this session recreated its mechanics with
+git plumbing (commit-tree + temp index), from inside the live run's checkout.
+
+## Why This Way
+The merge commit carries the TREE of the Looper tip 9d02179 (Integrate T128),
+so main's tree is exactly the verified tip (bun run verify 3,017 pass; the
+milestone review of 1c7583e ran the product in fixture mode). This clears the
+red CI state left by the T043 snapshot at e5a534a. A second commit re-adds
+to-do.json + to-do.schema.json per the "all" in the order (precedent f2840a9).
+
+## Gotchas
+- In-flight work was excluded on purpose: T048 (running) and T151
+  (complete, integration pending) are NOT in this push.
+- The next line push replaces main's tree with the tip tree and drops
+  to-do.json again unless the line carries it (known trade-off).
+- No note was pushed; this note is local only. No force push used.
+- Security scan before push: 150 files, no .env, no key-shaped strings.
+
+## Related
+- 62fe68c (merge), 7316614 (task file), 9d02179 (tip at push time),
+  f598592/f2840a9 (the earlier push with the same shape)
