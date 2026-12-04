@@ -67,11 +67,6 @@ class Judge:
         raise NotImplementedError
 
 
-def describe(judge) -> dict:
-    """ The judge of a batch, for the run record. """
-    return {"name": judge.name, **judge.describe()}
-
-
 def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -99,6 +94,19 @@ def configuration_sha256(name: str, configuration: dict) -> str:
 
 def judge_sha256(judge) -> str:
     return configuration_sha256(judge.name, judge.configuration())
+
+
+def describe(judge) -> dict:
+    """
+    The judge of a batch, for the run record. The record states the digest of the configuration, so that a later
+    stage can find the verdicts of that judge without the judge itself.
+    """
+    return {"name": judge.name, **judge.describe(), "judge_sha256": judge_sha256(judge)}
+
+
+def same_judge(record: dict, judge) -> bool:
+    """ Whether `record`, the judge of a run record, is `judge`. The verdicts of one are good for the other. """
+    return (record.get("name"), record.get("judge_sha256")) == (judge.name, judge_sha256(judge))
 
 
 def cache_key(judge, entry, report_sha256: str) -> dict[str, str]:

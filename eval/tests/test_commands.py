@@ -11,10 +11,16 @@ from unittest import mock
 from eval.harness import __main__ as cli
 
 README = Path(cli.EVAL) / "README.md"
-COMMANDS = ("score-modegolden", "fetch-datasets", "select-heldout", "score-verdicts", "bench", "bench-legacy")
+COMMANDS = ("score-modegolden", "fetch-datasets", "select-heldout", "score-verdicts", "bench", "bench-legacy", "judge", "score", "report", "agreement")
 SHARED = "--manifest --cache --limit --output --budget-usd --concurrency --retrieval --condition --build".split()
-BENCH = sorted(["--api", "--api-key-env", "--depth", "--optimize-for", "--writer-mode", "--max-cost-usd", "--max-wall-clock-ms", "--timeout-s", "--poll-interval-s", *SHARED])
-LEGACY = sorted(["--checkout", "--command", "--task-reserve-usd", "--timeout-s", "--depth", "--max-sources", "--cache-prefix", "--cache-condition", "--resume", *SHARED])
+TASKS = "--manifest --cache --limit".split()
+BENCH = sorted(["--api", "--api-key-env", "--depth", "--optimize-for", "--writer-mode", "--sota-writer-label", "--max-cost-usd", "--max-wall-clock-ms", "--timeout-s", "--poll-interval-s", "--judge", "--pilot", *SHARED])
+LEGACY = sorted(["--checkout", "--command", "--task-reserve-usd", "--timeout-s", "--depth", "--max-sources", "--cache-prefix", "--cache-condition", "--resume", "--judge", "--pilot", *SHARED])
+JUDGE = sorted(["--batch", "--reports", "--judge", "--pilot", "--writer-label", "--writer-mode", "--name", "--retrieval", "--output", "--budget-usd", "--concurrency", "--condition", "--build", *TASKS])
+SCORE = sorted(["--batch", "--judge", "--output", *TASKS])
+REPORT = sorted("--baseline --candidate --allow-same-family --output".split())
+AGREEMENT = sorted(["--batch", "--judge", "--reference", "--tolerance", "--output", *TASKS])
+GRADED = ("bench", "bench-legacy", "judge", "score", "report", "agreement")
 
 
 class CommandTests(unittest.TestCase):
@@ -25,7 +31,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 0)
         return sorted(set(re.findall(r"(--[a-z][a-z-]*)", printed.getvalue())) - {"--help"})
 
-    def test_the_parser_knows_the_six_commands(self):
+    def test_the_parser_knows_its_commands(self):
         listed = re.search(r"\{([a-z,-]+)\}", cli.build_parser().format_help()).group(1).split(",")
         self.assertEqual(sorted(listed), sorted(COMMANDS))
 
@@ -38,11 +44,11 @@ class CommandTests(unittest.TestCase):
         named = [match.group(1) for row in rows if (match := re.search(r"eval\.harness ([a-z-]+)", row))]
         self.assertEqual(sorted(named), sorted(COMMANDS))
 
-    def test_each_option_of_the_two_benchmark_commands_is_in_the_readme(self):
+    def test_each_option_of_each_command_is_in_the_readme(self):
         readme = README.read_text(encoding="utf-8")
-        for command in ("bench", "bench-legacy"):
+        for command in GRADED:
             options = self.options_of(command)
-            self.assertGreater(len(options), 10, command)
+            self.assertGreater(len(options), 3, command)
             for option in options:
                 with self.subTest(command=command, option=option):
                     self.assertIn(option, readme)
@@ -50,6 +56,9 @@ class CommandTests(unittest.TestCase):
     def test_each_command_has_its_options(self):
         self.assertEqual(self.options_of("bench"), BENCH)
         self.assertEqual(self.options_of("bench-legacy"), LEGACY)
+        for command, options in (("judge", JUDGE), ("score", SCORE), ("report", REPORT), ("agreement", AGREEMENT)):
+            with self.subTest(command=command):
+                self.assertEqual(self.options_of(command), options)
 
     def test_the_defaults_of_the_two_commands_are_those_of_the_readme(self):
         parser = cli.build_parser()
@@ -60,7 +69,12 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((bench.timeout_s, bench.max_cost_usd, bench.max_wall_clock_ms, legacy.budget_usd, bench.budget_usd), (None, None, None, 6.0, 6.0))
         # The test reads the README without its line breaks, so a sentence can wrap.
         readme = " ".join(README.read_text(encoding="utf-8").split())
-        for text in ("The default is 900 seconds", "The default is 4 for `bench`, and 6 for `bench-legacy`", "`--max-sources` is 10 by default", "The default is `cold`", "The default is 6.00 USD", "The default is `DEEP_SPRINTER_API_KEY`", "The default is `balanced`"):
+        # The defaults of the commands of the results.
+        graded = parser.parse_args(["judge", "--reports", "reports", "--judge", "stub"])
+        agreement = parser.parse_args(["agreement", "--batch", "b", "--reference", "draco=x=y", "--output", "o.json"])
+        self.assertEqual((graded.budget_usd, graded.concurrency, graded.writer_mode, graded.name, graded.retrieval), (1.8, 4, "default", "stored", "not stated"))
+        self.assertEqual((agreement.tolerance, cli.report_defaults(parser)), (0.03, {name: getattr(graded, name) for name in cli.REPORT_OPTIONS}))
+        for text in ("The default is 900 seconds", "The default is 4 for `bench`, and 6 for `bench-legacy`", "`--max-sources` is 10 by default", "The default is `cold`", "The default is 6.00 USD", "The default is `DEEP_SPRINTER_API_KEY`", "The default is `balanced`", "The default is 1.80 USD", "The default is 0.03, three points"):
             self.assertIn(text, readme)
 
     def test_the_options_that_a_command_needs_end_it_with_a_message(self):
@@ -106,3 +120,25 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(code, 1)
             options = legacy_batch.call_args.args[0]
             self.assertEqual((options.command, options.task_reserve_usd, options.cache_condition, options.resume), (["stand-in", "--flag"], 0.5, "warm", False))
+            # The four commands of the results read a batch or its scores.
+            defaults = cli.report_defaults(cli.build_parser())
+            with mock.patch.object(cli, "judge_command", return_value=0) as judge:
+                self.assertEqual(cli.main(["judge", "--reports", "reports", "--judge", "stub"]), 0)
+            self.assertEqual((judge.call_args.args[0].command, judge.call_args.args[0].reports, judge.call_args.args[0].judge, judge.call_args.args[1]), ("judge", Path("reports"), "stub", defaults))
+            scored = {"batch": "b"}
+            manifest, cache = cli.MANIFESTS / "development-v1.json", cli.DEFAULT_CACHE
+            with mock.patch.object(cli.results, "score_batch", return_value=scored) as score_batch, mock.patch.object(cli, "write_json") as write:
+                cli.main(["score", "--batch", "batch", "--judge", "stub", "--limit", "2", "--output", "scores.json"])
+            score_batch.assert_called_once_with(Path("batch"), judge="stub", manifest=manifest, cache=cache, limit=2)
+            write.assert_called_once_with(Path("scores.json"), scored)
+            with mock.patch.object(cli.batch, "read_json", side_effect=[{"side": "baseline"}, {"side": "candidate"}]) as read_json, mock.patch.object(cli.results, "compare", return_value={"compared": True}) as compare, mock.patch.object(cli.results, "report_lines", return_value=["line"]) as report_lines, mock.patch.object(cli, "write_json") as write, contextlib.redirect_stdout(io.StringIO()) as printed:
+                cli.main(["report", "--baseline", "baseline.json", "--candidate", "candidate.json", "--allow-same-family", "--output", "comparison.json"])
+            self.assertEqual([call.args for call in read_json.call_args_list], [(Path("baseline.json"),), (Path("candidate.json"),)])
+            compare.assert_called_once_with({"side": "baseline"}, {"side": "candidate"}, allow_same_family=True)
+            self.assertEqual((printed.getvalue(), write.call_args.args), ("line\n", (Path("comparison.json"), {"compared": True})))
+            entries = [("draco", 0, None)]
+            with mock.patch.object(cli.results, "score_batch", return_value=scored), mock.patch.object(cli.results, "tasks_of", return_value=entries) as tasks_of, mock.patch.object(cli.results, "agreement_batch", return_value={"agreement": True}) as agreement_batch, mock.patch.object(cli.results, "agreement_lines", return_value=["agreement line"]), mock.patch.object(cli, "write_json") as write, contextlib.redirect_stdout(io.StringIO()) as printed:
+                cli.main(["agreement", "--batch", "batch", "--reference", "draco=haiku=dir", "--reference", "draco=haiku-two=dir-two", "--tolerance", "0.1", "--output", "agreement.json"])
+            tasks_of.assert_called_once_with(Path("batch"), manifest, cache, None)
+            agreement_batch.assert_called_once_with(scored, {"draco": {"haiku": "dir", "haiku-two": "dir-two"}}, entries, tolerance=0.1)
+            self.assertEqual((printed.getvalue(), write.call_args.args), ("agreement line\n", (Path("agreement.json"), {"agreement": True})))

@@ -183,24 +183,29 @@ test('moves the cursor and keeps the draft when the completion is old or its art
 });
 
 test('maps snapshots and terminal events to the five view phases', () => {
+  const noCoverage = { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 };
   expect(initialResearchState).toEqual({
     phase: 'idle', runId: null, topic: '', status: null, runPhase: null, startedAt: null, endedAt: null, stopReason: null, reason: null,
-    lastEventId: 0, stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 }, findings: [], findingVersions: new Map(), draft: null, report: null,
+    lastEventId: 0, stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 }, coverage: noCoverage, findings: [], findingVersions: new Map(),
+    draft: null, report: null,
   });
   for (const status of ['queued', 'running', 'finalizing'] as const) {
     expect(stateFromSnapshot(snapshot({ status })).phase).toBe('live');
   }
 
-  // The snapshot gives the topic, the public status, the phase, the counts and why the research stopped.
+  // The snapshot gives the topic, the public status, the phase, the counts, the coverage and why the research stopped.
   const counts = { activeBranches: 2, sourcesExamined: 17, findings: 1 };
+  const coverage = { requiredQuestions: 3, covered: 2, partial: 0, missing: 1 };
   const live = stateFromSnapshot(snapshot({
-    topic: 'Tolls of bridges', status: 'finalizing', phase: 'writing', stats: counts, stopReason: 'deadline', eventWatermark: 7, findings: [card(1)],
+    topic: 'Tolls of bridges', status: 'finalizing', phase: 'writing', stats: counts, coverage, stopReason: 'deadline', eventWatermark: 7, findings: [card(1)],
   }));
   expect(live).toEqual({
     phase: 'live', runId: runId, topic: 'Tolls of bridges', status: 'finalizing', runPhase: 'writing', startedAt: null, endedAt: null,
-    stopReason: 'deadline', reason: null, lastEventId: 7, stats: counts, findings: [card(1)], findingVersions: new Map([['finding_01', 1]]),
+    stopReason: 'deadline', reason: null, lastEventId: 7, stats: counts, coverage, findings: [card(1)], findingVersions: new Map([['finding_01', 1]]),
     draft: null, report: null,
   });
+  // The events of the log change no member of the coverage: it stays the one of the snapshot.
+  expect(researchReducer(live, eventOf(8, 'run.terminal', { status: 'partial' })).coverage).toBe(coverage);
 
   const writing = researchReducer(live, eventOf(8, 'run.phase', { phase: 'writing' }));
   const withDraft = researchReducer(writing, start(9));

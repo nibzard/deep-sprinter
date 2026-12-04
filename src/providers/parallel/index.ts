@@ -1,12 +1,19 @@
 import type { SourceSnapshot } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
-import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
 import { ProviderError, type ProviderCallSite } from '../errors';
-import { headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
-import type { CallContext, ExtractOutcome, ExtractRequest, SearchProvider, SearchRequest, SearchResult } from '../index';
+import { ApiKeySchema, headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import type {
+  CallContext,
+  ExtractOutcome,
+  ExtractRequest,
+  SearchOutcome,
+  SearchProvider,
+  SearchRequest,
+  SearchResult,
+} from '../index';
 import { parseExtractRequest, parseSearchRequest } from '../requests';
 import { canonicalizeUrl, createSourceSnapshot, isSourceUrl, isoTimeOf, pageTitleOf } from '../sources';
 import type { ReservationAmounts } from '../usage';
@@ -78,6 +85,10 @@ export interface ParallelOptions {
  * known links.
  */
 export interface ParallelSearchProvider extends SearchProvider {
+  /**
+   * The search with the number of results of the answer that the adapter refused. `search` gives its `results` only.
+   */
+  searchWithCounts(request: SearchRequest, context: CallContext): Promise<SearchOutcome>;
   readonly provider: 'parallel';
   readonly ledger: ProviderAttemptLedger;
   /**
@@ -96,9 +107,6 @@ const SEARCH_SITE = { provider: 'parallel', operation: 'search' } as const satis
 const EXTRACT_SITE = { provider: 'parallel', operation: 'extract' } as const satisfies ProviderCallSite;
 const CONFIGURE_SITE = { provider: 'parallel', operation: 'configure' } as const satisfies ProviderCallSite;
 const KEY_HEADER = 'x-api-key';
-// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a
-// space at an end, which would change the key.
-const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
 
 /**
  * The messages of an error and of the errors that it names as their cause. The caller of the ledger keeps only the
@@ -155,7 +163,7 @@ function statusError(
  * The adapter does not retry. The scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createParallelSearchProvider(options: ParallelOptions): ParallelSearchProvider {
-  const key = safeParseContract(API_KEY, options.apiKey);
+  const key = safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
@@ -250,9 +258,9 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
 
   /**
    * The snapshots of the pages of an extraction answer, in the order of the provider. Three pages give no snapshot:
-   * one with a link that the contract refuses, because the caller must get no such link; one without text; and one
-   * whose canonical link is that of an earlier page. The other pages stay, for the reasons that `searchResultsOf`
-   * states.
+   * one with a link that the contract refuses, because the caller must get no such link; one without source text; and
+   * one whose canonical link is that of an earlier page. The other pages stay, for the reasons that
+   * `searchResultsOf` states.
    */
   function snapshotsOf(
     answer: ParallelExtractAnswer,
@@ -334,7 +342,10 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
     provider: 'parallel',
     ledger,
 
-    async search(request, context): Promise<SearchResult[]> {
+    search: async (request, context): Promise<SearchResult[]> =>
+      (await provider.searchWithCounts(request, context)).results,
+
+    async searchWithCounts(request: SearchRequest, context: CallContext): Promise<SearchOutcome> {
       const { query, modeName, maxResults, reservation } = planOf(request);
       return caller(
         context,

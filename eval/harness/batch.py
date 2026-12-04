@@ -40,8 +40,8 @@ BUDGET_FILE = "budget.json"
 SUMMARY_FILE = "summary.json"
 REPORTS = "reports"
 VERDICTS = "verdicts"
-""" The files of Looper in a work tree. They are not a part of the build. """
-NOT_BUILD = "to-do.json"
+""" The files of Looper at the root of a work tree: the backlog, its schema and the directory of its context. They are not a part of the build. """
+NOT_BUILD = ("to-do.json", "to-do.schema.json", "to-do.json.context")
 
 COMPLETED = "completed"
 PARTIAL = "partial"
@@ -83,34 +83,51 @@ def git_head(directory) -> str | None:
 
 def build_of(directory) -> dict | None:
     """
-    The build of the tree in `directory`: the commit of `HEAD`, and a digest of each change that is not committed.
-    The result is `None` outside a Git work tree.
+    The build of the work tree that holds `directory`: the commit of `HEAD`, and a digest of each change that is not
+    committed. `directory` can be below the root of the work tree, as `eval/` is. Each path of a change starts at that
+    root. The result is `None` outside a Git work tree.
+
+    The digest holds one record for each change, sorted by the status and the path: the status, the path and a NUL
+    byte, then the earlier path of a rename and a NUL byte, then the digest of the bytes of the file when the path is
+    a file. Two contents of one changed file thus give two digests. The files of Looper (`NOT_BUILD`) are not changes.
     """
-    def git(*arguments):
-        return subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True, errors="replace")
+    def git(at, *arguments):
+        return subprocess.run(["git", "-C", str(at), *arguments], capture_output=True)
 
     commit = git_head(directory)
     if commit is None:
         return None
-    status = git("status", "--porcelain", "--untracked-files=all")
-    digest = hashlib.sha256()
-    changes = 0
-    for line in sorted(status.stdout.splitlines()):
-        path = line[3:]
-        if path.startswith(NOT_BUILD):
+    top = git(directory, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return None
+    root = os.fsdecode(top.stdout.rstrip(b"\n"))
+    # `-z` gives each path as it is, without quotes, and it ends each path with a NUL byte. A rename has two paths.
+    paths = git(root, "status", "--porcelain", "-z", "--untracked-files=all").stdout.split(b"\0")
+    changes = []
+    position = 0
+    while paths[position]:
+        code, path = paths[position][:2], paths[position][3:]
+        renamed = b"R" in code or b"C" in code
+        changes.append((code, path, paths[position + 1] if renamed else None))
+        position += 2 if renamed else 1
+    digest, count = hashlib.sha256(), 0
+    for code, path, earlier in sorted(changes, key=lambda change: b" ".join(change[:2])):
+        name = os.fsdecode(path)
+        if any(name == entry or name.startswith(entry + "/") for entry in NOT_BUILD):
             continue
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        changes += 1
-        digest.update(line.encode("utf-8"))
-        file = Path(directory) / path
+        digest.update(code + b" " + path + b"\0")
+        if earlier is not None:
+            digest.update(earlier + b"\0")
+        file = Path(root) / name
         if file.is_file():
-            digest.update(file.read_bytes())
+            with file.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+        count += 1
     return {
         "commit": commit,
-        "dirty": changes > 0,
-        "changes": changes,
-        "changes_sha256": digest.hexdigest() if changes else None,
+        "dirty": count > 0,
+        "changes": count,
+        "changes_sha256": digest.hexdigest() if count else None,
     }
 
 

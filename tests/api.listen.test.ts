@@ -1,10 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
+import { deploymentCapabilities } from '../src/api/configuration';
 import { migrate } from '../src/persistence/index';
+import { RESEARCH_MODE_PRESETS } from '../src/research/runs/index';
+import { parseContract } from '../src/service/validation/errors';
+import { CONTRACT_LIMITS } from '../src/service/validation/limits';
+import { RunCapabilitiesSchema } from '../src/service/validation/schemas';
 import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { registerCleanup, resourcePrefix, sh } from '../spikes/absurd-coordinator/testing/resources';
 
 /** `dev:api` runs this file with `bun run`. */
 const ENTRY_POINT = resolve(import.meta.dir, '../src/api/index.ts');
@@ -69,6 +75,25 @@ const processes: { child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>; directory: s
 function environmentOf(variables: Record<string, string>): Record<string, string> {
   const inherited = Object.fromEntries(INHERITED.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
   return { ...inherited, DATABASE_URL: database.url, ...variables };
+}
+
+/** The name of each temporary directory of a process of the entry point. */
+const PROCESS_DIRECTORY = `${realpathSync(tmpdir())}/deep-sprinter-api-`;
+
+/**
+ * Registers the stop of the processes of the entry point that a test leaves when it ends at its time limit. Looper
+ * runs the block after the operation. A process is one of them when its command line has the entry point of this tree
+ * and its working directory is a directory of a process of this test.
+ */
+function registerEntryCleanup(): void {
+  registerCleanup(
+    `${resourcePrefix()}-api-entry`,
+    `
+for _api_pid in $(pgrep -f -- ${sh(ENTRY_POINT)} 2>/dev/null || true); do
+  case "$(readlink "/proc/$_api_pid/cwd" 2>/dev/null)" in ${sh(PROCESS_DIRECTORY)}*) kill -9 "$_api_pid" 2>/dev/null || true ;; esac
+done
+`,
+  );
 }
 
 /** Starts the entry point. Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of the test. */
@@ -144,6 +169,7 @@ const held = LINUX
   : undefined;
 
 beforeAll(async () => {
+  registerEntryCleanup();
   database = await createPrivateDatabase({ suffix: 'api_listen' });
   const pool = new pg.Pool({ connectionString: database.url });
   try {
@@ -212,7 +238,7 @@ describe('the listen address of the API', () => {
     { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
     { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
     { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
-    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 4 migrations. Run `bun run db:migrate` before the API.'] },
+    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 5 migrations. Run `bun run db:migrate` before the API.'] },
   ];
 
   for (const { name, variables, error, bareDatabase } of REFUSALS) {
@@ -241,6 +267,72 @@ describe('the listen address of the API', () => {
       }
       // The message has no password and no key of the environment of the process.
       expect(ended.stderr).not.toContain('not-the-password');
+    }, REFUSAL_LIMIT + 2 * 60_000);
+  }
+
+  // The capabilities publish the configuration of the deployment. The entry validates each value of a variable before
+  // it opens a connection: a value that is not valid stops the start, and the message names the variable. An empty
+  // variable is the same as a variable that is not set.
+  interface Value {
+    name: string;
+    variables: Record<string, string>;
+    /** The entry does not start. This is the message of its error, without the name of the error. */
+    refusal?: string;
+    /** The API starts, and `GET /v1/capabilities` states these members, at their path. */
+    published?: Record<string, unknown>;
+  }
+  const INVISIBLE = '\u200b';
+  const VALUES: Value[] = [
+    { name: 'RESEARCH_FAST_MAX_COST_USD with text that is not a number', variables: { RESEARCH_FAST_MAX_COST_USD: 'abc' }, refusal: 'Invalid RESEARCH_FAST_MAX_COST_USD: "abc" is not a number above 0.' },
+    { name: 'an empty RESEARCH_FAST_MAX_COST_USD', variables: { RESEARCH_FAST_MAX_COST_USD: '' }, published: { 'limits.fast.maxCostUsd': RESEARCH_MODE_PRESETS.fast.maxCostUsd } },
+    // A valid number replaces the limit of the preset: a published limit is the value of the configuration and not a constant.
+    { name: 'RESEARCH_FAST_MAX_COST_USD with a number', variables: { RESEARCH_FAST_MAX_COST_USD: '0.5' }, published: { 'limits.fast.maxCostUsd': 0.5 } },
+    { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with text that is not a number', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: 'abc' }, refusal: 'Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "abc" is not an integer above 0.' },
+    { name: 'an empty RESEARCH_DEEP_WALL_CLOCK_MS', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '' }, published: { 'limits.deep.maxWallClockMs': RESEARCH_MODE_PRESETS.deep.maxWallClockMs } },
+    { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '130000' }, published: { 'limits.deep.maxWallClockMs': 130_000 } },
+    // An integer of the contract is a safe integer. A duration above that range makes the schema of each answer refuse the limit.
+    {
+      name: 'RESEARCH_FAST_WALL_CLOCK_MS above the range of the integers of the contract',
+      variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER + 1) },
+      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${Number.MAX_SAFE_INTEGER + 1}" is not an integer above 0.`,
+    },
+    {
+      name: 'RESEARCH_DEEP_EVIDENCE_DEADLINE_MS far above the range of the integers of the contract',
+      variables: { RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: '99999999999999999999' },
+      refusal: 'Invalid RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: "99999999999999999999" is not an integer above 0.',
+    },
+    // The refusal starts above the range: the last integer of the contract is valid, and the capabilities publish it.
+    {
+      name: 'RESEARCH_FAST_WALL_CLOCK_MS with the last integer of the contract',
+      variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER) },
+      published: { 'limits.fast.maxWallClockMs': Number.MAX_SAFE_INTEGER },
+    },
+    // A model is a name, so text is a valid value of `RESEARCH_MODEL`. The capabilities publish it as the label of the default writer.
+    { name: 'RESEARCH_MODEL with text', variables: { RESEARCH_MODEL: 'abc' }, published: { defaultWriterLabel: 'abc' } },
+    {
+      name: 'RESEARCH_MODEL with a name that has no visible character',
+      variables: { RESEARCH_MODEL: INVISIBLE },
+      refusal: `Invalid RESEARCH_MODEL: ${JSON.stringify(INVISIBLE)} is not a name with at least one visible character and at most ${CONTRACT_LIMITS.writerLabelChars} code points.`,
+    },
+    { name: 'an empty RESEARCH_MODEL', variables: { RESEARCH_MODEL: '' }, published: { defaultWriterLabel: 'qwen-3.8-27b' } },
+  ];
+  const memberAt = (body: unknown, path: string): unknown => path.split('.').reduce((node: any, member: string) => node[member], body);
+
+  for (const { name, variables, refusal, published } of VALUES) {
+    test(`the entry and GET /v1/capabilities handle ${name}`, async () => {
+      if (refusal !== undefined) {
+        const ended = await runEntry(variables);
+        expect([ended.status, ended.stdout, ended.stderr], name).toEqual([1, '', `${REFUSED}ApiStartError: ${refusal}\n`]);
+        return;
+      }
+      const api = await startApi(variables);
+      const response = await fetch(`http://127.0.0.1:${api.port}/v1/capabilities`, { signal: AbortSignal.timeout(TIME_LIMIT) });
+      const body = await response.json();
+      // The body passes the schema that the document publishes for the capabilities.
+      expect([response.status, parseContract(RunCapabilitiesSchema, body)], name).toEqual([200, body]);
+      // The limits and the label are the values of the configuration that the entry validated, and an empty variable gives the default.
+      for (const [path, value] of Object.entries(published ?? {})) expect(memberAt(body, path), `${name}: ${path}`).toEqual(value);
+      expect(body, name).toEqual(deploymentCapabilities(variables));
     }, REFUSAL_LIMIT + 2 * 60_000);
   }
 

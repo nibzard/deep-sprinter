@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { FailedTask, type TaskContext } from 'absurd-sdk';
 import pg from 'pg';
 import { createApiHandler } from '../src/api/index';
-import { publicRunOf } from '../src/api/responses';
+import { publicRun } from '../src/api/responses';
 import {
   hasMeaningfulEvidence,
   hasUnstorableText,
@@ -18,7 +18,7 @@ import {
   type ResearchClaim,
 } from '../src/research/evidence/index';
 import { reassembleDraft } from '../src/research/reports/index';
-import { isTerminalStatus, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
+import { isTerminalStatus, type DossierStopReason, type OptimizeFor, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
@@ -29,13 +29,21 @@ import {
   createProviderCaller,
   createRetrievalPolicy,
   contentHashOf,
+  choiceByFilter,
+  GAP_IMPORTANCE_LEVELS,
+  GAP_NOVELTY_LEVELS,
+  ratingOf,
   normalizeQuery,
   reportWritersOf,
   toProviderError,
   type CallContext,
+  type Complexity,
+  type Intent,
+  type RetrievalRoute,
   type FixtureCaseInput,
   type FixtureCaseKind,
   type FixtureSetInput,
+  type GapScore,
   type PolicyProvider,
   type ProviderAttemptLedger,
   type RetrievedResult,
@@ -51,10 +59,12 @@ import {
 import {
   ServiceError,
   createResearchService,
+  identityOf,
   type ConsolidationResult,
   type CreateRunInput,
   type DeploymentConfiguration,
   type ResearchOperations,
+  type RecordEvidenceInput,
   type ResearchService,
   type RoundDecision,
   type RunCursor,
@@ -85,6 +95,7 @@ import {
   type WorkerTaskType,
 } from '../src/worker/index';
 import { TERMINAL_REASONS, createResearchLoop, hasMaterialGap, terminalOf, wallClockEndOf } from '../src/worker/research-loop';
+import { EVENT_WAIT_MIN_MS } from '../src/worker/coordinator';
 import { finalizationDeadlineOf, synthesisDeadlineOf } from '../src/research/runs/presets';
 import { SPECULATIVE_BRANCH_ID, type BranchInput, type JobHandlerDependencies } from '../src/worker/jobs';
 import type { TaskParameters } from '../src/worker/pools';
@@ -273,7 +284,7 @@ const WIDE_FIXTURES: FixtureSetInput = {
       question: WIDE_QUESTION,
       plan: {
         question: WIDE_QUESTION,
-        requiredQuestions: range(1, 7).map((number) => ({ id: `rq-wide-${number}`, text: `Which share number ${number} does a deep research run have?`, importance: number === 1 ? 1 : 0.5 })),
+        requiredQuestions: range(1, 7).map((number) => ({ id: `rq-wide-${number}`, text: `Which share number ${number} does a deep research run have?`, importance: number <= 2 ? 1 : 0.5 })),
         branches: range(1, 6).map((number) => ({
           id: `b-wide-${number}`,
           objective: `Find share number ${number} of the cost of a deep research run.`,
@@ -336,6 +347,34 @@ const LONG_FIXTURES: FixtureSetInput = {
       },
       analyses: [{ branchId: 'b-long', followUpQueries: [`${LONG_QUERY} follow up`, 'latency targets fast deep research'], notes: 'The first round found no cost.' }],
       // No claim answers the question, so the branch gets a round of follow-up.
+      claims: [],
+      ...EMPTY,
+    },
+  ],
+};
+
+/**
+ * A question whose words equal no keyword of a document: each search of the run finds no source. Its plan states more
+ * searches than the least budget of a quick run pays, so the spend limit stops the research before it has evidence.
+ */
+const NOTHING_QUESTION = 'Which zephyr keeps the quorum of a fjord?';
+const NOTHING_PLAN_BRANCHES = range(1, 5).map((number) => ({
+  id: `b-zephyr-${number}`,
+  objective: `Find the zephyr number ${number} that keeps a quorum.`,
+  requiredQuestionIds: ['rq-zephyr'],
+  queries: range(1, 4).map((other) => `zephyr quorum fjord ${number} ${other}`),
+}));
+const NOTHING_FIXTURES: FixtureSetInput = {
+  ...DEFAULT_FIXTURE_SET,
+  name: 'coordinator-test-with-a-question-that-finds-no-source',
+  cases: [
+    ...DEFAULT_FIXTURE_SET.cases,
+    {
+      id: 'finds-no-source',
+      kind: 'insufficient_evidence',
+      question: NOTHING_QUESTION,
+      plan: { question: NOTHING_QUESTION, requiredQuestions: [{ id: 'rq-zephyr', text: 'Which zephyr keeps the quorum?', importance: 1 }], branches: NOTHING_PLAN_BRANCHES },
+      analyses: [],
       claims: [],
       ...EMPTY,
     },
@@ -865,7 +904,8 @@ async function roundOf(run: ResearchRun, options: RoundOptions = {}): Promise<{ 
   return signalStore.transaction(async (tx) => {
     const view = await tx.runs.lock(run.id);
     const position = await tx.coordinator.get(run.id);
-    const operations = tracedOperations(createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION }), async (name) => {
+    const now = options.now ?? Date.now();
+    const operations = tracedOperations(createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(() => now) }), async (name) => {
       if (WRITERS.has(name)) writes.push(name);
     });
     const decision = await (options.loop ?? research).round({
@@ -874,7 +914,8 @@ async function roundOf(run: ResearchRun, options: RoundOptions = {}): Promise<{ 
       outcomes: [...(options.outcomes ?? [])],
       tasks: await tx.tasks.list(run.id, { limit: 1_000 }),
       operations,
-      now: options.now ?? Date.now(),
+      now,
+      researchAttempts: () => tx.listProviderAttempts(run.id),
       admit: async (intent: TaskIntent) => {
         writes.push(`admit:${intent.taskType}`);
         return (await tx.tasks.admit(intent)).task;
@@ -1223,6 +1264,34 @@ function terminalEventOf(events: readonly RunEvent[]): Extract<RunEvent, { type:
 function expectUserReason(reason: string | undefined): void {
   expect(reason).toBeDefined();
   expect(reason).not.toMatch(/research\.[a-z]+|run_[a-z]+|synthesize|coord:|[0-9a-f]{16}|\b[a-z]+_[a-z_]+\b/);
+}
+
+/** The owner of each client of the API of a deployment that has no key. */
+const CLIENT = 'default';
+
+/** The API of a deployment that has no key. It serves the worker of the test. */
+const apiOf = (worker: WorkerHandle): ((request: Request) => Promise<Response>) => createApiHandler({ apiKey: null, environment: 'test', service: worker.operations });
+
+/**
+ * What a client reads for a run: the snapshot of `GET /v1/research-runs/{id}`, and the last event of its log. The
+ * client reads the events in pages of the largest size.
+ */
+async function clientReads(api: (request: Request) => Promise<Response>, runId: string): Promise<{ run: Record<string, unknown>; last: { type: string; payload: Record<string, unknown> } }> {
+  const read = async (path: string): Promise<Record<string, unknown>> => {
+    const response = await api(new Request(`http://localhost${path}`));
+    expect(response.status, path).toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  };
+  const events: { type: string; payload: Record<string, unknown> }[] = [];
+  for (let after = 0; ; after += 100) {
+    const page = (await read(`/v1/research-runs/${runId}/events?after=${after}&limit=100`)).data as { type: string; payload: Record<string, unknown> }[];
+    events.push(...page.map(({ type, payload }) => ({ type, payload })));
+    if (page.length < 100) break;
+  }
+  const last = events.at(-1);
+  if (last === undefined) throw new Error(`The run "${runId}" has no event.`);
+  // The published run has the members of its document: the client reads the cause of a failure in the stop reason only.
+  return { run: await read(`/v1/research-runs/${runId}`), last };
 }
 
 type PlanBranch = ResearchPlan['branches'][number];
@@ -1637,7 +1706,10 @@ describe('the research loop of the coordinator: admission closes at the freeze',
     const frozen = await roundOf(ended.run);
     expect(frozen.cancelled).toEqual([]);
     expect(frozen.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:'))).toEqual([]);
-    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ stopReason: 'deadline' });
+    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({
+      stopReason: 'deadline',
+      unresolved: [{ questionId: 'rq-answer', importance: 1, description: expect.stringContaining(TOPIC) }],
+    });
     // The evidence of the speculative search is meaningful, so the run goes on with its report.
     const next = await roundOf(frozen.run);
     const { synthesisStartedAt } = await service.loadRun(run.id);
@@ -1691,13 +1763,20 @@ describe('the research loop of the coordinator: admission closes at the freeze',
 });
 
 describe('the research loop of the coordinator: the evidence and the dossier', () => {
-  test('the evidence of a branch that ended goes to the clients while another branch is still open', async () => {
+  test('the evidence of a branch that ended goes to the clients while another branch is still open, and material coverage closes the admission', async () => {
     const providers = providersOf();
     const { run, branches } = await plannedThroughTheLoop(providers);
     const before = claimCardsOf(await eventsOf(run.id)).length;
-    // Two branches end through their jobs. The third gives no answer.
+    // Two branches end through their jobs. Each material question has its support. The third is still open.
     for (const task of branches.slice(0, 2)) expect((await perform(run, task, providers)).ok).toBe(true);
     expect((await service.loadRun(run.id)).ledger?.pending).toBe(true);
+    // A rating of the gaps is open. It has no evidence to add. A worker started the third branch.
+    const rating = await store.tasks.admit({
+      runId: run.id, taskType: 'research.plan', taskKey: 'rating-of-the-gaps', attempt: 1,
+      input: { gapBatch: [{ id: 'rq-latency', version: 'missing' }], untilMs: Date.now() + 500 },
+    });
+    await dispatch(run, (branches[2] as StoredTask).taskKey, 'research.branch');
+    await service.startTask(run.id, (branches[2] as StoredTask).taskKey);
 
     const third = await roundOf(run);
     expect(third.decision.action).toBe('wait');
@@ -1710,15 +1789,60 @@ describe('the research loop of the coordinator: the evidence and the dossier', (
     // events keep the order of the consolidations.
     const published = new Map(cards.map((card) => [card.id, card.version]));
     expect([...published].sort()).toEqual(claimCardsIn(ledger).map((card) => [card.id, card.version] as [string, number]).sort());
-    expect(ledger.coverage.find((entry) => entry.requiredQuestionId === 'rq-cost-shares')?.state).not.toBe('missing');
-    // The third branch is still open, and the research goes on.
-    expect((await store.tasks.get(run.id, (branches[2] as StoredTask).taskKey))?.state).toBe('intended');
+    expect(ledger.coverage.find((entry) => entry.requiredQuestionId === 'rq-cost-shares')?.state).toBe('covered');
+    // The admission is closed: the round admits nothing, and the rating ends. The third branch is in a worker: its
+    // searches are in flight, so it stays open, and the research goes on until it ends.
+    expect(third.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:'))).toEqual(['cancel:rating-of-the-gaps']);
+    expect((await store.tasks.get(run.id, (branches[2] as StoredTask).taskKey))?.state).toBe('running');
     expect(third.run.status).toBe('researching');
     // The next round has no new evidence: it makes no consolidation and it writes nothing.
     const observed = observedLoop();
     const fourth = await roundOf(third.run, { loop: observed.loop });
     expect(observed.notes()).toEqual([]);
     expect(fourth.writes).toEqual([]);
+    // The third branch ends. No research task is open, so the research stops and the next round freezes the dossier.
+    expect((await perform(run, branches[2] as StoredTask, providers)).ok).toBe(true);
+    const fifth = await roundOf(fourth.run);
+    expect(fifth.decision.action).toBe('again');
+    expect(fifth.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
+    expect(fifth.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:'))).toEqual([]);
+    const frozen = await roundOf(fifth.run);
+    expect(frozen.decision.action).toBe('again');
+    const stopped = (await service.loadRun(run.id)).ledger as EvidenceLedger;
+    expect(stopped.dossier).toMatchObject({
+      stopReason: 'sufficient',
+      coverage: expect.arrayContaining([expect.objectContaining({ requiredQuestionId: 'rq-counter', state: 'covered' })]),
+    });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a branch task that no worker started is cancelled when each material question has its evidence, and the research stops in that round', async () => {
+    const providers = providersOf();
+    const { run, branches } = await plannedThroughTheLoop(providers);
+    // Two branches end through their jobs. Each material question has its support.
+    for (const task of branches.slice(0, 2)) expect((await perform(run, task, providers)).ok).toBe(true);
+    // The third branch is in its queue. A follow-up of the first branch waits for the reconciler.
+    const queued = branches[2] as StoredTask;
+    await dispatch(run, queued.taskKey, 'research.branch');
+    const waiting = await store.tasks.admit({
+      runId: run.id, taskType: 'research.branch', taskKey: 'follow-up-that-waits', attempt: 1,
+      input: { branchId: 'b-latency', objective: 'Find the latency.', queries: ['latency targets fast deep research'], queryPurposes: ['broad'], requiredQuestionIds: ['rq-latency'], gap: 'Which latency does fast research have?', critical: true, round: 2 },
+    });
+    expect([(await store.tasks.get(run.id, queued.taskKey))?.state, waiting.task.state]).toEqual(['queued', 'intended']);
+
+    // Their searches can no longer change the coverage (spec.md §4.6: "Skip redundant or queued work when it can no
+    // longer contribute"). No research task stays open, so the research stops in the same round.
+    const third = await roundOf(run);
+    expect(third.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:')).sort()).toEqual([`cancel:${queued.taskKey}`, 'cancel:follow-up-that-waits']);
+    expect(third.decision.action).toBe('again');
+    expect(third.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
+    for (const taskKey of [queued.taskKey, waiting.task.taskKey]) {
+      expect(await store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'cancelled', startedAt: null });
+    }
+    // The next round freezes the dossier.
+    const frozen = await roundOf(third.run);
+    expect(frozen.decision.action).toBe('again');
+    expect((await service.loadRun(run.id)).ledger?.dossier).toMatchObject({ stopReason: 'sufficient' });
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
@@ -1743,7 +1867,7 @@ describe('the research loop of the coordinator: the evidence and the dossier', (
       await roundOf(run);
     }
     const stopped = await roundOf(run);
-    expect(stopped.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+    expect(stopped.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
     expect(stopped.tasks.filter((task) => task.taskType === 'research.branch' && task.input?.branchId === 'b-cost-shares').map((task) => task.state)).toEqual(['failed', 'failed', 'failed']);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
@@ -1832,6 +1956,58 @@ describe('the research loop of the coordinator: the evidence and the dossier', (
     expect((await service.loadRun(run.id))).toMatchObject({ draft: null, report: null });
     expectUserReason(terminalEventOf(events).reason);
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a run whose dossier has no meaningful evidence fails with a reason that states the limit that stopped its research', async () => {
+    // The deadline of the research ended before the first round of the run: the run waited in the queue for longer
+    // than its deadline. The round admits no work of the research.
+    const late = await newRun();
+    const deadlineAt = Date.parse(late.createdAt) + late.configuration.limits.researchDeadlineMs;
+    const started = await roundOf(late, { now: deadlineAt });
+    expect(started.decision).toEqual({ action: 'again' });
+    expect(started.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    expect(started.tasks.filter((task) => task.taskType !== COORDINATOR_QUEUE)).toEqual([]);
+    expect(started.writes).toEqual(['advanceRun', 'stopResearch']);
+
+    // The budget of the run refused the plan. The deterministic plan needs no model, and no branch recorded evidence.
+    const refused = await newRun();
+    const first = await roundOf(refused);
+    await endAttempt(refused, planKeyOf(refused, 1), REFUSED_BY_BUDGET);
+    await endAttempt(refused, (jobs(first.tasks, 'research.branch')[0] as StoredTask).taskKey, APPLIED);
+    const second = await roundOf(refused);
+    for (const task of planBranches(second.tasks)) await endAttempt(refused, task.taskKey, APPLIED);
+    const third = await roundOf(refused);
+    expect(third.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
+
+    const cases: readonly [ResearchRun, DossierStopReason, string][] = [
+      [started.run, 'deadline', TERMINAL_REASONS.researchDeadline],
+      [third.run, 'budget', TERMINAL_REASONS.researchBudget],
+    ];
+    for (const [stopped, stopReason, reason] of cases) {
+      const frozen = await roundOf(stopped);
+      expect(frozen.decision).toEqual({ action: 'again' });
+      const ledger = (await service.loadRun(stopped.id)).ledger as EvidenceLedger;
+      expect(hasMeaningfulEvidence(ledger)).toBe(false);
+      expect(ledger.dossier?.stopReason).toBe(stopReason);
+      // The loop fails the run before any work of a report. The limit that stopped the research is the cause, so the
+      // reason of the end states that limit.
+      const failed = await roundOf(frozen.run);
+      expect(failed.decision).toEqual({ action: 'fail', reason });
+      expect(failed.writes.filter((write) => write.startsWith('admit:') || write.startsWith('cancel:'))).toEqual([]);
+      // The limit stopped the research, and the run keeps that stop reason: the decision names no limit of a report.
+      expect(failed.run).toMatchObject({ status: 'failed', stopReason });
+      const events = await eventsOf(stopped.id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+      expect(await service.loadRun(stopped.id)).toMatchObject({ draft: null, report: null });
+    }
+    // Each reason states its limit, and each differs from the reason of a run that no limit stopped.
+    expect(TERMINAL_REASONS.researchDeadline).toMatch(/time limit of the research/);
+    expect(TERMINAL_REASONS.researchBudget).toMatch(/limit on work or on spend/);
+    for (const reason of [TERMINAL_REASONS.researchDeadline, TERMINAL_REASONS.researchBudget]) expect(reason).not.toBe(TERMINAL_REASONS.noEvidence);
+    await service.cancelRun(OWNER, late.id);
+    await service.cancelRun(OWNER, refused.id);
   }, DATABASE);
 });
 
@@ -2027,6 +2203,93 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const tasks = await tasksOf(created.id);
     expect(tasks.some((task) => task.taskType === 'research.synthesize' || task.taskType === 'research.verify')).toBe(false);
     expect(phasesOf(events)).toEqual(['discovering', 'investigating', 'checking']);
+  }, SLOW);
+
+  test('a run that a worker starts after its research deadline fails with the stop reason `deadline`: the snapshot of the API and the event of the end state the time limit', async () => {
+    // No worker runs. The service without scheduling makes the run, so the run waits in the queue. The deadline of the
+    // research counts from the creation of the run: it ends before a worker gives the run its coordinator.
+    const { id } = await service.createRun(CLIENT, requestOf({ harness: { type: 'massively_parallel', researchDeadlineMs: 3_000 } }));
+    const created = await runOf(id);
+    expect(created.status).toBe('queued');
+    expect(await tasksOf(id)).toEqual([]);
+    const deadlineAt = Date.parse(created.createdAt) + created.configuration.limits.researchDeadlineMs;
+    await sleep(deadlineAt + 250 - Date.now());
+    expect(Date.now()).toBeGreaterThan(deadlineAt);
+
+    const worker = await startInProcess();
+    try {
+      const ended = await waitTerminal(id);
+      // The first round of the run came after the deadline of its research. The research stopped at once: the run has
+      // its record of the coordinator and nothing else, and no provider got a call. The dossier has no evidence.
+      expect(ended).toMatchObject({ id, status: 'failed', stopReason: 'deadline' });
+      expect((await tasksOf(id)).map((task) => task.taskType)).toEqual([COORDINATOR_QUEUE]);
+      expect(await attemptsOf(id)).toEqual([]);
+      const { ledger, draft, report } = await worker.operations.loadRun(id);
+      expect(ledger?.sources).toEqual([]);
+      expect(ledger?.claims).toEqual([]);
+      expect(hasMeaningfulEvidence(ledger as EvidenceLedger)).toBe(false);
+      expect(ledger?.dossier).toMatchObject({ stopReason: 'deadline' });
+      expect([draft, report]).toEqual([null, null]);
+      // The event of the end states the limit that stopped the research, and no event of a report comes.
+      const events = await eventsOf(id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.researchDeadline });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+
+      // The client reads the snapshot of the run and the last event of its log. The snapshot states the cause in its
+      // stop reason, and the event states the time limit of the research.
+      const { run, last } = await clientReads(apiOf(worker), id);
+      expect(run).toMatchObject({ id, status: 'failed', stopReason: 'deadline' });
+      expect(Object.keys(run).filter((key) => /reason|error|cause/i.test(key))).toEqual(['stopReason']);
+      expect(last).toEqual({ type: 'run.terminal', payload: { status: 'failed', reason: TERMINAL_REASONS.researchDeadline } });
+      expectUserReason(last.payload.reason as string);
+    } finally {
+      if (!isTerminalStatus((await runOf(id)).status)) await worker.operations.cancelRun(CLIENT, id);
+    }
+  }, SLOW);
+
+  test('a research that the spend limit stops before it has evidence fails the run with the stop reason `budget`: the snapshot of the API and the event of the end state the limit', async () => {
+    // The limit of the spend is the least that a quick run accepts. No search of the run finds a source, and the plan
+    // states more searches than the research of the run can pay: the ledger refuses a search that does not fit.
+    const worker = await startInProcess({ providers: { fixtures: NOTHING_FIXTURES } });
+    const { id } = await worker.operations.createRun(CLIENT, requestOf({
+      topic: NOTHING_QUESTION,
+      harness: { type: 'massively_parallel', maxCostUsd: 0.036 },
+    }));
+    try {
+      const ended = await waitTerminal(id);
+      expect(ended).toMatchObject({ id, status: 'failed', stopReason: 'budget' });
+      const { ledger, draft, report } = await worker.operations.loadRun(id);
+      // The limit stopped the research before it had evidence: the run has no source and no claim.
+      expect(ledger?.sources).toEqual([]);
+      expect(ledger?.claims).toEqual([]);
+      expect(hasMeaningfulEvidence(ledger as EvidenceLedger)).toBe(false);
+      expect(ledger?.dossier).toMatchObject({ stopReason: 'budget' });
+      expect([draft, report]).toEqual([null, null]);
+      // The research made work: branches of the plan got their task. The limit refused part of that work.
+      const tasks = await tasksOf(id);
+      const branches = jobs(tasks, 'research.branch');
+      const opened = branches.filter((task) => task.input?.speculative !== true);
+      expect(opened.length).toBeGreaterThan(0);
+      expect(NOTHING_PLAN_BRANCHES.map((branch) => branch.id)).toEqual(expect.arrayContaining(opened.map((task) => String(task.input?.branchId))));
+      expect(branches.some((task) => task.error?.code === 'budget' || task.result?.outcome === 'budget' || Number(task.result?.refusedByBudget) > 0)).toBe(true);
+      expect(tasks.some((task) => task.taskType === 'research.synthesize' || task.taskType === 'research.verify')).toBe(false);
+      // The event of the end states the limit that stopped the research, and no event of a report comes.
+      const events = await eventsOf(id);
+      expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.researchBudget });
+      expectUserReason(terminalEventOf(events).reason);
+      expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+
+      // The client reads the snapshot of the run and the last event of its log. The snapshot states the cause in its
+      // stop reason, and the event states a limit on work or on spend.
+      const { run, last } = await clientReads(apiOf(worker), id);
+      expect(run).toMatchObject({ id, status: 'failed', stopReason: 'budget' });
+      expect(Object.keys(run).filter((key) => /reason|error|cause/i.test(key))).toEqual(['stopReason']);
+      expect(last).toEqual({ type: 'run.terminal', payload: { status: 'failed', reason: TERMINAL_REASONS.researchBudget } });
+      expectUserReason(last.payload.reason as string);
+    } finally {
+      if (!isTerminalStatus((await runOf(id)).status)) await worker.operations.cancelRun(CLIENT, id);
+    }
   }, SLOW);
 
   test('a draft that gives no report ends the run failed with a reason for a user: the verification gives up, and no event of a report comes', async () => {
@@ -2578,7 +2841,7 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect(jobs(await tasksOf(id), 'research.plan').map((task) => task.state)).toEqual(['running']);
 
     const cancelled = await worker.operations.cancelRun(OWNER, id);
-    const snapshot = await publicRunOf(worker.operations, OWNER, cancelled);
+    const snapshot = publicRun(cancelled);
     const cards = new Set<string>();
     for (const event of await eventsOf(id)) {
       if (event.type === 'finding.upserted') cards.add(event.finding.id);
@@ -2592,11 +2855,25 @@ describe('the research loop of the coordinator: through the entry of the worker'
   }, SLOW);
 
   test('the idle time stays the last bound: a change that emits no wake reaches the coordinator when the idle time ends', async () => {
-    const worker = await startInProcess({ settings: { idleWakeMs: 500, reconcileIntervalMs: 60_000 } });
-    const created = await worker.operations.createRun(OWNER, requestOf());
+    // The plan gives no answer until the freeze cancels it. So the speculative search is the only task that ends before
+    // the stop, and no outcome of a task wakes the coordinator after the stop.
+    const worker = await startInProcess({ settings: { idleWakeMs: 500, reconcileIntervalMs: 60_000 }, providers: { fixtures: STALLED_FIXTURES } });
+    const created = await worker.operations.createRun(OWNER, requestOf({ topic: STALL_QUESTION }));
     // The coordinator admitted the plan and the speculative search, and it waits.
     await until(async () => (jobs(await tasksOf(created.id), 'research.plan').length === 1 && jobs(await tasksOf(created.id), 'research.branch').length === 1 ? true : undefined), 10_000, 'the first round of the coordinator');
-    await sleep(150);
+    // The speculative search ended. Its evidence is in the ledger before the stop. Without it, the dossier has no
+    // meaningful evidence at the freeze, and the run fails (spec.md §7.3).
+    const search = await until(
+      async () => jobs(await tasksOf(created.id), 'research.branch').find((task) => task.input?.speculative === true && task.state === 'succeeded'),
+      20_000,
+      'the end of the speculative search',
+    );
+    // The coordinator read the outcome of the speculative search, and it waits again. The outcome starts a round of the
+    // coordinator: a stop that comes before that round makes the round read the new status, and the dossier freezes at once.
+    await until(async () => {
+      const cursor = (await store.coordinator.get(created.id))?.cursor ?? 0;
+      return search.resultSeq !== null && cursor >= search.resultSeq ? true : undefined;
+    }, 10_000, 'the round of the coordinator after the speculative search');
 
     // The stop of the research by the system writes no wake. The coordinator reads the status when its idle time ends.
     const stoppedAt = Date.now();
@@ -2712,18 +2989,19 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect((await attemptsOf(created.id)).every((attempt) => attempt.status === 'succeeded')).toBe(true);
   }, SLOW);
 
-  // The size of the pool, the number of the branch tasks whose searches the test ends at the same time, the number of
-  // their searches, and the writers that wait for the row of the run. Each query writes its evidence in its own
-  // transaction. A task of a branch runs four searches at one time, and a plan has five branches at the most, so one
-  // round of the plan gives 20 writers at the most. The other writers ask for the row in connections of the pool of the
-  // worker, as the end of a task does. A connection of the pool is the one of the round, so the writers are
-  // `poolSize - 1` at the most.
+  // The size of the pool, the number of the searches that the test ends at the same time, and the writers that wait
+  // for the row of the run. Each query writes its evidence in its own transaction. A task of a branch runs four
+  // searches at one time, and a plan has five branches at the most, so one round of the plan gives 20 writers at the
+  // most. The run is in the mode `deep`: its intake opens one branch task for each query of the plan (T039), so the
+  // pool of the branch tasks and the loop of the run take one task for each search, and one for the speculative search.
+  // The other writers ask for the row in connections of the pool of the worker, as the end of a task does. A connection
+  // of the pool is the one of the round, so the writers are `poolSize - 1` at the most.
   for (const [poolSize, branches, searches, writers] of [
     [10, 3, 12, 9],
     [24, 5, 20, 23],
   ] as const) {
     test(`a round of the coordinator commits with no help while the writers of its run fill a pool of ${poolSize}: ${searches} searches of ${branches} branch tasks come back at the same time, and the run ends`, async () => {
-      const real = createResearchLoop();
+      const real = createResearchLoop({ branchConcurrency: searches + 1 });
       const inRound = gate();
       const releaseRound = gate();
       let holdNext = false;
@@ -2739,7 +3017,11 @@ describe('the research loop of the coordinator: through the entry of the worker'
         },
       };
       const applicationName = `crowd-${poolSize}`;
-      const worker = await startInProcess({ applicationName, loop, settings: { poolSize, reconcileIntervalMs: 60_000 }, providers: { fixtures: crowdFixtures(branches, 4) } });
+      const worker = await startInProcess({
+        applicationName, loop,
+        settings: { poolSize, reconcileIntervalMs: 60_000, concurrency: { ...WORKER_SETTINGS.concurrency, 'research.branch': searches + 1 } },
+        providers: { fixtures: crowdFixtures(branches, 4) },
+      });
       const pool = worker.pools.pool;
       const releaseSearches = gate();
       let held = 0;
@@ -2767,7 +3049,7 @@ describe('the research loop of the coordinator: through the entry of the worker'
             const ofPlan = planBranches(tasks);
             const stated = ofPlan.reduce((sum, task) => sum + (Array.isArray(task.input?.queries) ? task.input.queries.length : 0), 0);
             const othersEnded = tasks.filter((task) => task.taskType !== COORDINATOR_QUEUE).every((task) => task.taskType === 'research.branch' || !['intended', 'queued', 'running'].includes(task.state));
-            return ofPlan.length === branches && stated === searches && ofPlan.every((task) => task.state === 'running') && held === searches && othersEnded ? true : undefined;
+            return ofPlan.length === searches && stated === searches && ofPlan.every((task) => task.state === 'running') && held === searches && othersEnded ? true : undefined;
           }, 60_000, 'each search of the plan in the gate of the test');
         } catch (error) {
           throw new Error(`Searches that wait in the gate: ${held}.\n${await stateOf(created.id)}`, { cause: error });
@@ -2807,7 +3089,7 @@ describe('the research loop of the coordinator: through the entry of the worker'
         const ended = await waitTerminal(created.id, 120_000);
         expect(ended.status).toBe('partial');
         // Each search wrote its evidence, and each task of the plan ended.
-        expect(planBranches(await tasksOf(created.id)).map((task) => task.state)).toEqual(range(1, branches).map(() => 'succeeded'));
+        expect(planBranches(await tasksOf(created.id)).map((task) => task.state)).toEqual(range(1, searches).map(() => 'succeeded'));
       } finally {
         // A gate that stays closed would stop the handlers of the worker for the tests that follow.
         releaseSearches.open();
@@ -3391,35 +3673,8 @@ describe('the report writer of the coordinator: a fake text model through the en
     await assertWriterFailsBeforeText('timeout');
   }, SLOW);
 
-  /** The owner of each client of the API of a deployment that has no key. */
-  const CLIENT = 'default';
   /** The reservation of the writer of the test for one call, in micro-USD. It is above the default limit of a quick run. */
   const RESERVATION_MICRO_USD = 400_000;
-
-  /** The API of a deployment that has no key. It serves the worker of the test. */
-  const apiOf = (worker: WorkerHandle): ((request: Request) => Promise<Response>) => createApiHandler({ apiKey: null, environment: 'test', service: worker.operations });
-
-  /**
-   * What a client reads for a run: the snapshot of `GET /v1/research-runs/{id}`, and the last event of its log. The
-   * client reads the events in pages of the largest size.
-   */
-  async function clientReads(api: (request: Request) => Promise<Response>, runId: string): Promise<{ run: Record<string, unknown>; last: { type: string; payload: Record<string, unknown> } }> {
-    const read = async (path: string): Promise<Record<string, unknown>> => {
-      const response = await api(new Request(`http://localhost${path}`));
-      expect(response.status, path).toBe(200);
-      return (await response.json()) as Record<string, unknown>;
-    };
-    const events: { type: string; payload: Record<string, unknown> }[] = [];
-    for (let after = 0; ; after += 100) {
-      const page = (await read(`/v1/research-runs/${runId}/events?after=${after}&limit=100`)).data as { type: string; payload: Record<string, unknown> }[];
-      events.push(...page.map(({ type, payload }) => ({ type, payload })));
-      if (page.length < 100) break;
-    }
-    const last = events.at(-1);
-    if (last === undefined) throw new Error(`The run "${runId}" has no event.`);
-    // The published run has the members of its document: the client reads the cause of a failure in the stop reason only.
-    return { run: await read(`/v1/research-runs/${runId}`), last };
-  }
 
   /**
    * A writer that makes its call through the ledger of a run that applies its budget, as an adapter does. Its call
@@ -3750,7 +4005,7 @@ describe('the report writer of the coordinator: a fake text model through the en
       const body = [...DRAFT_PIECES.map((piece) => chunk({ content: piece })), chunk({}, 'stop', { prompt_tokens: 400, completion_tokens: 120 }), 'data: [DONE]\n\n'].join('');
       return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
     }) as typeof globalThis.fetch;
-    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch });
+    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch });
     // The run states the writer of the live process in its configuration.
     const admitted = createResearchService({ store, configuration: live.writerPolicy });
     const created = await admitted.createRun(OWNER, requestOf());
@@ -4377,4 +4632,803 @@ describe('the end of a run: an event and a result that come after `run.terminal`
     expect(events.filter((event) => event.type === 'report.completed')).toEqual([]);
     expect((await service.loadRun(run.id))).toMatchObject({ draft: null, report: null });
   }, DATABASE);
+});
+
+describe('adaptive admission', () => {
+  const startedAt = Date.UTC(2024, 0, 1, 10);
+  const controlled = () => createResearchService({ store: signalStore, configuration: DEPLOYMENT, identity: identityOf(() => startedAt) });
+  const fixtures = (decisions: WorkerProviders['decisions'], set = WIDE_FIXTURES) => makeProviders({
+    mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: () => startedAt, fixtures: set, ...(decisions === undefined ? {} : { decisions }),
+  });
+  async function planned(providers: WorkerProviders, topic = WIDE_QUESTION, depth: 'quick' | 'deep' = 'quick') {
+    const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic, depth }))).id);
+    const opening = await roundOf(run, { now: startedAt });
+    for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);
+    const loop = depth === 'deep' ? createResearchLoop({ branchConcurrency: 32 }) : research;
+    return roundOf(run, { loop, now: startedAt + 100 });
+  }
+
+  test('sealed intent changes dispatched branches and follow-up limits', async () => {
+    const provider = (intent: Intent, complexity: Complexity) => fixtures({
+      classifyIntent: async () => ({
+        source: 'decision_provider',
+        intent: choiceByFilter<Intent>(intent),
+        complexity: choiceByFilter<Complexity>(complexity),
+        route: choiceByFilter<RetrievalRoute>('search_fast'),
+      }),
+    });
+    // A simple lookup gets the fewest branches and follow-ups. A comparison needs more, and a complex synthesis the most.
+    const simple = await planned(provider('lookup', 'simple'));
+    const compared = await planned(provider('comparison', 'moderate'));
+    const complex = await planned(provider('synthesis', 'complex'));
+    expect(planBranches(simple.tasks)).toHaveLength(4);
+    expect(planBranches(compared.tasks)).toHaveLength(6);
+    expect(planBranches(complex.tasks)).toHaveLength(6);
+    expect(simple.run.configuration.intake).toMatchObject({ intent: 'lookup', complexity: 'simple', initialBranches: 4, followUpTasks: 1 });
+    expect(compared.run.configuration.intake).toMatchObject({ intent: 'comparison', complexity: 'moderate', initialBranches: 6, followUpTasks: 4 });
+    expect(complex.run.configuration.intake).toMatchObject({ intent: 'synthesis', complexity: 'complex', initialBranches: 8, followUpTasks: 8 });
+    // A deep run splits the queries of the six branches of the plan to reach the target of the classification.
+    expect(planBranches((await planned(provider('lookup', 'simple'), WIDE_QUESTION, 'deep')).tasks)).toHaveLength(12);
+    const comparedDeep = await planned(provider('comparison', 'moderate'), WIDE_QUESTION, 'deep');
+    expect(comparedDeep.run.configuration.intake).toMatchObject({ initialBranches: 19, followUpTasks: 13 });
+    expect(planBranches(comparedDeep.tasks)).toHaveLength(19);
+    expect(planBranches((await planned(provider('synthesis', 'complex'), WIDE_QUESTION, 'deep')).tasks)).toHaveLength(24);
+
+    const deterministic = await planned(fixtures(undefined, GAP_FIXTURES), GAP_QUESTION);
+    const sameLabels = await planned(fixtures({
+      classifyIntent: async () => ({ source: 'decision_provider', intent: choiceByFilter<Intent>('lookup'), complexity: choiceByFilter<Complexity>('simple'), route: choiceByFilter<RetrievalRoute>('search_fast') }),
+    }, GAP_FIXTURES), GAP_QUESTION);
+    expect(deterministic.run.configuration.intake).toMatchObject({ intent: 'lookup', complexity: 'simple', initialBranches: 4, followUpTasks: 1 });
+    expect(planBranches(deterministic.tasks)).toHaveLength(planBranches(sameLabels.tasks).length);
+  }, DATABASE);
+
+  test('a search that its provider refused holds the next dispatch to that provider until the delay that the provider stated ends', async () => {
+    const REFUSED = 'search pricing per request';
+    /** The providers of the fixture mode. `provider` refuses the search of `query` with `rate_limited`, or each search when `query` is `null`. */
+    const refusedBy = (provider: string, set: FixtureSetInput = GAP_FIXTURES, query: string | null = REFUSED): WorkerProviders => {
+      const base = fixtures(undefined, set);
+      const policy = base.retrieval;
+      const refusal = new ProviderError('rate_limited', { provider, operation: 'search', sent: true, retryAfterMs: 600, message: 'The provider refused the search.' });
+      return { ...base, retrieval: { ...policy, retrieve: (request, context) => query === null || request.query === query ? Promise.reject(refusal) : policy.retrieve(request, context) } };
+    };
+    // The records of the tasks state the clock of the system. The rounds of this test read that clock too.
+    const clock = (): number => Date.now();
+    const live = (): ResearchService => createResearchService({ store: signalStore, configuration: DEPLOYMENT, identity: identityOf(clock) });
+    /** A run of the gap fixtures after the first round of its plan, as `planned` gives it, on the clock of the system. */
+    const plannedLive = async (providers: WorkerProviders): Promise<{ run: ResearchRun; tasks: StoredTask[] }> => {
+      const run = await runOf((await live().createRun(OWNER, requestOf({ topic: GAP_QUESTION }))).id);
+      const opening = await roundOf(run, { now: clock() });
+      for (const task of opening.tasks) expect((await perform(run, task, providers)).ok).toBe(true);
+      return roundOf(run, { now: clock() });
+    };
+    const completedAt = async (run: ResearchRun, taskKey: string): Promise<number> => Date.parse((await store.tasks.get(run.id, taskKey))?.completedAt ?? '');
+    const researchEnd = (run: ResearchRun): number => Date.parse(run.createdAt) + run.configuration.limits.researchDeadlineMs;
+    const followUpsOf = async (run: ResearchRun): Promise<StoredTask[]> => (await tasksOf(run.id)).filter((task) => task.input?.round === 2);
+    const attemptsOf = async (run: ResearchRun): Promise<StoredTask[]> => (await tasksOf(run.id)).filter((task) => task.taskType === 'research.branch' && task.attempt === 2);
+    const searched = createResearchLoop({ searchProviders: { broad: 'fixture', semantic: 'fixture', niche: 'fixture', independent: 'fixture' } });
+    const refused = { code: 'rate_limited', provider: 'fixture', operation: 'search', sent: true, retryable: true, retryAfterMs: 600 };
+    const waitsUntil = (at: number) => ({ action: 'wait', deadlineAt: new Date(at).toISOString() });
+
+    // 1. The job of a branch states the query that the provider refused. The other queries of the branch found their sources.
+    const refusedProviders = refusedBy('fixture', DEFAULT_FIXTURE_SET);
+    const mixed = await planned(refusedProviders, TOPIC);
+    const found = planBranches(mixed.tasks).find((task) => task.input?.branchId === 'b-cost-shares')!;
+    expect(await perform(mixed.run, found, refusedProviders)).toMatchObject({
+      ok: true, result: { failedQueries: [{ query: REFUSED, error: refused }], followUpQueries: expect.any(Array) },
+    });
+    await service.cancelRun(OWNER, mixed.run.id);
+
+    // 2. A follow-up that closes the material gap searches the same provider. It gets its task when the delay ends.
+    const started = await plannedLive(fixtures(undefined, GAP_FIXTURES));
+    const first = planBranches(started.tasks)[0]!;
+    await endAttempt(started.run, first.taskKey, {
+      ok: true, result: { round: 1, sources: 0, followUpQueries: ['latency targets fast deep research'], failedQueries: [{ query: REFUSED, error: refused }] },
+    });
+    const readyAt = await completedAt(started.run, first.taskKey) + 600;
+    expect(await roundOf(started.run, { loop: searched, now: readyAt - 500 })).toMatchObject({ decision: waitsUntil(readyAt) });
+    expect(await followUpsOf(started.run)).toEqual([]);
+    const resumed = await roundOf(started.run, { loop: searched, now: readyAt });
+    expect(resumed.decision.action).toBe('wait');
+    expect((await followUpsOf(started.run)).map((task) => task.input)).toMatchObject([{ branchId: 'b-time', gap: 'Which time budget does fast research have?', critical: true }]);
+    // A follow-up that waits in its queue and can no longer end before the cutoff gets no worker (spec.md §4.6).
+    const skipped = await roundOf(started.run, { loop: searched, now: researchEnd(started.run) - 1 });
+    expect(skipped.run.stopReason).toBe('deadline');
+    expect((await followUpsOf(started.run)).map((task) => task.state)).toEqual(['cancelled']);
+    await service.cancelRun(OWNER, started.run.id);
+
+    // 3. A refusal of another provider holds no search of the provider of the follow-up.
+    const other = await plannedLive(fixtures(undefined, GAP_FIXTURES));
+    const otherFirst = planBranches(other.tasks)[0]!;
+    await endAttempt(other.run, otherFirst.taskKey, {
+      ok: true, result: { round: 1, followUpQueries: ['latency targets fast deep research'], failedQueries: [{ query: REFUSED, error: { ...refused, provider: 'another-provider' } }] },
+    });
+    const atOnce = await roundOf(other.run, { loop: searched, now: await completedAt(other.run, otherFirst.taskKey) + 100 });
+    expect(atOnce.decision.action).toBe('wait');
+    expect(await followUpsOf(other.run)).toHaveLength(1);
+    await service.cancelRun(OWNER, other.run.id);
+
+    // 4. Each query of a branch fails with the refusal. The job fails the task. Its new attempt waits for the same delay.
+    const failedProviders = refusedBy('fixture');
+    const failed = await plannedLive(failedProviders);
+    const branch = planBranches(failed.tasks)[0]!;
+    expect(await perform(failed.run, branch, failedProviders)).toEqual({ ok: false, error: refused });
+    const retryAt = await completedAt(failed.run, branch.taskKey) + 600;
+    expect(await roundOf(failed.run, { now: retryAt - 500 })).toMatchObject({ decision: waitsUntil(retryAt) });
+    expect(await attemptsOf(failed.run)).toEqual([]);
+    const again = await roundOf(failed.run, { now: retryAt });
+    expect(again.decision.action).toBe('wait');
+    expect(await attemptsOf(failed.run)).toMatchObject([{ state: 'intended', input: branch.input }]);
+    await service.cancelRun(OWNER, failed.run.id);
+
+    // 5. An attempt whose delay ends after the cutoff gets no task: it cannot close the gap before the research ends.
+    const late = await plannedLive(fixtures(undefined, GAP_FIXTURES));
+    const lateBranch = planBranches(late.tasks)[0]!;
+    await endAttempt(late.run, lateBranch.taskKey, { ok: false, error: { ...refused, retryAfterMs: 60_000 } });
+    const tooLate = await roundOf(late.run, { now: researchEnd(late.run) - 1 });
+    expect(tooLate.decision.action).toBe('again');
+    expect(tooLate.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    expect(await attemptsOf(late.run)).toEqual([]);
+    await service.cancelRun(OWNER, late.run.id);
+
+    // 6. The refusal holds the first round of the branch of the plan too: it searches the same provider. The speculative
+    //    search failed with the refusal, so its new attempt and the branch wait for the delay.
+    const held = await runOf((await live().createRun(OWNER, requestOf({ topic: GAP_QUESTION }))).id);
+    const opening = await roundOf(held, { loop: searched, now: clock() });
+    // The plan needs no search. The speculative search fails with the refusal.
+    const refusing = refusedBy('fixture', GAP_FIXTURES, null);
+    for (const task of opening.tasks) expect((await perform(held, task, refusing)).ok).toBe(task.taskType === 'research.plan');
+    const speculative = opening.tasks.find((task) => task.taskType === 'research.branch')!;
+    const opensAt = await completedAt(held, speculative.taskKey) + 600;
+    const waiting = await roundOf(held, { loop: searched, now: opensAt - 500 });
+    expect(waiting.decision).toMatchObject(waitsUntil(opensAt));
+    expect(planBranches(waiting.tasks)).toEqual([]);
+    expect(await attemptsOf(held)).toEqual([]);
+    const open = await roundOf(held, { loop: searched, now: opensAt });
+    expect(open.decision.action).toBe('wait');
+    expect(planBranches(open.tasks).map((task) => task.state)).toEqual(['intended']);
+    expect((await attemptsOf(held)).map((task) => task.state)).toEqual(['intended']);
+    await service.cancelRun(OWNER, held.id);
+  }, DATABASE);
+
+  /** A plan with two branches for one question. The first branch finds the evidence of that question, and the third branch serves a question without evidence. */
+  const SHARED_QUESTION = 'Where does the time of a plan with a shared question go?';
+  const SHARED_FIXTURES: FixtureSetInput = {
+    ...DEFAULT_FIXTURE_SET,
+    name: 'coordinator-test-with-two-branches-for-one-question',
+    cases: [
+      ...DEFAULT_FIXTURE_SET.cases,
+      {
+        id: 'shared-question',
+        kind: 'answerable',
+        question: SHARED_QUESTION,
+        plan: {
+          question: SHARED_QUESTION,
+          requiredQuestions: [
+            { id: 'rq-shared', text: 'Which time budget does fast research have?', importance: 1 },
+            { id: 'rq-open', text: 'Which share of the time does the analysis have?', importance: 1 },
+          ],
+          branches: [
+            { id: 'b-first', objective: 'Find the time budget of fast research.', requiredQuestionIds: ['rq-shared'], queries: ['latency targets fast deep research'] },
+            { id: 'b-second', objective: 'Find the time budget of fast research from another angle.', requiredQuestionIds: ['rq-shared'], queries: ['search pricing per request'] },
+            { id: 'b-open', objective: 'Find the share of the time of the analysis.', requiredQuestionIds: ['rq-open'], queries: ['research cost model'] },
+          ],
+        },
+        analyses: [],
+        claims: [{ text: 'Fast research has an evidence-collection budget of 8 seconds.', quote: 'Fast research has an evidence-collection budget of 8 seconds', document: 'latency-targets' }],
+        ...EMPTY,
+      },
+    ],
+  };
+
+  test('a branch of the plan whose questions each have support gets no task: its work can no longer change the coverage', async () => {
+    const providers = fixtures(undefined, SHARED_FIXTURES);
+    // One branch task runs at a time, so the first round of the other two branches waits for a free slot.
+    const loop = createResearchLoop({ branchConcurrency: 1 });
+    const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic: SHARED_QUESTION }))).id);
+    const opening = await roundOf(run, { now: startedAt });
+    for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);
+    const first = await roundOf(run, { loop, now: startedAt + 100 });
+    const branchesOf = (round: typeof first) => planBranches(round.tasks).map((task) => task.input?.branchId);
+    expect(branchesOf(first)).toEqual(['b-first']);
+    expect((await perform(first.run, planBranches(first.tasks)[0]!, providers, { now: () => startedAt + 150 })).ok).toBe(true);
+    // The first branch gave the shared question its evidence. The second branch serves that question only: it gets no
+    // task. The third branch serves the question that has no evidence: it gets its task.
+    const second = await roundOf(first.run, { loop, now: startedAt + 200 });
+    expect((await controlled().loadRun(run.id)).ledger?.coverage).toMatchObject([{ requiredQuestionId: 'rq-shared', state: 'covered' }, { requiredQuestionId: 'rq-open', state: 'missing' }]);
+    expect(branchesOf(second)).toEqual(['b-first', 'b-open']);
+    expect(second.run.status).toBe('researching');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a branch of the plan that cannot end before the cutoff gets no task, and the research ends with the reason of the deadline', async () => {
+    const providers = fixtures(undefined, GAP_FIXTURES);
+    const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic: GAP_QUESTION }))).id);
+    const opening = await roundOf(run, { now: startedAt });
+    for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);
+    // The plan of the run is there one millisecond before the cutoff of the research. A branch needs more time than that.
+    const cutoff = startedAt + run.configuration.limits.researchDeadlineMs;
+    const late = await roundOf(run, { now: cutoff - 1 });
+    expect(planBranches(late.tasks)).toEqual([]);
+    expect(late.writes).toContain('stopResearch');
+    expect(late.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  // The gap fixtures with a required question of the importance 0.8. The question is material, and its answer adds
+  // less to the report than the answer of a question of the importance 1.
+  const SMALL_GAP_QUESTION = 'Where does the time of a small report go?';
+  const SMALL_GAP_FIXTURES: FixtureSetInput = {
+    ...GAP_FIXTURES,
+    name: 'coordinator-test-with-a-smaller-gap',
+    cases: GAP_FIXTURES.cases.map((item) => item.id !== 'gap-then-close' ? item : {
+      ...item,
+      id: 'small-gap',
+      question: SMALL_GAP_QUESTION,
+      plan: {
+        question: SMALL_GAP_QUESTION,
+        requiredQuestions: [{ id: 'rq-time', text: 'Which time budget does fast research have?', importance: 0.8 }],
+        branches: item.plan!.branches,
+      },
+    }),
+  };
+
+  test('the preference of the request shifts the latency against the coverage within the limits of the run', async () => {
+    // A certain rating on the lowest level moves the importance of the gap from 0.8 to 0.6, and its novelty from 0.85
+    // to 0.6375. The gain of its follow-up is then 0.3825. The rule alone gives 0.68.
+    const low: GapScore = {
+      source: 'decision_provider',
+      importance: ratingOf({ score: 0, confidence: 1 }, GAP_IMPORTANCE_LEVELS, 0.7),
+      novelty: ratingOf({ score: 0, confidence: 1 }, GAP_NOVELTY_LEVELS, 0.7),
+    };
+    const rule = fixtures(undefined, SMALL_GAP_FIXTURES);
+    const rated = fixtures({ scoreGaps: async () => [low] }, SMALL_GAP_FIXTURES);
+    /**
+     * A run of the gap fixtures after the round that admits or skips its follow-up. The rating task of the run, when
+     * it has one, ends before that round.
+     */
+    const researched = async (providers: WorkerProviders, optimizeFor: OptimizeFor, score: unknown = low) => {
+      const loop = createResearchLoop({ scoreGaps: providers.decisions?.scoreGaps !== undefined });
+      const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic: SMALL_GAP_QUESTION, optimizeFor }))).id);
+      const opening = await roundOf(run, { loop, now: startedAt });
+      for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);
+      const planned = await roundOf(run, { loop, now: startedAt + 100 });
+      for (const task of planBranches(planned.tasks)) await perform(run, task, providers, { now: () => startedAt + 150 });
+      const pending = await roundOf(run, { loop, now: startedAt + 200 });
+      const rating = pending.tasks.find((task) => Array.isArray(task.input?.gapBatch));
+      if (rating !== undefined) {
+        expect(await perform(pending.run, rating, providers, { now: () => startedAt + 201 })).toMatchObject({ ok: true, result: { ratings: [{ id: 'rq-time', score }] } });
+      }
+      return roundOf(run, { loop, now: startedAt + 250 });
+    };
+    const followUpsOf = (round: Awaited<ReturnType<typeof researched>>) => round.tasks.filter((task) => task.input?.round === 2).map((task) => task.input);
+
+    // 1. A preference for latency skips the follow-up of a gap of that size: the research ends, and the question has no evidence.
+    const quick = await researched(rated, 'latency');
+    expect(followUpsOf(quick)).toEqual([]);
+    expect(quick.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+    expect((await controlled().loadRun(quick.run.id)).ledger?.coverage).toMatchObject([{ requiredQuestionId: 'rq-time', state: 'missing' }]);
+    await service.cancelRun(OWNER, quick.run.id);
+
+    // 2. The rule alone rates the gap higher, so the same preference pursues it. The question has no evidence, so the follow-up is critical.
+    const ruled = await researched(rule, 'latency');
+    expect(ruled.run.status).toBe('researching');
+    expect(followUpsOf(ruled)).toMatchObject([{
+      branchId: 'b-time', gap: 'Which time budget does fast research have?', requiredQuestionIds: ['rq-time'], queries: ['latency targets fast deep research'], critical: true,
+    }]);
+    expect(ruled.tasks.filter((task) => Array.isArray(task.input?.gapBatch))).toEqual([]);
+    await service.cancelRun(OWNER, ruled.run.id);
+
+    // 3. A rating batch that fails leaves the rule in place: its rating is skipped, and the follow-up is the follow-up of the rule.
+    const failed = fixtures({ scoreGaps: async () => { throw new Error('The decision provider stopped.'); } }, SMALL_GAP_FIXTURES);
+    const unrated = await researched(failed, 'latency', { source: 'skipped' });
+    expect(unrated.run.status).toBe('researching');
+    expect(followUpsOf(unrated)).toMatchObject([{
+      branchId: 'b-time', gap: 'Which time budget does fast research have?', requiredQuestionIds: ['rq-time'], queries: ['latency targets fast deep research'], critical: true,
+    }]);
+    await service.cancelRun(OWNER, unrated.run.id);
+
+    // 4. The other preferences pursue the gap with the same rating. The follow-up finds the evidence, so the question is covered.
+    for (const optimizeFor of ['balanced', 'quality'] as const) {
+      const thorough = await researched(rated, optimizeFor);
+      expect(thorough.run.status).toBe('researching');
+      expect(followUpsOf(thorough)).toMatchObject([{
+        branchId: 'b-time', round: 2, gap: 'Which time budget does fast research have?', requiredQuestionIds: ['rq-time'], queries: ['latency targets fast deep research'],
+      }]);
+      // The rating puts the importance of the gap below the level of a critical follow-up.
+      expect(followUpsOf(thorough)[0]).not.toHaveProperty('critical');
+      expect((await perform(thorough.run, thorough.tasks.find((task) => task.input?.round === 2)!, rated, { now: () => startedAt + 300 })).ok).toBe(true);
+      const closed = await roundOf(thorough.run, { loop: createResearchLoop({ scoreGaps: true }), now: startedAt + 400 });
+      expect(closed.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
+      expect((await controlled().loadRun(thorough.run.id)).ledger?.coverage).toMatchObject([{ requiredQuestionId: 'rq-time', state: 'covered' }]);
+      await service.cancelRun(OWNER, thorough.run.id);
+    }
+  }, DATABASE);
+
+  /** The wide fixtures with one query in each branch, so that a branch ends its first round after one search. */
+  const NARROW_FIXTURES: FixtureSetInput = {
+    ...WIDE_FIXTURES,
+    name: 'coordinator-test-with-a-wide-plan-of-one-query-per-branch',
+    cases: WIDE_FIXTURES.cases.map((entry) => entry.question !== WIDE_QUESTION ? entry : {
+      ...entry,
+      plan: { ...entry.plan!, branches: entry.plan!.branches.map((branch) => ({ ...branch, queries: branch.queries.slice(0, 1) })) },
+    }),
+  };
+  const classified = (intent: Intent, complexity: Complexity) => fixtures({
+    classifyIntent: async () => ({
+      source: 'decision_provider',
+      intent: choiceByFilter<Intent>(intent),
+      complexity: choiceByFilter<Complexity>(complexity),
+      route: choiceByFilter<RetrievalRoute>('search_fast'),
+    }),
+  }, NARROW_FIXTURES);
+
+  test('the classification of the question bounds the follow-up tasks of the run', async () => {
+    /** A run of the narrow wide plan after its first round of follow-ups, and after each follow-up ended with no new query. */
+    const followed = async (intent: Intent, complexity: Complexity) => {
+      const providers = classified(intent, complexity);
+      const { run, tasks } = await planned(providers);
+      for (const task of planBranches(tasks)) await perform(run, task, providers, { now: () => startedAt + 150 });
+      const first = await roundOf(run, { now: startedAt + 200 });
+      const followUps = first.tasks.filter((task) => task.input?.round === 2);
+      for (const task of followUps) await endAttempt(first.run, task.taskKey, { ok: true, result: { followUpQueries: [] } });
+      return { followUps, last: await roundOf(first.run, { now: startedAt + 300 }) };
+    };
+    const branchesOf = (tasks: StoredTask[]) => tasks.map((task) => task.input?.branchId);
+
+    // A simple lookup has one follow-up in its budget. The second material gap gets none, and the limit stops the research.
+    const simple = await followed('lookup', 'simple');
+    expect(simple.followUps).toHaveLength(1);
+    expect(branchesOf(simple.followUps)).toEqual(['b-wide-1']);
+    expect(simple.last.tasks.filter((task) => task.input?.round === 2)).toHaveLength(1);
+    expect(simple.last.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
+    // A complex synthesis has a budget of eight follow-ups. Both material gaps get theirs, and no limit stops the research.
+    const complex = await followed('synthesis', 'complex');
+    expect(branchesOf(complex.followUps).sort()).toEqual(['b-wide-1', 'b-wide-2']);
+    expect(complex.last.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+  }, DATABASE);
+
+  test('a follow-up that does not fit the spend that the research has left gets no task, and the dossier keeps the gap', async () => {
+    const providers = fixtures(undefined, GAP_FIXTURES);
+    // The limit of the run is 0.05 USD. The reserve of the report leaves 0.024 USD for the research.
+    const harness = { type: 'massively_parallel', researchDeadlineMs: 30_000, maxCostUsd: 0.05 };
+    const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic: GAP_QUESTION, harness }))).id);
+    const opening = await roundOf(run, { now: startedAt });
+    for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);
+    const planned = await roundOf(run, { now: startedAt + 100 });
+    const branch = planBranches(planned.tasks)[0]!;
+    await endAttempt(run, branch.taskKey, { ok: true, result: { round: 1, followUpQueries: ['latency targets fast deep research'] } });
+    // A search of the run cost more than the research has left.
+    const spent = await ledgerOf().startAttempt({
+      runId: run.id, taskId: branch.taskKey, traceId: randomUUID(), reservationId: randomUUID(), provider: 'fixture', operation: 'search',
+      startedAtMs: startedAt, deadlineMs: startedAt + 5_000, timeoutMs: 5_000, reservation: { requests: 1, costMicroUsd: 30_000 },
+    });
+    await ledgerOf().finishAttempt(spent.id, { status: 'succeeded', endedAtMs: startedAt, charge: { kind: 'estimated', costMicroUsd: 30_000 } });
+
+    // The follow-up closes the material gap, but its search cannot fit the spend: it gets no task.
+    const stopped = await roundOf(run, { now: startedAt + 200 });
+    expect(planBranches(stopped.tasks)).toHaveLength(1);
+    expect(stopped.run).toMatchObject({ status: 'synthesizing', stopReason: 'budget' });
+    await roundOf(stopped.run, { now: startedAt + 300 });
+    expect((await controlled().loadRun(run.id)).ledger?.dossier).toMatchObject({
+      stopReason: 'budget', unresolved: expect.arrayContaining([expect.objectContaining({ questionId: 'rq-time', importance: 1 })]),
+    });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a follow-up that cannot end before the cutoff gets no task, and the research ends with the reason of the deadline', async () => {
+    const providers = fixtures(undefined, GAP_FIXTURES);
+    const started = await planned(providers, GAP_QUESTION);
+    expect((await perform(started.run, planBranches(started.tasks)[0]!, providers, { now: () => startedAt + 150 })).ok).toBe(true);
+    // The analysis of the branch stated the query that closes the gap. One millisecond before the cutoff, the follow-up
+    // cannot end in time.
+    const cutoff = startedAt + started.run.configuration.limits.researchDeadlineMs;
+    const late = await roundOf(started.run, { now: cutoff - 1 });
+    expect(planBranches(late.tasks)).toHaveLength(1);
+    expect(late.tasks.filter((task) => task.input?.round === 2)).toEqual([]);
+    expect(late.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    await service.cancelRun(OWNER, late.run.id);
+  }, DATABASE);
+
+  /** A plan with a branch that serves two material questions. No source states a claim before the follow-up of that branch. */
+  const TWO_GAPS_QUESTION = 'Where do the time budget and the share of the analysis of fast research come from?';
+  const TWO_GAPS_FIXTURES: FixtureSetInput = {
+    ...DEFAULT_FIXTURE_SET,
+    name: 'coordinator-test-with-a-branch-that-serves-two-questions',
+    cases: [
+      ...DEFAULT_FIXTURE_SET.cases,
+      {
+        id: 'two-gaps',
+        kind: 'answerable',
+        question: TWO_GAPS_QUESTION,
+        plan: {
+          question: TWO_GAPS_QUESTION,
+          requiredQuestions: [
+            { id: 'rq-time', text: 'Which time budget does fast research have?', importance: 1 },
+            { id: 'rq-share', text: 'Which share of the time does the analysis have?', importance: 1 },
+          ],
+          branches: [
+            { id: 'b-both', objective: 'Find the time budget and the share of the analysis.', requiredQuestionIds: ['rq-time', 'rq-share'], queries: ['search pricing per request'] },
+            { id: 'b-time', objective: 'Find the time budget of fast research.', requiredQuestionIds: ['rq-time'], queries: ['research cost model'] },
+          ],
+        },
+        analyses: [
+          { branchId: 'b-both', followUpQueries: ['latency targets fast deep research'], notes: 'The first search found no time budget.' },
+          { branchId: 'b-time', followUpQueries: ['evidence-collection budget seconds'], notes: 'The first search found no time budget.' },
+        ],
+        claims: [{ text: 'Fast research has an evidence-collection budget of 8 seconds.', quote: 'Fast research has an evidence-collection budget of 8 seconds', document: 'latency-targets' }],
+        ...EMPTY,
+      },
+    ],
+  };
+
+  test('a branch gets one follow-up for each of its gaps, and the claims of that task answer each question of the branch', async () => {
+    const providers = fixtures(undefined, TWO_GAPS_FIXTURES);
+    const { run, tasks } = await planned(providers, TWO_GAPS_QUESTION);
+    for (const task of planBranches(tasks)) await perform(run, task, providers, { now: () => startedAt + 150 });
+    const followed = await roundOf(run, { now: startedAt + 200 });
+    const followUpsOf = (round: typeof followed) => round.tasks.filter((task) => task.input?.round === 2);
+    // Three candidates exist: two gaps of the first branch, and the gap that the second branch shares with it. The run
+    // states that work once.
+    expect(followUpsOf(followed)).toHaveLength(1);
+    expect(followUpsOf(followed)[0]?.input).toMatchObject({
+      branchId: 'b-both', gap: 'Which share of the time does the analysis have?', critical: true, requiredQuestionIds: ['rq-time', 'rq-share'], queries: ['latency targets fast deep research'], round: 2,
+    });
+    // A round that comes before the task ends admits no second task for the branch or for its gaps.
+    expect(followUpsOf(await roundOf(followed.run, { now: startedAt + 250 }))).toHaveLength(1);
+    // The claims that the follow-up finds answer each question of its branch, so both gaps close.
+    expect((await perform(run, followUpsOf(followed)[0]!, providers, { now: () => startedAt + 300 })).ok).toBe(true);
+    const closed = await roundOf(run, { now: startedAt + 400 });
+    expect(closed.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
+    expect((await controlled().loadRun(run.id)).ledger?.coverage).toMatchObject([{ requiredQuestionId: 'rq-time', state: 'covered' }, { requiredQuestionId: 'rq-share', state: 'covered' }]);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a rating batch ranks both gaps and a failed rating leaves the rule in place', async () => {
+    const called: string[] = [];
+    const providers = fixtures({
+      scoreGap: async ({ gap }) => {
+        called.push(gap);
+        if (gap.includes('1')) throw new Error('The decision provider stopped.');
+        return {
+          source: 'decision_provider',
+          importance: ratingOf({ score: 4, confidence: 1 }, GAP_IMPORTANCE_LEVELS, 0.7),
+          novelty: ratingOf({ score: 4, confidence: 1 }, GAP_NOVELTY_LEVELS, 0.7),
+        };
+      },
+    }, NARROW_FIXTURES);
+    const plannedRun = await planned(providers);
+    for (const task of planBranches(plannedRun.tasks)) await perform(plannedRun.run, task, providers, { now: () => startedAt + 150 });
+    const loop = createResearchLoop({ scoreGaps: true, branchConcurrency: 1 });
+    const pending = await roundOf(plannedRun.run, { loop, now: startedAt + 200 });
+    const rating = pending.tasks.find((task) => Array.isArray(task.input?.gapBatch))!;
+    expect(rating.input?.gapBatch).toHaveLength(2);
+    expect(called).toEqual([]);
+    const rated = await perform(pending.run, rating, providers, { now: () => startedAt + 201 });
+    expect(rated).toMatchObject({ ok: true, result: { ratings: [{ id: 'rq-wide-1', score: { source: 'skipped' } }, { id: 'rq-wide-2', score: { source: 'decision_provider' } }] } });
+    expect(called).toHaveLength(2);
+    const first = await roundOf(pending.run, { loop, now: startedAt + 250 });
+    const firstFollowUp = first.tasks.filter((task) => task.input?.round === 2);
+    expect(firstFollowUp).toHaveLength(1);
+    expect(firstFollowUp[0]?.input).toMatchObject({ branchId: 'b-wide-2', gap: called[1], critical: true });
+    await endAttempt(first.run, firstFollowUp[0]!.taskKey, { ok: true, result: { followUpQueries: ['third search for the second share'] } });
+    const second = await roundOf(first.run, { loop, now: startedAt + 300 });
+    expect(second.tasks.filter((task) => task.input?.round === 2).map((task) => task.input?.branchId)).toEqual(['b-wide-2', 'b-wide-1']);
+    expect(second.tasks.filter((task) => Array.isArray(task.input?.gapBatch))).toHaveLength(1);
+    expect(second.tasks.filter((task) => task.input?.round === 3)).toEqual([]);
+    const remaining = second.tasks.find((task) => task.input?.round === 2 && task.input.branchId === 'b-wide-1')!;
+    await endAttempt(second.run, remaining.taskKey, { ok: true, result: { followUpQueries: ['third search for the first share'] } });
+    const stopped = await roundOf(second.run, { loop, now: startedAt + 350 });
+    expect(stopped.run.stopReason).toBe('budget');
+    expect(stopped.tasks.filter((task) => task.input?.round === 3)).toEqual([]);
+  }, DATABASE);
+
+  const STAGGERED_QUESTION = 'Where do the time budget and the share of the analysis of a research run come from?';
+  const STAGGERED_TIME = { id: 'rq-time', text: 'Which time budget does fast research have?', importance: 1 };
+  const STAGGERED_SHARE = { id: 'rq-share', text: 'Which share of the time does the analysis have?', importance: 1 };
+  const STAGGERED_SOURCES = { id: 'rq-sources', text: 'Which sources does the analysis of a research run read?', importance: 1 };
+
+  /**
+   * A plan with one branch for each of two material questions. No source states a claim before the follow-ups. With
+   * `third`, a third branch serves a third question.
+   */
+  const staggeredCase = (id: string, third: boolean): FixtureCaseInput => ({
+    id,
+    kind: 'answerable',
+    question: STAGGERED_QUESTION,
+    plan: {
+      question: STAGGERED_QUESTION,
+      requiredQuestions: [STAGGERED_TIME, STAGGERED_SHARE, ...(third ? [STAGGERED_SOURCES] : [])],
+      branches: [
+        { id: 'b-time', objective: 'Find the time budget of fast research.', requiredQuestionIds: ['rq-time'], queries: ['search pricing per request'] },
+        { id: 'b-share', objective: 'Find the share of the analysis.', requiredQuestionIds: ['rq-share'], queries: ['research cost model'] },
+        ...(third ? [{ id: 'b-sources', objective: 'Find the sources of the analysis.', requiredQuestionIds: ['rq-sources'], queries: ['analysis sources research run'] }] : []),
+      ],
+    },
+    analyses: [],
+    claims: [{ text: 'Fast research has an evidence-collection budget of 8 seconds.', quote: 'Fast research has an evidence-collection budget of 8 seconds', document: 'latency-targets' }],
+    ...EMPTY,
+  });
+  const staggeredFixtures = (name: string, third: boolean): FixtureSetInput => ({
+    ...DEFAULT_FIXTURE_SET,
+    name,
+    cases: [...DEFAULT_FIXTURE_SET.cases, staggeredCase(third ? 'three-gaps-staggered' : 'two-gaps-staggered', third)],
+  });
+  const STAGGERED_FIXTURES = staggeredFixtures('coordinator-test-with-two-gaps-that-two-branches-state', false);
+  const THREE_BRANCHES_FIXTURES = staggeredFixtures('coordinator-test-with-three-gaps-that-three-branches-state', true);
+
+  test('one rating request rates the gaps of the evidence of a short window, and not each result of a branch', async () => {
+    // The records of the tasks state the clock of the system, and the window of a rating reads the end of a task. The
+    // rounds of this test read that clock too.
+    const clock = (): number => Date.now();
+    const live = (): ResearchService => createResearchService({ store: signalStore, configuration: DEPLOYMENT, identity: identityOf(clock) });
+    const high: GapScore = {
+      source: 'decision_provider',
+      importance: ratingOf({ score: 4, confidence: 1 }, GAP_IMPORTANCE_LEVELS, 0.7),
+      novelty: ratingOf({ score: 4, confidence: 1 }, GAP_NOVELTY_LEVELS, 0.7),
+    };
+    /** The gaps of each request that the decision provider got. */
+    const requests: string[][] = [];
+    // A complex synthesis has a budget of eight follow-ups, so a limit refuses neither follow-up.
+    const providers = fixtures({
+      classifyIntent: async () => ({
+        source: 'decision_provider', intent: choiceByFilter<Intent>('synthesis'), complexity: choiceByFilter<Complexity>('complex'), route: choiceByFilter<RetrievalRoute>('search_fast'),
+      }),
+      scoreGaps: async (inputs) => { requests.push(inputs.map(({ gap }) => gap)); return inputs.map(() => high); },
+    }, STAGGERED_FIXTURES);
+    const loop = createResearchLoop({ scoreGaps: true, branchConcurrency: 2 });
+    const run = await runOf((await live().createRun(OWNER, requestOf({ topic: STAGGERED_QUESTION }))).id);
+    const opening = await roundOf(run, { loop, now: clock() });
+    for (const task of opening.tasks) expect((await perform(run, task, providers)).ok).toBe(true);
+    const planned = await roundOf(run, { loop, now: clock() });
+    const [time, share] = planBranches(planned.tasks) as [StoredTask, StoredTask];
+    const ratingsOfRound = (round: Awaited<ReturnType<typeof roundOf>>) => round.tasks.filter((task) => Array.isArray(task.input?.gapBatch));
+    const windowOf = async (): Promise<number> => Date.parse((await store.tasks.get(run.id, time.taskKey))?.completedAt ?? '') + 500;
+
+    // The first branch ends and states a gap. No rating starts in the window that follows: the coordinator waits for
+    // the evidence of the other branches.
+    await endAttempt(run, time.taskKey, { ok: true, result: { round: 1, followUpQueries: ['latency targets fast deep research'] } });
+    const windowEnd = await windowOf();
+    const opened = await roundOf(run, { loop, now: clock() });
+    expect(ratingsOfRound(opened)).toEqual([]);
+    expect(opened.decision).toMatchObject({ action: 'wait', deadlineAt: new Date(windowEnd).toISOString() });
+    expect(opened.tasks.filter((task) => task.input?.round === 2)).toEqual([]);
+    expect(requests).toEqual([]);
+
+    // The second branch ends in the window. One task rates both gaps, so the provider gets one request for two gaps.
+    await endAttempt(run, share.taskKey, { ok: true, result: { round: 1, followUpQueries: ['evidence-collection budget seconds'] } });
+    await sleep(Math.max(0, windowEnd - clock() + 20));
+    const collecting = clock();
+    const collected = await roundOf(run, { loop, now: clock() });
+    const rating = ratingsOfRound(collected)[0]!;
+    expect(rating.input?.gapBatch).toHaveLength(2);
+    // The coordinator waits for the end of the rating. Its deadline leaves at least the time of an event wait, so the
+    // end of the task wakes it.
+    expect(Date.parse((collected.decision as { deadlineAt: string }).deadlineAt) - collecting).toBeGreaterThanOrEqual(EVENT_WAIT_MIN_MS);
+    expect(await perform(run, rating, providers)).toMatchObject({
+      ok: true, result: { ratings: [{ id: 'rq-time', score: high }, { id: 'rq-share', score: high }] },
+    });
+    expect(requests).toEqual([['Which time budget does fast research have?', 'Which share of the time does the analysis have?']]);
+
+    // Both follow-ups have their rating. Their ratings and their estimates are equal, so the gap with the first
+    // identifier gets its task first. Each follow-up closes its gap in the mode `deep`.
+    const followed = await roundOf(run, { loop, now: clock() });
+    expect(followed.tasks.filter((task) => task.input?.round === 2).map((task) => [task.input?.branchId, task.input?.gap, task.input?.critical, task.input?.round])).toEqual([
+      ['b-share', 'Which share of the time does the analysis have?', true, 2],
+      ['b-time', 'Which time budget does fast research have?', true, 2],
+    ]);
+    expect(ratingsOfRound(followed)).toHaveLength(1);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  for (const failed of [false, true]) {
+    // With `failed`, the rating task fails before its call. No rating states the gaps of its batch then, and no rating
+    // will come for their version: the rule of the ranking supplies each value.
+    test(`a follow-up whose gap ${failed ? 'has a rating that failed' : 'has its rating'} does not wait for the window of the rating of another gap`, async () => {
+      // The records of the tasks state the clock of the system, and the window of a rating reads the end of a task. The
+      // rounds of this test read that clock too.
+      const clock = (): number => Date.now();
+      const live = (): ResearchService => createResearchService({ store: signalStore, configuration: DEPLOYMENT, identity: identityOf(clock) });
+      const high: GapScore = {
+        source: 'decision_provider',
+        importance: ratingOf({ score: 4, confidence: 1 }, GAP_IMPORTANCE_LEVELS, 0.7),
+        novelty: ratingOf({ score: 4, confidence: 1 }, GAP_NOVELTY_LEVELS, 0.7),
+      };
+      /** The gaps of each request that the decision provider got. */
+      const requests: string[][] = [];
+      const providers = fixtures({
+        classifyIntent: async () => ({
+          source: 'decision_provider', intent: choiceByFilter<Intent>('synthesis'), complexity: choiceByFilter<Complexity>('complex'), route: choiceByFilter<RetrievalRoute>('search_fast'),
+        }),
+        scoreGaps: async (inputs) => { requests.push(inputs.map(({ gap }) => gap)); return inputs.map(() => high); },
+      }, THREE_BRANCHES_FIXTURES);
+      // Deep research gives a branch three rounds.
+      const loop = createResearchLoop({ scoreGaps: true, branchConcurrency: 3 });
+      const run = await runOf((await live().createRun(OWNER, requestOf({ topic: STAGGERED_QUESTION, depth: 'deep' }))).id);
+      const opening = await roundOf(run, { loop, now: clock() });
+      for (const task of opening.tasks) expect((await perform(run, task, providers)).ok).toBe(true);
+      expect(planBranches((await roundOf(run, { loop, now: clock() })).tasks).map((task) => task.input?.branchId)).toEqual(['b-time', 'b-share', 'b-sources']);
+      const ratingsOfRound = (round: Awaited<ReturnType<typeof roundOf>>) =>
+        round.tasks.filter((task) => Array.isArray(task.input?.gapBatch) && ['intended', 'queued', 'running'].includes(task.state));
+      const roundsOf = (round: Awaited<ReturnType<typeof roundOf>>, roundNumber: number) =>
+        round.tasks.filter((task) => task.input?.round === roundNumber).map((task) => task.input?.branchId).sort();
+      /** The task of the branch that is open. */
+      const openTaskOf = async (branchId: string): Promise<StoredTask> => {
+        const open = (await tasksOf(run.id)).filter((task) => task.taskType === 'research.branch' && task.input?.branchId === branchId && ['intended', 'queued', 'running'].includes(task.state));
+        expect(open).toHaveLength(1);
+        return open[0]!;
+      };
+      const endWith = async (branchId: string, query: string): Promise<void> => {
+        const task = await openTaskOf(branchId);
+        await endAttempt(run, task.taskKey, { ok: true, result: { round: task.input?.round, followUpQueries: [query] } });
+      };
+
+      // 1. Two branches end in one window. One rating task rates each gap of the run, also the gap of the third branch.
+      await endWith('b-time', 'latency targets fast deep research');
+      await endWith('b-share', 'evidence-collection budget seconds');
+      await sleep(520);
+      const first = ratingsOfRound(await roundOf(run, { loop, now: clock() }))[0]!;
+      expect((first.input?.gapBatch as { id: string }[]).map(({ id }) => id)).toEqual(['rq-time', 'rq-share', 'rq-sources']);
+      if (failed) {
+        await endAttempt(run, first.taskKey, { ok: false, error: { code: 'provider_unavailable', provider: 'jev', operation: 'score', sent: true, retryable: false } });
+      } else expect((await perform(run, first, providers)).ok).toBe(true);
+      expect(requests).toEqual(failed ? [] : [['Which time budget does fast research have?', 'Which share of the time does the analysis have?', STAGGERED_SOURCES.text]]);
+
+      // 2. Both follow-ups get their tasks, and each ends with a new query. Their gaps get no other rating.
+      expect(roundsOf(await roundOf(run, { loop, now: clock() }), 2)).toEqual(['b-share', 'b-time']);
+      await endWith('b-time', 'second search for the time budget');
+      await endWith('b-share', 'second search for the share of the analysis');
+
+      // 3. The third branch finds a passage that gives a claim no support. The question stays open, but its gap has
+      //    another version, so no rating states it. The evidence opens a window.
+      const third = await openTaskOf('b-sources');
+      const content = 'The analysis of a research run reads the sources that its searches found, and the passages that quote them.';
+      const excerpt = 'reads the sources that its searches found';
+      const batch: RecordEvidenceInput = {
+        taskKey: third.taskKey,
+        branchId: 'b-sources',
+        sources: [{
+          snapshot: {
+            id: 'src_analysis', runId: run.id, url: 'https://example.test/analysis', canonicalUrl: 'https://example.test/analysis', title: 'The analysis of a research run',
+            retrievedAt: new Date(clock()).toISOString(), provider: 'parallel', captureType: 'full_content', contentHash: contentHashOf(content), contentRef: `content/${run.id}/src_analysis`,
+          },
+          content,
+        }],
+        passages: [{ key: 'p0', sourceId: 'src_analysis', text: excerpt }],
+        candidates: [{ key: 'c0', text: 'The analysis of a research run reads the sources that its searches found.', kind: 'fact', requiredQuestionIds: ['rq-sources'], evidence: [{ passageKey: 'p0', relation: 'insufficient' }] }],
+      };
+      expect(await service.recordEvidence(run.id, batch)).toMatchObject({ outcome: 'applied', rejected: [] });
+      await endWith('b-sources', 'third search for the sources of the analysis');
+      const windowEnd = Date.parse((await store.tasks.get(run.id, third.taskKey))?.completedAt ?? '') + 500;
+      const opened = await roundOf(run, { loop, now: clock() });
+      // The follow-ups of the two gaps that await no rating get their tasks in the round. The follow-up of the third
+      // branch waits.
+      expect(roundsOf(opened, 3)).toEqual(['b-share', 'b-time']);
+      expect(roundsOf(opened, 2)).toEqual(['b-share', 'b-time']);
+      expect(ratingsOfRound(opened)).toEqual([]);
+      expect(opened.decision).toMatchObject({ action: 'wait', deadlineAt: new Date(windowEnd).toISOString() });
+      expect(requests).toHaveLength(failed ? 0 : 1);
+
+      // 4. After the window, one request rates the new version of the gap. Its follow-up then gets its task.
+      await sleep(Math.max(0, windowEnd - clock() + 20));
+      const second = ratingsOfRound(await roundOf(run, { loop, now: clock() }))[0]!;
+      expect((second.input?.gapBatch as { id: string }[]).map(({ id }) => id)).toEqual(['rq-sources']);
+      expect((await perform(run, second, providers)).ok).toBe(true);
+      expect(requests).toEqual(failed ? [[STAGGERED_SOURCES.text]] : [['Which time budget does fast research have?', 'Which share of the time does the analysis have?', STAGGERED_SOURCES.text], [STAGGERED_SOURCES.text]]);
+      const followed = await roundOf(run, { loop, now: clock() });
+      expect(followed.tasks.filter((task) => task.input?.branchId === 'b-sources' && task.input?.round === 2)).toMatchObject([
+        { input: { gap: STAGGERED_SOURCES.text, critical: true } },
+      ]);
+      await service.cancelRun(OWNER, run.id);
+    }, DATABASE);
+  }
+
+  test('the time cutoff yields a partial report with the material gap', async () => {
+    const providers = fixtures(undefined, DEFAULT_FIXTURE_SET);
+    const started = await planned(providers, TOPIC);
+    const completed = planBranches(started.tasks).find((task) => task.input?.branchId === 'b-cost-shares')!;
+    await perform(started.run, completed, providers, { now: () => startedAt + 200 });
+    const cutoff = startedAt + started.run.configuration.limits.researchDeadlineMs;
+    const stop = await roundOf(started.run, { now: cutoff });
+    expect(stop.run.stopReason).toBe('deadline');
+    const frozen = await roundOf(stop.run, { now: cutoff });
+    const writing = await roundOf(frozen.run, { now: cutoff });
+    const draft = jobs(writing.tasks, 'research.synthesize')[0]!;
+    await perform(writing.run, draft, providers, { now: () => cutoff + 1 });
+    const checking = await roundOf(writing.run, { now: cutoff + 2 });
+    const verify = jobs(checking.tasks, 'research.verify')[0]!;
+    await perform(checking.run, verify, providers, { now: () => cutoff + 3 });
+    const done = await roundOf(checking.run, { now: cutoff + 4 });
+    expect(done.run.status).toBe('partial');
+    const { ledger, report } = await controlled().loadRun(done.run.id);
+    expect(ledger?.dossier?.unresolved).toContainEqual(expect.objectContaining({ questionId: 'rq-latency', importance: 0.8 }));
+    expect(report?.markdown).toContain('How does inference speed change the time budget of a run?');
+  }, DATABASE);
+
+  test('through the entry of the worker, one rating follows the window of the first branch that ends, and each follow-up searches in the mode deep with its gap', async () => {
+    const high: GapScore = {
+      source: 'decision_provider',
+      importance: ratingOf({ score: 4, confidence: 1 }, GAP_IMPORTANCE_LEVELS, 0.7),
+      novelty: ratingOf({ score: 4, confidence: 1 }, GAP_NOVELTY_LEVELS, 0.7),
+    };
+    /** The gaps of each request that the decision provider got. */
+    const requests: string[][] = [];
+    /** Each request that the jobs of the branches sent to the retrieval policy. */
+    const searched: RetrievalRequest[] = [];
+    // The jobs of the worker run the first round of each branch. The words of its query occur in no document, so it
+    // finds no source, and its analysis states the query of the follow-up. So no claim exists before the follow-ups,
+    // and each gap keeps its version.
+    const base = staggeredCase('two-gaps-through-the-entry', false);
+    const followUpQueryOf: Record<string, string> = { 'b-time': 'latency targets fast deep research', 'b-share': 'evidence-collection budget seconds' };
+    const entryFixtures: FixtureSetInput = {
+      ...DEFAULT_FIXTURE_SET,
+      name: 'coordinator-test-through-the-entry-with-two-gaps',
+      cases: [
+        ...DEFAULT_FIXTURE_SET.cases,
+        {
+          ...base,
+          plan: { ...base.plan!, branches: base.plan!.branches.map((branch, index) => ({ ...branch, queries: [`qzxwvj tkhpgr ${index === 0 ? 'qzxwvj' : 'vvkwr'}`] })) },
+          analyses: base.plan!.branches.map((branch) => ({ branchId: branch.id, followUpQueries: [followUpQueryOf[branch.id]!], notes: 'The first round found no evidence.' })),
+        },
+      ],
+    };
+    const worker = await startInProcess({
+      providers: {
+        fixtures: entryFixtures,
+        decisions: {
+          classifyIntent: async () => ({
+            source: 'decision_provider', intent: choiceByFilter<Intent>('synthesis'), complexity: choiceByFilter<Complexity>('complex'), route: choiceByFilter<RetrievalRoute>('search_fast'),
+          }),
+          scoreGaps: async (inputs) => { requests.push(inputs.map(({ gap }) => gap)); return inputs.map(() => high); },
+        },
+      },
+    });
+    // The jobs read the policy of the providers of the process at each call. The wrapper keeps each request.
+    const policy = worker.providers.retrieval;
+    Object.assign(worker.providers, {
+      retrieval: {
+        ...policy,
+        retrieve: (request: RetrievalRequest, context: CallContext) => {
+          searched.push(request);
+          return policy.retrieve(request, context);
+        },
+      },
+    });
+
+    const { id } = await worker.operations.createRun(OWNER, requestOf({ topic: STAGGERED_QUESTION }));
+    await waitTerminal(id);
+    const tasks = await tasksOf(id);
+    const branches = planBranches(tasks);
+    const firstRound = branches.filter((task) => task.input?.round === 1);
+    const followUps = branches.filter((task) => task.input?.round === 2);
+    const ratings = tasks.filter((task) => Array.isArray(task.input?.gapBatch));
+
+    // One task rates both gaps. The worker admits it after the window of 500 ms that follows the end of the first
+    // branch, so the decision provider gets one request for two gaps.
+    expect(firstRound.map((task) => [task.input?.branchId, task.state])).toEqual([['b-time', 'succeeded'], ['b-share', 'succeeded']]);
+    expect(ratings).toHaveLength(1);
+    expect(ratings[0]).toMatchObject({ state: 'succeeded', input: { gapBatch: [{ id: 'rq-time' }, { id: 'rq-share' }] } });
+    const firstEnd = Math.min(...firstRound.map((task) => Date.parse(task.completedAt!)));
+    expect(Date.parse(ratings[0]!.createdAt) - firstEnd).toBeGreaterThanOrEqual(500);
+    expect(requests).toEqual([[STAGGERED_TIME.text, STAGGERED_SHARE.text]]);
+
+    // Each follow-up carries its gap and is critical. Its search goes to the adapter in the mode `deep` with the gap.
+    // The searches of the first round stay in the mode `fast`, with no gap.
+    expect(followUps.map((task) => [task.input?.branchId, task.input?.gap, task.input?.critical, task.input?.queries]).sort()).toEqual([
+      ['b-share', STAGGERED_SHARE.text, true, ['evidence-collection budget seconds']],
+      ['b-time', STAGGERED_TIME.text, true, ['latency targets fast deep research']],
+    ]);
+    expect(searched.filter((request) => request.mode === 'deep').map((request) => [request.query, request.gap, request.critical]).sort()).toEqual([
+      ['evidence-collection budget seconds', STAGGERED_SHARE.text, true],
+      ['latency targets fast deep research', STAGGERED_TIME.text, true],
+    ]);
+    const firstSearches = searched.filter((request) => request.mode === undefined);
+    expect(firstSearches).toHaveLength(firstRound.length + 1);
+    expect(firstSearches.every((request) => request.gap === undefined)).toBe(true);
+
+    // The end of the rating wakes the coordinator: the follow-ups follow the rating at once. They do not wait for the
+    // end of the budget of the rating.
+    const ratedAt = Date.parse(ratings[0]!.completedAt!);
+    for (const task of followUps) expect(Date.parse(task.createdAt) - ratedAt).toBeLessThan(600);
+    expect(requests).toHaveLength(1);
+  }, SLOW);
 });

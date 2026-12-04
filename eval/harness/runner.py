@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 import time
 
-from . import batch, client as client_module, grading, legacy
+from . import batch, client as client_module, grading, judges, legacy
 from .budget import MICRO_USD, RESEARCH, BatchBudget, to_micro
 from .client import ApiProblem, ApiTransportError, Client, TERMINAL_STATUSES
 
@@ -63,6 +63,7 @@ class HttpOptions:
     depth: str = "quick"
     optimize_for: str = "balanced"
     writer_mode: str = "default"
+    sota_writer_label: str | None = None
     max_cost_usd: float | None = None
     max_wall_clock_ms: int | None = None
     budget_usd: float = batch.DEFAULT_BUDGET_USD
@@ -114,6 +115,10 @@ def check_options(options: HttpOptions) -> None:
         raise ValueError(f"optimize_for must be one of {', '.join(OPTIMIZE_FOR)}.")
     if options.writer_mode not in WRITER_MODES:
         raise ValueError(f"writer_mode must be one of {', '.join(WRITER_MODES)}.")
+    if options.writer_mode == "sota" and not (options.sota_writer_label or "").strip():
+        # `/v1/capabilities` names the default writer only. Without the label of the frontier writer, no later
+        # comparison can state whether the judge is of another family than that writer.
+        raise ValueError("--writer-mode sota needs --sota-writer-label: the model that writes the reports.")
     if not options.retrieval.strip():
         raise ValueError("State the retrieval conditions of the batch in --retrieval.")
     if options.concurrency < 1:
@@ -180,15 +185,20 @@ def _micro(value) -> int | None:
 
 def charge_of(run) -> tuple[float | None, float]:
     """
-    The charge of a run that its `usage` states: the known charge, and the cost of the reservations that are in
-    flight. The known charge is `None` when the API states no `usage`, or no total.
+    The charge of a run that its `usage` states: the known charge, and the part that is not known. That part is the
+    cost of the reservations that are in flight, and of the calls that reached their provider and stated no charge
+    (`uncertainCostUsd`, since T096). The known charge is `None` when the API states no `usage`, or no total.
     """
     usage = run.get("usage") if isinstance(run, dict) else None
     if not isinstance(usage, dict):
         return None, 0.0
     known = _micro(usage.get("estimatedCostUsd"))
     pending = _micro(usage.get("pendingReservationCostUsd")) if known is not None else None
-    return (None, 0.0) if pending is None else (known / MICRO_USD, pending / MICRO_USD)
+    if pending is None:
+        return None, 0.0
+    # A build before T096 states no `uncertainCostUsd`. Its calls that stated no charge stay in no sum that the runner reads.
+    uncertain = _micro(usage.get("uncertainCostUsd")) or 0
+    return known / MICRO_USD, (pending + uncertain) / MICRO_USD
 
 
 def _ended(run) -> bool:
@@ -314,11 +324,18 @@ def _research(client: Client, entry, position: int, plan: Plan, *, batch_id: str
     try:
         created = client.create_run(request, key)
     except ApiProblem as problem:
-        # The service made no run, so nothing was spent.
-        admission.release()
+        detail = problem.detail
+        if problem.status >= 500:
+            # The service commits the run before it builds its answer, so a problem of 500 or above can come after the
+            # commit. The limits of that run bound its spend.
+            admission.settle()
+            detail = f"The API gave a problem of HTTP {problem.status} to the create request. A run can exist with the idempotency key {key}: {problem.code}: {problem.detail}"
+        else:
+            # The service made no run, so nothing was spent.
+            admission.release()
         if scope_of(problem) == "batch":
             stop.stop("api_error", f"{problem.code}: {problem.detail}")
-        return batch.result_of(entry, batch.FAILED, reason=problem.code, detail=problem.detail, spend=admission.spend(), **extra)
+        return batch.result_of(entry, batch.FAILED, reason=problem.code, detail=detail, spend=admission.spend(), **extra)
     except ApiTransportError as error:
         # The create request can have made a run before the answer was lost. The limits of that run bound its spend.
         admission.settle()
@@ -515,6 +532,7 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
         document = client.openapi()
     except (ApiProblem, ApiTransportError):
         document = None
+    label = options.sota_writer_label.strip() if options.writer_mode == "sota" else plan.capabilities.get("defaultWriterLabel")
     return {
         "version": batch.VERSION,
         "kind": "http",
@@ -533,7 +551,10 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
         "depth": plan.depth,
         "optimize_for": plan.optimize_for,
         "writer_mode": plan.writer_mode,
-        "writer_label": plan.capabilities.get("defaultWriterLabel"),
+        # The model that writes the reports: the frontier writer in the mode `sota`, and the research model otherwise.
+        # A comparison needs the family of that model (spec.md §13.3).
+        "writer_label": label,
+        "writer_family": judges.family_of(label, judges.Registry()),
         "limits": {"max_cost_usd": plan.max_cost_usd, "max_wall_clock_ms": plan.max_wall_clock_ms},
         "ceiling_limits": plan.capabilities["limits"][plan.mode],
         "request": plan.request("<the prompt of the task>"),

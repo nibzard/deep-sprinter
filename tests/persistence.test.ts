@@ -12,7 +12,9 @@ import {
   consolidate,
   createEvidenceLedger,
   freezeDossier,
+  normalizeClaimText,
   PASSAGE_TEXT_CHARS,
+  recordVerdicts,
   setPlan,
   type ClaimJudgment,
   type ClaimKind,
@@ -25,6 +27,7 @@ import {
   type Relation,
   type SourceCapture,
   type SourceTier,
+  type VerdictInput,
 } from '../src/research/evidence/index';
 import { sameContent } from '../src/research/evidence/internal';
 import {
@@ -35,6 +38,7 @@ import {
   transition,
   type ResearchPlan,
   type ResearchRun,
+  type RunIntake,
   type RunPolicy,
   type RunTransitionResult,
 } from '../src/research/runs/index';
@@ -48,6 +52,7 @@ import {
   type RunEvent,
   type RunEventPayload,
   type RunIdentity,
+  type RunScheduling,
   type RunStore,
   type RunView,
 } from '../src/service/index';
@@ -109,7 +114,7 @@ const OWNER = 'owner_alice';
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot'];
+const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot', '0005_evidence_verdicts'];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -166,6 +171,7 @@ const JSON_COLUMNS = [
   'research_artifacts.content',
   'evidence_ledgers.plan',
   'evidence_ledgers.coverage',
+  'evidence_ledgers.verdicts',
   'candidate_evidence_links.judgment',
   'claim_evidence_links.judgment',
   'finding_cards.card',
@@ -374,7 +380,7 @@ async function tablesWith(runId: string, needle: string): Promise<string[]> {
     ['research_artifacts', "coalesce(markdown, '') || coalesce(content::text, '')"],
     [
       'evidence_ledgers',
-      "question || ranking::text || coalesce(plan::text, '') || contradiction_groups::text || coverage::text || unresolved::text || rankings::text",
+      "question || ranking::text || coalesce(plan::text, '') || contradiction_groups::text || coverage::text || unresolved::text || rankings::text || verdicts::text",
     ],
     ['evidence_batches', 'id'],
     [
@@ -886,7 +892,8 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
+    const [first, second, third, fourth, fifth] = readMigrations(MIGRATIONS);
+    expect([first, second, third, fourth, fifth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -895,6 +902,7 @@ describe('the migration runner', () => {
       { id: second.id, checksum: ABSURD_SHA256, execution_ms: expect.any(Number) },
       { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
       { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
+      { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -921,6 +929,7 @@ describe('the migration runner', () => {
       expect(first.stdout).toContain('applied 0001_initial_schema in');
       expect(first.stdout).toContain('applied 0002_absurd_0.5.1 in');
       expect(first.stdout).toContain('applied 0003_provider_attempts_synthesize in');
+      expect(first.stdout).toContain('applied 0005_evidence_verdicts in');
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
@@ -1040,8 +1049,9 @@ describe('the migration runner', () => {
   }, READY_MS + limitFor(3));
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
-    const [first, second, third, fourth] = readMigrations(MIGRATIONS);
-    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }, fourth]));
+    const [first, second, third, ...rest] = readMigrations(MIGRATIONS);
+    // The runner refuses a migration without a file before it compares a checksum, so the list names each migration.
+    const changed = await failureOf(() => migrate(pool, [first, second, { ...third, checksum: '0'.repeat(64) }, ...rest]));
     expect(changed.message).toContain('changed after the database applied it');
     // The fault is in the files and not in the database: the runner gives a plain error, and no code of the store.
     expect(changed).not.toBeInstanceOf(PersistenceError);
@@ -2685,6 +2695,26 @@ describe('the identifiers of the evidence ledger', () => {
     expect(await rowCount('evidence_batches', two.id)).toBe(3);
   });
 
+  it('a claim row without its list of contradiction groups reads as a claim in no group', async () => {
+    const run = newRun();
+    const id = (await storeRun(system, run)).run.id;
+    const first = consolidate(appended(ledgerOf(run), sampleBatch(id)));
+    await save(first.ledger, first.events);
+    const storedLists = async (): Promise<(string[] | null)[]> => {
+      const rows = await pool.query<{ contradiction_group_ids: string[] | null }>(
+        'select contradiction_group_ids from research_claims where run_id = $1 order by position',
+        [id],
+      );
+      return rows.rows.map((row) => row.contradiction_group_ids);
+    };
+    // The store writes an empty list for a claim in no group. The column also accepts null.
+    expect(await storedLists()).toEqual([[], []]);
+    await pool.query('update research_claims set contradiction_group_ids = null where run_id = $1', [id]);
+    expect(await storedLists()).toEqual([null, null]);
+    // The ledger reads as the ledger that the consolidation made.
+    expect(sameContent(await loadedLedger(id), first.ledger)).toBe(true);
+  });
+
   it('the store keeps the frozen dossier one time, and a batch after the freeze changes nothing', async () => {
     const run = newRun();
     const id = (await storeRun(system, run)).run.id;
@@ -3054,6 +3084,39 @@ describe('the runs', () => {
       configuration: { ...current.configuration, apiKey: SENTINEL_SECRET },
     }));
     expect(untouched).toEqual(done);
+  });
+
+  it('the intake of a run is sealed once, and only while the run is in research', async () => {
+    const intake: RunIntake = { source: 'deterministic_filter', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 };
+    const other: RunIntake = { ...intake, complexity: 'complex', initialBranches: 24, followUpTasks: 24 };
+    const change = (id: string, rule: (current: ResearchRun) => RunTransitionResult) =>
+      system.runs.update(id, (current) => {
+        const result = rule(current);
+        if (!result.success) throw new Error(result.error.message);
+        return result.run;
+      });
+    const { run: sealed } = await storeRun(system, newRun());
+    const intakeOf = async (): Promise<RunIntake | undefined> => (await fresh.runs.find(sealed.id))?.run.configuration.intake;
+    // A run that waits for its research does not get an intake.
+    await system.runs.sealIntake(sealed.id, intake);
+    expect(await intakeOf()).toBeUndefined();
+    await change(sealed.id, (current) => transition(current, 'researching'));
+    await system.runs.sealIntake(sealed.id, intake);
+    expect(await intakeOf()).toEqual(intake);
+    // The intake is sealed. A second call changes nothing, also while the run is still in research.
+    await system.runs.sealIntake(sealed.id, other);
+    expect(await intakeOf()).toEqual(intake);
+    // A run that left its research does not get an intake, and a run without an intake does not get one after it.
+    await change(sealed.id, (current) => stopResearch(current, 'deadline'));
+    await system.runs.sealIntake(sealed.id, other);
+    expect(await intakeOf()).toEqual(intake);
+    const { run: late } = await storeRun(system, newRun());
+    await change(late.id, (current) => transition(current, 'researching'));
+    await change(late.id, (current) => stopResearch(current, 'user_finalize'));
+    await system.runs.sealIntake(late.id, intake);
+    expect(await fresh.runs.find(late.id)).toMatchObject({ run: { status: 'synthesizing' } });
+    expect((await fresh.runs.find(late.id))?.run.configuration.intake).toBeUndefined();
+    expect((await refused(() => system.runs.sealIntake(nextId('run_missing_'), intake))).code).toBe('not_found');
   });
 
   it('a run ends with each record that belongs to it', async () => {
@@ -3719,6 +3782,47 @@ describe('the adapter of the service port', () => {
     expect([other.id === created.id, other.topic]).toEqual([false, created.topic]);
   });
 
+  it('a new run whose snapshot its schema refuses leaves no row of the run, of its key or of its first task', async () => {
+    // The cause is a ceiling of the deployment above the range of the integers of the contract: the admission accepts
+    // the limit, and the schema of the snapshot refuses it. The service validates the snapshot before the commit.
+    const UNSAFE: RunPolicy = { ...POLICY, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } };
+    const dispatched: StoredTask[] = [];
+    const scheduling: RunScheduling = {
+      firstTask: (run) => ({ runId: run.id, taskType: 'research.run', taskKey: `coord:${run.id}:1`, attempt: 1, input: { note: 'The first round.' } }),
+      dispatch: async (task) => {
+        dispatched.push(task);
+      },
+    };
+    const cases: [name: string, suffix: string, options: { scheduling?: RunScheduling }][] = [
+      ['without scheduling', 'alone', {}],
+      ['with scheduling', 'task', { scheduling }],
+    ];
+    for (const [name, suffix, options] of cases) {
+      let refusedId = '';
+      const store = PostgresRunStore.open(pool);
+      const service = createResearchService({
+        store,
+        configuration: UNSAFE,
+        identity: {
+          newRunId: () => (refusedId = nextId('run_service_')),
+          now: () => AT,
+        },
+        ...options,
+      });
+      const input: CreateRunInput = { ...REQUEST, depth: 'quick', idempotencyKey: `key-service-refused-${suffix}` };
+      const error = await refusal(() => service.createRun(CLIENT, input));
+      expect([error.code, error.issues], name).toEqual(['internal_error', [expect.objectContaining({ path: 'limits.maxWallClockMs', reason: 'too_big' })]]);
+      // A connection outside the transaction of the service sees no run, no row for the key and no task.
+      expect(refusedId, name).toMatch(/^run_service_\d+$/);
+      const runs = await fresh.query('select id from research_runs where idempotency_key = $1', [input.idempotencyKey]);
+      expect([runs.rows.length, await rowCount('research_run_tasks', refusedId), dispatched.length], name).toEqual([0, 0, 0]);
+      // The key made no run. A deployment with valid ceilings makes a new run with that key on the same store.
+      const madeId = `run_service_made_${suffix}`;
+      const made = await serviceOn(store, { newRunId: () => madeId }).createRun(CLIENT, input);
+      expect([made.id, made.status], name).toEqual([madeId, 'queued']);
+    }
+  });
+
   it('the store of one owner refuses each read and each write of a run of another owner', async () => {
     const port = PostgresRunStore.open(pool);
     const service = serviceOn(port);
@@ -3744,6 +3848,7 @@ describe('the adapter of the service port', () => {
     const ledger = await loadedLedger(id);
     const statements: [name: string, work: () => Promise<unknown>][] = [
       ['lock', () => intruder.runs.lock(id)],
+      ['sealIntake', () => intruder.runs.sealIntake(id, { source: 'deterministic_filter', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 })],
       ['update', () => intruder.runs.update(id, cancelRun)],
       ['delete', () => intruder.runs.delete(id)],
       ['append', () => intruder.events.append(id, [PHASE], { at: AT })],
@@ -4376,5 +4481,79 @@ describe('the adapter of the service port', () => {
     } catch (error) {
       if (error !== ROLLBACK) throw error;
     }
+  });
+
+  it('the operation recordVerdicts stores a verdict of each kind with the ledger, a second delivery changes nothing, and the dossier keeps them', async () => {
+    const service = serviceOn(PostgresRunStore.open(pool));
+    const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-verdicts' });
+    await service.advanceRun(id, { to: 'researching' });
+    await service.setPlan(id, { plan: planOf(REQUEST.topic) });
+    await service.recordEvidence(id, recordOf(sampleBatch(id)));
+    // The consolidation makes `claim-1` of the toll and `claim-2` of the revenue, with `passage-1` and `passage-2`.
+    let expected = (await service.consolidateEvidence(id)).ledger;
+    const judgment = (label: Relation | undefined, score: number, rest: Record<string, unknown> = {}): ClaimJudgment => ({
+      providerId: 'fixture',
+      modelId: 'judge-1',
+      calibrationVersion: '1',
+      score,
+      ...(label === undefined ? {} : { label }),
+      source: 'decision_provider',
+      ...rest,
+    });
+    const probabilities = { supports: 0.05, contradicts: 0.05, insufficient: 0.9 };
+    const verdicts: VerdictInput[] = [
+      // The relation of a passage to a claim, with the distribution that the judge stated.
+      { kind: 'relation', claim: normalizeClaimText(REVENUE), passageId: 'passage-2', relation: 'insufficient', judgment: judgment('insufficient', 0.9, { probabilities }) },
+      // The comparison of two statements: the two claims stay apart.
+      { kind: 'duplicate', claims: [normalizeClaimText(TOLL), normalizeClaimText(REVENUE)], label: 'distinct', judgment: judgment(undefined, 0.9) },
+      // The screening of a pivotal claim: the relevance and the correctness apart, and the escalation.
+      {
+        kind: 'answer',
+        claim: normalizeClaimText(TOLL),
+        questionId: 'q1',
+        relevance: { label: 'yes', score: 0.98 },
+        correctness: { label: 'no', score: 0.91 },
+        escalation: 'more_retrieval',
+        judgment: judgment(undefined, 0.91, { uncertain: false }),
+      },
+    ];
+    const input = {
+      taskKey: 'verification:1',
+      verdicts: [...verdicts, { kind: 'relation', claim: normalizeClaimText(TOLL), passageId: 'passage-9', relation: 'supports', judgment: judgment('supports', 0.9) }] satisfies VerdictInput[],
+    };
+    // The ledger refuses a verdict that names no stored passage. It stores the other verdicts.
+    const applied = await service.recordVerdicts(id, input);
+    expect([applied.outcome, applied.accepted]).toEqual(['applied', 3]);
+    expect(applied.rejected).toMatchObject([{ path: 'verdicts[3].passageId', code: 'unknown_passage' }]);
+    const recorded = recordVerdicts(expected, { id: input.taskKey, runId: id, verdicts: input.verdicts });
+    if (!recorded.success) throw new Error(recorded.error.message);
+    expected = recorded.ledger;
+    const stored = await loadedLedger(id);
+    expect(sameContent(stored, expected)).toBe(true);
+    expect(stored.verdicts.map(({ id: verdictId, batchId }) => [verdictId, batchId])).toEqual([
+      ['verdict-1', 'verification:1'],
+      ['verdict-2', 'verification:1'],
+      ['verdict-3', 'verification:1'],
+    ]);
+    // A second delivery of the task changes nothing.
+    expect(await service.recordVerdicts(id, input)).toEqual({ outcome: 'duplicate', accepted: 3, rejected: [] });
+
+    // The consolidation reads the verdicts: the claim of the revenue lost its support, and the unresolved list keeps the screening.
+    await service.consolidateEvidence(id);
+    expected = consolidate(expected).ledger;
+    const consolidated = await loadedLedger(id);
+    expect(sameContent(consolidated, expected)).toBe(true);
+    expect(consolidated.claims.find((claim) => claim.id === 'claim-2')?.status).not.toBe('supported');
+    expect(consolidated.unresolved.map(({ description }) => description)).toEqual([`The evidence does not establish that a pivotal claim is correct: "${TOLL}"`]);
+
+    // The frozen dossier keeps the verdicts, and the store refuses a batch after the freeze.
+    await service.stopResearch(id, { reason: 'sufficient' });
+    await service.freezeDossier(id, { stopReason: 'sufficient' });
+    const frozen = freezeDossier(expected, { frozenAt: AT, stopReason: 'sufficient' });
+    if (!frozen.success) throw new Error(frozen.error.message);
+    const dossier = (await loadedLedger(id)).dossier;
+    expect(sameContent(dossier?.verdicts, frozen.ledger.dossier?.verdicts)).toBe(true);
+    expect(dossier?.verdicts[0]?.judgment.probabilities).toEqual(probabilities);
+    expect((await refusal(() => service.recordVerdicts(id, { taskKey: 'verification:2', verdicts }))).code).toBe('dossier_frozen');
   });
 });

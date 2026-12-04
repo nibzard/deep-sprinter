@@ -1,29 +1,46 @@
-import type {
-  CoverageState,
-  DerivedCalculation,
-  EvidencePassage,
-  ResearchClaim,
-  ResearchDossier,
-  StructuredTable,
-  UnresolvedItem,
-  ValueProvenance,
+import {
+  indexEvidence,
+  type ClaimEvidenceLink,
+  type CoverageState,
+  type DerivedCalculation,
+  type EvidencePassage,
+  type ResearchClaim,
+  type ResearchDossier,
+  type StructuredTable,
+  type UnresolvedItem,
+  type ValueProvenance,
 } from '../../research/evidence/index';
-import type { Id } from '../../research/runs/index';
+import type { Id, ResearchMode } from '../../research/runs/index';
 import { claimLinksByClaim, sourcesFromDossier, type ClaimEvidence, type ClaimLinks, type ReportSource } from '../../research/reports/index';
+import { selectByRank, type WriterRank } from './rank';
 
 /**
- * The characters of the evidence that the context of the writer holds at most: about 50K tokens at 3 characters for a
- * token, which is the top of the range of spec.md §5.3. One budget holds the lines and the passages of the conflicts, the
- * findings, the tables, the calculations and the unresolved items:
+ * The input tokens that the evidence of the context of the writer holds at most, by research mode (spec.md §5.3: a
+ * context of 15 to 50K input tokens, by mode and by question). Fast gets the bottom of the range and Deep gets the top.
+ * A dossier with less evidence gives a shorter context: the budget is a ceiling, and no mode has a size to reach.
+ *
+ * One budget for a mode holds the lines and the passages of the conflicts, the findings, the tables, the calculations
+ * and the unresolved items:
  * - The budget keeps each conflict, because a report must state on what the evidence disagrees. Many conflicts can put
  *   the context above the budget.
  * - The tables, the calculations and the unresolved items take at most one half of the budget, so the findings get the
  *   other half at least.
- * - The findings follow in the order of the dossier, and a finding that does not fit stays out.
- * Each block of the context states how many items the budget left out. spec.md §5.3 asks for an order by a rank; T041
- * replaces the order of the dossier with that rank.
+ * - The findings follow the rank of their evidence (`selectByRank`), and a finding that does not fit stays out.
+ *
+ * The question, the plan and the citation index are not in the budget. So the request of the writer is above the
+ * budget of its evidence by the tokens of these parts and of the instructions.
+ *
+ * Each block of the context states how many items the budget left out.
  */
-export const WRITER_CONTEXT_CHARS = 150_000;
+export const WRITER_CONTEXT_TOKENS: Readonly<Record<ResearchMode, number>> = Object.freeze({ fast: 15_000, deep: 50_000 });
+
+// The budget counts characters. It follows the estimate of the input tokens that the adapter of the provider makes
+// (spec.md §7.2): one token for 3 characters of the ASCII range, and 2 tokens for each other character. So the budget
+// of a mode in characters is its tokens times 3, and `charactersOf` counts a character of another script as 6.
+const CHARACTERS_PER_TOKEN = 3;
+
+/** The budget of the Deep mode in characters: about 50K tokens. `WRITER_CONTEXT_TOKENS` has the budget of each mode. */
+export const WRITER_CONTEXT_CHARS = WRITER_CONTEXT_TOKENS.deep * CHARACTERS_PER_TOKEN;
 
 /** The parts of the context that its budget can leave out. */
 export const OMITTED_GROUPS = ['tables', 'calculations', 'unresolved', 'findings'] as const;
@@ -36,11 +53,13 @@ export interface WriterEvidence {
   readonly passage: EvidencePassage;
 }
 
-/** A claim with the passages that support it and the passages that contradict it. */
+/** A claim with the passages that support it and the passages that contradict it, and the rank of its evidence. */
 export interface WriterFinding {
   readonly claim: ResearchClaim;
   readonly support: readonly WriterEvidence[];
   readonly against: readonly WriterEvidence[];
+  /** Why the finding has its position in the context. */
+  readonly rank: WriterRank;
 }
 
 /** A required question of the plan of the research. */
@@ -68,21 +87,22 @@ export interface WriterCalculation {
 }
 
 /**
- * What a report writer gets of a frozen dossier (spec.md §5.3: the `WriterContext`). The dossier stays the complete
- * record; the context is the part that the writer reads.
+ * What a report writer gets of a frozen dossier (spec.md §5.3: the `WriterContext`). The dossier is the complete and
+ * immutable record of the evidence (the `FrozenEvidenceSnapshot`). The context is a projection of the dossier: the
+ * ranked part that the writer reads. The context holds no content of a page, and it changes nothing in the dossier.
  */
 export interface WriterContext {
   readonly question: string;
   readonly plan: readonly WriterQuestion[];
-  /** The claims that the evidence supports and that fit the budget of the context, in the order of the dossier. */
+  /** The claims that the evidence supports and that fit the budget of the context, from the best evidence to the least good. */
   readonly findings: readonly WriterFinding[];
-  /** The claims on which the evidence disagrees: passages support them and passages contradict them. */
+  /** The claims on which the evidence disagrees: passages support them and passages contradict them. The budget keeps each one. */
   readonly conflicts: readonly WriterFinding[];
   /** The tables of the dossier that fit the budget of the context, in the order of the dossier. */
   readonly tables: readonly WriterTable[];
   /** The calculations of the dossier that fit the budget of the context. */
   readonly calculations: readonly WriterCalculation[];
-  /** The unresolved items of the dossier that fit the budget of the context. */
+  /** The unresolved items of the dossier that fit the budget of the context, from the most important. */
   readonly unresolved: readonly UnresolvedItem[];
   /** The number of items of each part that do not fit the budget of the context. */
   readonly omitted: Readonly<Record<OmittedGroup, number>>;
@@ -113,7 +133,7 @@ function hostOf(url: string): string {
 /** The citations in the form of a report, such as `[S1] [S3]`. */
 const citationsText = (citations: readonly string[]): string => citations.map((citation) => `[${citation}]`).join(' ');
 
-function findingLines(plan: readonly WriterQuestion[], finding: WriterFinding): string[] {
+function findingLines(plan: readonly WriterQuestion[], finding: Pick<WriterFinding, 'claim' | 'support' | 'against'>): string[] {
   const { claim } = finding;
   const numbers = plan.filter((question) => claim.requiredQuestionIds.includes(question.id));
   const marks = [
@@ -155,8 +175,19 @@ function calculationLine({ calculation, citations }: WriterCalculation): string 
 
 const unresolvedLine = (item: UnresolvedItem): string => `- ${oneLine(item.description)}`;
 
-/** The size of the lines of an item in its block: one character for each line break before a line. */
-const sizeOf = (lines: readonly string[]): number => lines.reduce((sum, line) => sum + line.length + 1, 0);
+/**
+ * The characters of a text for the budget. A character of the ASCII range counts one. Each other character counts 6,
+ * because the estimate of the adapter of the provider counts 2 tokens for it and 3 characters make a token.
+ */
+function charactersOf(text: string): number {
+  if (!/[^\x00-\x7f]/u.test(text)) return text.length;
+  let characters = 0;
+  for (const character of text) characters += character.charCodeAt(0) < 0x80 ? 1 : 6;
+  return characters;
+}
+
+/** The size of the lines of an item in its block: the characters of each line and one character for the line break before it. */
+const sizeOf = (lines: readonly string[]): number => lines.reduce((sum, line) => sum + charactersOf(line) + 1, 0);
 
 /** The citations that a provenance names: the sources of its `sourceIds`, and the sources of the passages of the claim of its `claimId`. */
 function citationsOfProvenance(
@@ -171,8 +202,15 @@ function citationsOfProvenance(
   ].filter((citation) => citation !== ''));
 }
 
-/** Makes the context of the writer of a frozen dossier. */
-export function writerContextOf(dossier: ResearchDossier): WriterContext {
+/** A finding before its selection, with the characters that its lines take in the context. */
+type Candidate = Omit<WriterFinding, 'rank'> & { readonly size: number };
+
+/**
+ * Makes the context of the writer of a frozen dossier: a projection that reads the dossier and changes nothing in it.
+ * A call without a research mode gets the budget of Deep.
+ */
+export function writerContextOf(dossier: ResearchDossier, mode: ResearchMode = 'deep'): WriterContext {
+  const budget = WRITER_CONTEXT_TOKENS[mode] * CHARACTERS_PER_TOKEN;
   const index = sourcesFromDossier(dossier);
   const citationOfSource = new Map(index.map((source) => [source.sourceId, source.citationId]));
   const passageOf = new Map(dossier.passages.map((passage) => [passage.id, passage]));
@@ -183,10 +221,6 @@ export function writerContextOf(dossier: ResearchDossier): WriterContext {
       return passage === undefined ? [] : [{ citation: link.citation, passage }];
     });
 
-  const findingOf = (claim: ResearchClaim): WriterFinding => {
-    const links = linksOf.get(claim.id);
-    return { claim, support: withPassages(links?.supports ?? []), against: withPassages(links?.contradicts ?? []) };
-  };
   const stateOf = new Map(dossier.coverage.map((entry) => [entry.requiredQuestionId, entry.state]));
   const plan: WriterQuestion[] = dossier.plan.requiredQuestions.map((question, position) => ({
     id: question.id,
@@ -195,7 +229,21 @@ export function writerContextOf(dossier: ResearchDossier): WriterContext {
     importance: question.importance,
     state: stateOf.get(question.id) ?? 'missing',
   }));
-  const findingSize = (finding: WriterFinding): number => sizeOf(findingLines(plan, finding));
+  const candidateOf = (claim: ResearchClaim): Candidate => {
+    const links = linksOf.get(claim.id);
+    const finding = { claim, support: withPassages(links?.supports ?? []), against: withPassages(links?.contradicts ?? []) };
+    return { ...finding, size: sizeOf(findingLines(plan, finding)) };
+  };
+  // The rank reads the source tier and the independence of the links that support each claim, as the dossier stores them.
+  const supportOf = new Map<Id, ClaimEvidenceLink[]>();
+  for (const link of dossier.links) {
+    if (link.relation !== 'supports') continue;
+    const links = supportOf.get(link.claimId);
+    if (links === undefined) supportOf.set(link.claimId, [link]);
+    else links.push(link);
+  }
+  const rank = { plan, supportOf, evidence: indexEvidence(dossier.sources, dossier.passages) };
+
   let used = 0;
   /** Takes the budget for an item when it fits under `limit`. */
   const take = (size: number, limit: number): boolean => {
@@ -204,14 +252,15 @@ export function writerContextOf(dossier: ResearchDossier): WriterContext {
     return true;
   };
 
-  // A conflict states what the evidence disagrees on, so the budget keeps each one. A claim that is open or refuted is
-  // no statement that the evidence supports or contests.
-  const conflicts = dossier.claims
+  // A conflict states what the evidence disagrees on, so the budget keeps each one, from the best evidence. A claim that
+  // is open or refuted is no statement that the evidence supports or contests.
+  const contested = dossier.claims
     .filter((claim) => claim.status === 'contested')
-    .map(findingOf)
-    .filter((finding) => finding.support.length > 0 && finding.against.length > 0);
-  for (const conflict of conflicts) used += findingSize(conflict);
-  const limitOfData = Math.max(used, Math.floor(WRITER_CONTEXT_CHARS / 2));
+    .map(candidateOf)
+    .filter((item) => item.support.length > 0 && item.against.length > 0);
+  const conflicts = selectByRank(contested, rank, Number.POSITIVE_INFINITY).selected;
+  for (const conflict of conflicts) used += conflict.size;
+  const limitOfData = Math.max(used, Math.floor(budget / 2));
 
   const omitted: Record<OmittedGroup, number> = { tables: 0, calculations: 0, unresolved: 0, findings: 0 };
   const tables: WriterTable[] = [];
@@ -234,21 +283,22 @@ export function writerContextOf(dossier: ResearchDossier): WriterContext {
     if (take(sizeOf([calculationLine(item)]), limitOfData)) calculations.push(item);
     else omitted.calculations += 1;
   }
+  // The unresolved items follow their importance, so the items that matter most get the budget first. Items with the
+  // same importance keep the order of the dossier.
   const unresolved: UnresolvedItem[] = [];
-  for (const item of dossier.unresolved) {
+  for (const item of [...dossier.unresolved].sort((left, right) => right.importance - left.importance)) {
     if (take(sizeOf([unresolvedLine(item)]), limitOfData)) unresolved.push(item);
     else omitted.unresolved += 1;
   }
-  // The findings follow in the order of the dossier, and a finding that does not fit stays out.
-  const findings: WriterFinding[] = [];
-  for (const claim of dossier.claims) {
-    // A claim that is open or refuted is no statement that the evidence supports.
-    if (claim.status !== 'supported') continue;
-    const finding = findingOf(claim);
-    if (finding.support.length === 0) continue;
-    if (take(findingSize(finding), WRITER_CONTEXT_CHARS)) findings.push(finding);
-    else omitted.findings += 1;
-  }
+  // The findings follow the rank of their evidence, and a finding that does not fit stays out. A claim that is open,
+  // contested or refuted is no statement that the evidence supports.
+  const supported = dossier.claims
+    .filter((claim) => claim.status === 'supported')
+    .map(candidateOf)
+    .filter((item) => item.support.length > 0);
+  const ranked = selectByRank(supported, rank, budget - used);
+  const findings: readonly WriterFinding[] = ranked.selected;
+  omitted.findings = ranked.omitted;
 
   // The index of the context has each source that the context cites: by a finding, a conflict, a table or a calculation.
   const citedIds = new Set<string>();

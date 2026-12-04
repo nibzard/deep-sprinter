@@ -9,6 +9,9 @@ It is a server of the standard library on a free port of the loopback interface.
 - `reject`: the create request gives `400 bad_request` at `topic`.
 - `unavailable`: the create request gives `400 harness_unavailable`.
 - `drop`: the API closes the connection of the create request without an answer.
+- `create-error`: the API makes the run, then the create request gives `500 internal_error`. The service commits the
+  run before it builds the answer, so the run of that key exists.
+- `overloaded`: the API makes the run, then the create request gives `503 service_unavailable`.
 - A read of `/v1/slow-answer`: the API answers after two seconds.
 - `report-error`: the run ends with a report, but the request of the report gives `500 internal_error`.
 - A prompt in `drop_reads`: the API closes the connection of each request that reads the run or cancels it.
@@ -41,6 +44,11 @@ TERMINAL = ("completed", "partial", "failed", "cancelled")
 FAST = {"maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000}
 DEEP = {"maxCostUsd": 1.5, "maxWallClockMs": 120000, "evidenceDeadlineMs": 20000}
 LIMITS = {"fast": FAST, "deep": DEEP}
+""" The prompts of which the create request makes the run, then gives a problem of 500 or above: `(code, status, detail)`. """
+CREATE_PROBLEMS = {
+    "create-error": ("internal_error", 500, "Unexpected error"),
+    "overloaded": ("service_unavailable", 503, "The API is overloaded."),
+}
 
 
 def problem(code: str, status: int, detail: str, instance: str, **members) -> dict:
@@ -61,12 +69,14 @@ class ApiStub:
     records whether that file exists at that moment.
     """
 
-    def __init__(self, *, key=None, usage=True, delay=0.05, sota=True, enforced_cost=None, limits=None, spend=None, watch=None, drop_reads=(), fail_reads=None, refuse_cancel=(), findings=1):
+    def __init__(self, *, key=None, usage=True, delay=0.05, sota=True, enforced_cost=None, limits=None, spend=None, watch=None, drop_reads=(), fail_reads=None, refuse_cancel=(), findings=1, writer_label="stub-writer"):
         self.key = key
         self.usage = usage
         self.delay = delay
         self.findings = findings
         self.sota = sota
+        # The model that writes the reports in the mode `default`, as `/v1/capabilities` names it.
+        self.writer_label = writer_label
         self.enforced_cost = enforced_cost
         self.limits = limits or LIMITS
         self.spend = spend or {}
@@ -168,7 +178,7 @@ class ApiStub:
 
     def _capabilities(self) -> dict:
         return {
-            "defaultWriterLabel": "stub-writer",
+            "defaultWriterLabel": self.writer_label,
             "writerModes": ["default", "sota"] if self.sota else ["default"],
             "sotaAvailable": self.sota,
             "limits": self.limits,
@@ -226,6 +236,9 @@ class ApiStub:
         self._events[run_id] = [{"id": 1, "runId": run_id, "type": "run.started", "payload": {"startedAt": self._time(run_id, 0)}, "createdAt": self._time(run_id, 0)}]
         self._keys[key] = (run_id, body.decode("utf-8"))
         self._fails[run_id] = self.fail_reads.get(topic, 0)
+        if topic in CREATE_PROBLEMS:
+            code, status, detail = CREATE_PROBLEMS[topic]
+            return status, problem(code, status, detail, path)
         return 202, self._snapshot(run_id)
 
     def _time(self, run_id: str, seconds: float) -> str:

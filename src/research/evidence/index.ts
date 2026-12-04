@@ -4,6 +4,7 @@ export * from './similarity';
 export * from './claims';
 export * from './cards';
 export * from './ledger';
+export * from './verdicts';
 export * from './consolidate';
 export * from './freeze';
 export * from './meaningful';

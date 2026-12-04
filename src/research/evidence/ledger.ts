@@ -20,7 +20,7 @@ import type {
   SetPlanResult,
   SourceSnapshot,
 } from './types';
-import { NOTHING, frozenCopy, sameContent } from './internal';
+import { NOTHING, appended, frozenCopy, sameContent } from './internal';
 import { collapseWhitespace, excerptOccursIn, hasUnstorableText, normalizeClaimText, withinLimit } from './text';
 import { isCount, isIsoDateTime, sourceUrlProblem, textProblem } from './validate';
 
@@ -34,7 +34,8 @@ const UNSTORABLE_TEXT = 'The text has U+0000 or a lone surrogate. A store cannot
 
 const SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['parallel', 'exa', 'steel', 'direct', 'fixture', 'local_corpus']);
 const SOURCE_CAPTURE_TYPES: ReadonlySet<string> = new Set(['search_excerpt', 'full_content']);
-const RELATIONS: ReadonlySet<string> = new Set(['supports', 'contradicts', 'insufficient']);
+/** The relations of a passage to a claim. The set is `Relation`. */
+export const RELATIONS: ReadonlySet<string> = new Set(['supports', 'contradicts', 'insufficient']);
 const SOURCE_TIERS: ReadonlySet<string> = new Set(['primary', 'secondary', 'blog', 'forum', 'unreliable']);
 /**
  * The purposes of a query of a branch (spec.md §4.4). This domain imports the run domain for types only, so the ledger
@@ -49,14 +50,14 @@ export const CLAIM_KIND_RANK: Readonly<Record<ClaimKind, number>> = { fact: 0, e
 const NOTHING_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candidates: 0 });
 const NO_VERSIONS: Readonly<Record<string, number>> = Object.freeze({});
 
-interface Issue {
+export interface Issue {
   path: string;
   code: EvidenceRejectionCode;
   message: string;
 }
 
 /** The rule of the contract for one text, and then the rule of the store: a text with U+0000 or a lone surrogate has the code `invalid_value`. */
-function textIssue(path: string, value: unknown, maxChars: number): Issue | null {
+export function textIssue(path: string, value: unknown, maxChars: number): Issue | null {
   if (typeof value !== 'string') return { path, code: 'invalid_type', message: 'The value is not text.' };
   if (!withinLimit(value, maxChars)) return { path, code: 'too_big', message: `The text has more than ${maxChars} characters.` };
   if (hasUnstorableText(value)) return { path, code: 'invalid_value', message: UNSTORABLE_TEXT };
@@ -107,7 +108,11 @@ function purposeListIssue(path: string, value: unknown): Issue | null {
   return null;
 }
 
-function judgmentIssue(path: string, value: ClaimJudgment): Issue | null {
+/** The places that a judgment can come from. The set is `JudgmentSource`. */
+const JUDGMENT_SOURCES: ReadonlySet<string> = new Set(['decision_provider', 'deterministic_filter', 'research_model', 'skipped']);
+
+/** The rule of a judgment of a link, and of the decisions of the screening of an answer. */
+export function judgmentIssue(path: string, value: ClaimJudgment): Issue | null {
   if (value === null || typeof value !== 'object') return { path, code: 'invalid_type', message: 'The judgment is not an object.' };
   const provider = textIssue(`${path}.providerId`, value.providerId, JUDGMENT_TEXT_CHARS);
   if (provider) return provider;
@@ -119,6 +124,21 @@ function judgmentIssue(path: string, value: ClaimJudgment): Issue | null {
   if (value.score !== undefined && (typeof value.score !== 'number' || !Number.isFinite(value.score))) {
     return { path: `${path}.score`, code: 'invalid_value', message: 'The score is not a finite number.' };
   }
+  const invalid = (member: string, message: string): Issue => ({ path: `${path}.${member}`, code: 'invalid_value', message });
+  if (value.label !== undefined && !RELATIONS.has(value.label)) return invalid('label', 'The label of the judgment is not `supports`, `contradicts` or `insufficient`.');
+  if (value.probabilities !== undefined) {
+    if (value.probabilities === null || typeof value.probabilities !== 'object') {
+      return { path: `${path}.probabilities`, code: 'invalid_type', message: 'The probabilities are not an object.' };
+    }
+    for (const relation of RELATIONS) {
+      const probability: unknown = (value.probabilities as Record<string, unknown>)[relation];
+      if (typeof probability !== 'number' || !Number.isFinite(probability) || probability < 0 || probability > 1) {
+        return invalid(`probabilities.${relation}`, 'The probability of a relation is not a number from 0 to 1.');
+      }
+    }
+  }
+  if (value.uncertain !== undefined && typeof value.uncertain !== 'boolean') return invalid('uncertain', 'The flag of an uncertain judgment is not true or false.');
+  if (value.source !== undefined && !JUDGMENT_SOURCES.has(value.source)) return invalid('source', 'The source of the judgment is not a known source.');
   return null;
 }
 
@@ -126,13 +146,13 @@ function error(code: EvidenceErrorCode, path: string, message: string): Evidence
   return Object.freeze({ code, path, message }) as EvidenceError;
 }
 
-function frozenLedger(ledger: EvidenceLedger): { success: false; error: EvidenceError } {
+export function frozenLedger(ledger: EvidenceLedger): { success: false; error: EvidenceError } {
   return {
     success: false,
     error: error(
       'dossier_frozen',
       '',
-      `The dossier of run "${ledger.runId}" is frozen. The ledger accepts no batch and no plan after the freeze.`,
+      `The dossier of run "${ledger.runId}" is frozen. The ledger accepts no batch, no plan and no verdict after the freeze.`,
     ),
   };
 }
@@ -166,6 +186,7 @@ export function createEvidenceLedger(input: NewEvidenceLedger): LedgerResult {
     sources: NOTHING,
     passages: NOTHING,
     candidates: NOTHING,
+    verdicts: NOTHING,
     claims: NOTHING,
     links: NOTHING,
     contradictionGroups: NOTHING,
@@ -443,13 +464,6 @@ function indexIn<T>(index: Map<string, T[]>, text: string, record: T): void {
   else index.set(text, [record]);
 }
 
-// The arrays that grow with a run are copies without a freeze. A frozen array costs much more time in the JavaScript
-// engine than a copy, and it iterates more slowly. The type makes the arrays read-only, and the frozen dossier freezes
-// each array.
-function appended<T>(base: readonly T[], added: readonly T[]): readonly T[] {
-  return added.length === 0 ? base : [...base, ...added];
-}
-
 /**
  * Appends what one branch worker contributed in one step (spec.md §4.3, §4.5). The ledger never changes a source
  * snapshot, a passage or a raw candidate claim, and it does not change a canonical claim here: only `consolidate` does.
@@ -681,7 +695,7 @@ export function appendBatch(ledger: EvidenceLedger, batch: EvidenceBatch): Appen
     ledger: Object.freeze({
       ...ledger,
       batchIds: [...ledger.batchIds, batch.id],
-      pending: true,
+      pending: ledger.pending || newCandidates.length > 0,
       sources: appended(ledger.sources, newSources),
       passages: appended(ledger.passages, newPassages),
       candidates: appended(ledger.candidates, newCandidates),

@@ -1,0 +1,20 @@
+{
+  "name": "search-refused-results",
+  "source": "Built on 2026-12-01 from the public documentation of Parallel, and not from a call to the live API. The results use the documented V1SearchResponse shape with synthetic links and excerpts.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/search",
+    "body": { "search_queries": ["PostgreSQL logical replication limitations"], "mode": "fast" }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "body": {
+      "results": [
+        { "url": "https://www.postgresql.org/docs/current/logical-replication.html", "title": "Logical replication", "publish_date": null, "excerpts": ["Logical replication copies data objects and their changes."] },
+        { "url": "/logical-replication.html", "title": "Relative link", "publish_date": null, "excerpts": ["This link has no host."] },
+        { "url": "https://example.org/blank", "title": "Blank excerpt", "publish_date": null, "excerpts": [" \u200b "] }
+      ]
+    }
+  }
+}

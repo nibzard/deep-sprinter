@@ -12,19 +12,24 @@ import {
   type SourceCapture,
   type SourceSnapshot,
 } from '../research/evidence/index';
-import type { ReportChunk } from '../research/reports/index';
+import { buildReportArtifact, frameFromDossier, type ReportArtifact, type ReportChunk } from '../research/reports/index';
 import {
+  PLAN_CAPS,
   cappedPlan,
   dispatchablePlan,
   finalizationDeadlineOf,
+  intakeOf,
   isSearchableText,
   planDefect,
   synthesisDeadlineOf,
+  type CalibrationSettings,
   type QueryPurpose,
   type ResearchRun,
   type RunPolicy,
 } from '../research/runs/index';
 import {
+  contradictsByRule,
+  PROVIDER_LIMITS,
   excerptSnapshotOf,
   normalizeQuery,
   ProviderError,
@@ -39,6 +44,7 @@ import {
   type RetrievalOutcome,
   type RetrievalPolicy,
   type RetrievalPurpose,
+  type SourceJudgment,
 } from '../providers/index';
 import {
   LATE_DELIVERY,
@@ -50,12 +56,25 @@ import {
   type TaskOutcome,
   type TaskState,
 } from '../service/index';
+import type { GenerationModel } from '../providers/generation/index';
 import type { JobTaskType } from './keys';
+import { classifyIntake, rateGapBatch, type WorkerDecisions } from './decisions';
+import { checkClaims, claimPassSummary, type CheckedDraft, type ClaimPassWork } from './report-verification';
+import { isVerificationTask, verifyEvidence, type ReviewFlag } from './verification';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
 
-/** The providers of a worker process: one retrieval policy, one research model and the report writers. */
+/** The calibration that admission sealed into the configuration of a run. It selects the decision provider of the run. */
+export type RunCalibration = Pick<ResearchRun['configuration'], 'calibration'>;
+
+/** The decision provider of the process for the calibration that the configuration of a run seals (T109). */
+export type DecisionsFor = (configuration: RunCalibration) => WorkerDecisions;
+
+/**
+ * The providers of a worker process: one retrieval policy, one research model, the decision provider and the report
+ * writers.
+ */
 export interface WorkerProviders {
   readonly mode: 'fixture' | 'live';
   /** The label of the fixture mode. `null` in the live mode. */
@@ -67,6 +86,26 @@ export interface WorkerProviders {
    */
   readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
+  /**
+   * The decisions of the process for a run of the calibration of its policy (`writerPolicy`): the fixture decision
+   * provider in the fixture mode, and the decision provider Jev with its fallback in the live mode. The loop of the
+   * coordinator reads it to know what the process can do. The job adapter gives a task of a run of another calibration
+   * the provider of that calibration (`decisionsFor`). A process without a decision provider has none, and the rules
+   * supply each value.
+   */
+  readonly decisions?: WorkerDecisions;
+  /**
+   * The decision provider for the calibration that the configuration of a run seals (T109). Admission seals the
+   * calibration, and a run of another calibration than the policy of the process gets the provider of that
+   * calibration. The adapter of the provider validates the calibration.
+   */
+  readonly decisionsFor?: DecisionsFor;
+  /**
+   * The research model as the second judge (spec.md §4.5): it checks a contradiction of a critical numerical claim,
+   * and it makes the check that the screening of a pivotal claim escalates. It is the research model of the process
+   * when that model answers constrained JSON.
+   */
+  readonly judge?: GenerationModel;
   /**
    * The report writers of the process (spec.md §5.3), or `null` when the process has no text model: the fixture mode
    * without `textModels`. The job then writes the fallback report of the report domain.
@@ -95,13 +134,17 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
  * durable task for cheap calls"). The prompt of the plan asks for at most 4 queries in a branch, so the queries of a
  * branch start together. The pool of the process bounds the branch tasks that run at the same time.
  */
-const BRANCH_SEARCH_CONCURRENCY = 4;
+export const BRANCH_SEARCH_CONCURRENCY = 4;
 /** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
 const EXTRACTION_SOURCES = 50;
+/** The supported claims of the run that a branch compares with each of its passages to find a candidate contradiction. */
+const COMPARED_CLAIMS = 200;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
 const REPORT_DELTA_BATCH_MS = 100;
 /** The largest number of code points of the text of one batch of `report.delta`. */
 const REPORT_DELTA_BATCH_CHARS = 16_000;
+/** The time that the run needs after a call of the writer for a repair, to check and to store the report before its wall clock ends. */
+const REPAIR_MARGIN_MS = 2_000;
 
 /** The identifier of the branch of the speculative search of a run (spec.md §4.2). */
 export const SPECULATIVE_BRANCH_ID = 'speculative';
@@ -138,6 +181,7 @@ export interface BranchInput {
   queryPurposes?: readonly QueryPurpose[];
   /** The required questions of the plan that the branch serves. Each candidate claim of the branch states them. */
   requiredQuestionIds?: readonly string[];
+  gap?: string;
   /**
    * `true` when the branch covers a material part of the question: the retrieval policy then hedges a search that
    * stays without an answer (spec.md §4.4: "selectively hedge tail latency and critical gaps").
@@ -146,6 +190,13 @@ export interface BranchInput {
   round: number;
   /** `true` for the speculative search of the run. It makes no analysis, so it states no follow-up query. */
   speculative?: boolean;
+  /**
+   * `true` for an independent investigation of a competing answer or of a high-impact claim (spec.md §4.3). Each
+   * source of the branch goes to the verification.
+   */
+  adversarial?: boolean;
+  /** The key of the investigation that the branch serves (`Investigation.key`). The run admits one branch for it. */
+  investigation?: string;
 }
 
 interface PlannedQuery {
@@ -185,9 +236,12 @@ function branchInputOf(task: StoredTask): BranchInput {
     // A purpose that is not one of the four purposes is no purpose: the query is `broad`.
     queryPurposes: (queries as string[]).map((_, index) => (isPurpose(stated[index]) ? stated[index] : 'broad')),
     ...(Array.isArray(questions) ? { requiredQuestionIds: questions.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(typeof input?.gap === 'string' && isSearchableText(input.gap) ? { gap: input.gap } : {}),
     ...(input?.critical === true ? { critical: true } : {}),
     round: typeof input?.round === 'number' ? input.round : 1,
     ...(input?.speculative === true ? { speculative: true } : {}),
+    ...(input?.adversarial === true ? { adversarial: true } : {}),
+    ...(typeof input?.investigation === 'string' && input.investigation !== '' ? { investigation: input.investigation } : {}),
   };
 }
 
@@ -234,17 +288,23 @@ function versionOf(task: StoredTask): number {
  * request and has its purpose. The result has the identifiers of the branches, so that a reader of the task sees what
  * it did.
  */
-const planJob: Job = async ({ run, operations, providers, call }) => {
-  const stated = await providers.research.plan(run.request.topic, call());
-  // The research model bounds no count. The coordinator caps the plan at the counts that the prompt asks for, and it
-  // states each query in the form of a search request. The limits of the run cut the plan at its dispatch.
-  const plan = dispatchablePlan(cappedPlan(stated));
+const planJob: Job = async (work) => {
+  const { run, task, operations, providers, call } = work;
+  if (isVerificationTask(task)) return verifyEvidence(work);
+  if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
+  const [stated, classification] = await Promise.all([
+    providers.research.plan(run.request.topic, call()),
+    classifyIntake(run.request.topic, providers.decisions, call()),
+  ]);
+  const intake = run.configuration.intake ?? intakeOf(run, classification);
+  const plan = dispatchablePlan(cappedPlan(stated, Math.max(PLAN_CAPS.branches, intake.initialBranches)));
   // The research model bounds no count. A plan with no required question, no branch or a branch without a query
   // cannot guide the research, and a new attempt gives another plan only by chance: it stays out of the ledger, and
-  // the coordinator makes the deterministic plan.
+  // the coordinator makes the deterministic plan. The class of the question sets the number of branches that the plan
+  // keeps: a question of a high complexity keeps more branches (spec.md §2.4, §4.2).
   const defect = planDefect(plan);
   if (defect !== null) throw new ServiceError('invalid_plan', `The plan cannot guide the research. The defect is at "${defect}".`, { path: defect });
-  const { changed } = await operations.setPlan(run.id, { plan });
+  const { changed } = await operations.setPlan(run.id, { plan, classification });
   return {
     branchIds: plan.branches.map((branch) => branch.id),
     requiredQuestions: plan.requiredQuestions.length,
@@ -253,29 +313,43 @@ const planJob: Job = async ({ run, operations, providers, call }) => {
   };
 };
 
+/** One result of a search that the branch keeps: the capture of the source and the passage of its snippet. */
+interface Found {
+  readonly capture: SourceCapture;
+  /** `true` when the snippet of the result is at another link too (spec.md §4.4). */
+  readonly repeated: boolean;
+}
+
 /**
- * The captures and the passages of the results of one search. The batch of a query has the capture and one passage of
- * each result that the search found. The keys of the passages count from the start of the batch: the batch is the
- * unit that a key names, and each query has its own batch.
+ * The captures and the passages of the results of one search, in the order of the answer of the policy. The batch of a
+ * query has the capture and one passage of each result that the search found. The keys of the passages count from the
+ * start of the batch: the batch is the unit that a key names, and each query has its own batch.
  */
-function capturesOf(outcome: RetrievalOutcome, runId: string): { sources: SourceCapture[]; passages: PassageInput[] } {
-  const sources: SourceCapture[] = [];
-  const passages: PassageInput[] = [];
+function foundOf(outcome: RetrievalOutcome, runId: string): Found[] {
+  const found: Found[] = [];
   const seen = new Set<string>();
   for (const result of outcome.results) {
     const snapshot = excerptSnapshotOf(
       result,
-      { runId, retrievedAt: result.retrievedAt, provider: result.provider },
+      { runId, retrievedAt: result.retrievedAt, provider: result.provider, ...(result.independenceGroup === undefined ? {} : { independenceGroup: result.independenceGroup }) },
       { provider: result.provider, operation: 'search' },
     );
     // The evidence ledger keeps a source once for its identifier. The policy removed the repetitions of one answer,
     // and two results of one answer can name a source that is in the batch.
     if (seen.has(snapshot.id)) continue;
     seen.add(snapshot.id);
-    sources.push({ snapshot, content: result.snippet });
-    passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text: result.snippet });
+    found.push({ capture: { snapshot, content: result.snippet }, repeated: result.repeated });
   }
-  return { sources, passages };
+  return found;
+}
+
+/**
+ * The rank of a source of a branch (spec.md §4.4, §4.5). A repetition comes last. In each group, a source with the
+ * judgment of a primary source comes before a source without that judgment. Two sources with the same judgment keep
+ * the order of their provider.
+ */
+function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: ReadonlyMap<string, SourceJudgment>): number {
+  return (repeated.has(sourceId) ? 2 : 0) + (judged.get(sourceId)?.primarySource.decision.label === 'yes' ? 0 : 1);
 }
 
 /**
@@ -299,7 +373,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const queries = plannedQueries(input, input.queryPurposes ?? []);
   // A delivery that comes after a crash reads the mark of the first delivery before it makes a call.
   const { ledger } = await operations.loadRun(run.id);
-  if (ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
+  if (run.status !== 'researching' || ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
   if (ledger?.batchIds.includes(task.taskKey)) {
     return {
       round: input.round,
@@ -347,14 +421,65 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const late = () => unfinished('late', 'The research of the run stopped before the task ended.');
   const budget = () => unfinished('budget', BUDGET_NOTES);
 
+  /** The sources whose snippet is at another link too. They come last in the batch of the claims. */
+  const repeated = new Set<string>();
+  /** The judgment of the decision provider on each source of the branch, by the identifier of its snapshot. */
+  const judged = new Map<string, SourceJudgment>();
+  /** The sources that no request can read: the decision provider has no judgment on them, and that is no doubt. */
+  const unreadable = new Set<string>();
+  /** `true` when a request to the decision provider failed. A source of that request without a judgment is doubtful. */
+  let judgeFailed = false;
+
+  /**
+   * Asks the decision provider for the relevance and the type of each readable source (spec.md §4.5), in batches that
+   * one request admits. The job keeps each source. A call that fails gives no judgment, and a source without a
+   * judgment keeps the order of its provider and goes to the verification.
+   */
+  const judgeSources = async (found: readonly Found[]): Promise<void> => {
+    const judge = providers.decisions?.judgeSources?.bind(providers.decisions);
+    if (judge === undefined) return;
+    const pending = found.filter(({ capture }) => !judged.has(capture.snapshot.id) && !unreadable.has(capture.snapshot.id));
+    for (const { capture } of pending) {
+      if (!storableSnapshot(capture.snapshot) || [...capture.content].length > PASSAGE_TEXT_CHARS || hasUnstorableText(capture.content)) {
+        unreadable.add(capture.snapshot.id);
+      }
+    }
+    const readable = pending.filter(({ capture }) => !unreadable.has(capture.snapshot.id));
+    for (let at = 0; at < readable.length; at += PROVIDER_LIMITS.sourcesPerJudgment) {
+      const batch = readable.slice(at, at + PROVIDER_LIMITS.sourcesPerJudgment);
+      const results = await judge(
+        { question: run.request.topic, sources: batch.map(({ capture }) => ({ title: capture.snapshot.title, snippet: capture.content })) },
+        call(),
+      ).catch(() => undefined);
+      if (results === undefined) {
+        judgeFailed = true;
+        continue;
+      }
+      batch.forEach((item, position) => {
+        const result = results[position];
+        if (result !== undefined) judged.set(item.capture.snapshot.id, result);
+        else judgeFailed = true;
+      });
+    }
+  };
+
+  /** The sources in the rank of the branch. The sort is stable, so sources of the same rank keep their order. */
+  const orderSources = (items: readonly SourceCapture[]): SourceCapture[] =>
+    items.slice().sort((left, right) => rankOf(left.snapshot.id, repeated, judged) - rankOf(right.snapshot.id, repeated, judged));
+
   const search = async (planned: PlannedQuery, index: number): Promise<void> => {
     // The research of the run stopped. The queries that did not start make no call.
     if (frozen) return;
     let outcome: RetrievalOutcome;
     try {
-      // The purpose of the query selects the search provider. A `broad` query goes to the default provider only. A
-      // critical branch hedges a search that stays without an answer.
-      outcome = await providers.retrieval.retrieve({ query: planned.query, purpose: planned.purpose, ...(input.critical === true ? { critical: true } : {}) }, call());
+      // The purpose of the query selects the search provider. A `broad` query goes to the default provider only. A task
+      // that states the gap of a material question searches in the mode `deep` with that gap (spec.md §4.4); a task
+      // without a gap searches in the mode `fast`. A critical branch hedges a search that stays without an answer.
+      outcome = await providers.retrieval.retrieve({
+        query: planned.query, purpose: planned.purpose,
+        ...(input.gap === undefined ? {} : { mode: 'deep', gap: input.gap }),
+        ...(input.critical === true ? { critical: true } : {}),
+      }, call());
     } catch (error) {
       failures[index] = error;
       failedQueries.push({ query: planned.query, error: failureRecord(error) });
@@ -364,9 +489,15 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     duplicates += outcome.duplicates;
     if (outcome.refusedBy === 'budget') refusedByBudget += 1;
     retrieval.push(...outcome.attempts);
-    const { sources, passages } = capturesOf(outcome, run.id);
+    const items = foundOf(outcome, run.id);
     // A search that found no source records nothing.
-    if (sources.length === 0) return;
+    if (items.length === 0) return;
+    await judgeSources(items);
+    // The batch of the query states its sources in the rank of the branch. A repetition of another answer is a
+    // repetition here too.
+    for (const item of items) if (item.repeated) repeated.add(item.capture.snapshot.id);
+    const sources = orderSources(items.map((item) => item.capture));
+    const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
     foundSources.push(...sources);
     try {
       const recorded = await operations.recordEvidence(run.id, {
@@ -388,9 +519,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     }
   };
 
-  // spec.md §4.4: normalized queries are deduplicated before dispatch, and the fast modes serve most calls. The task
-  // input states no material gap, so each search is in the mode `fast`. The pool starts the next query when one ends.
   let next = 0;
+  // Up to four queries of a branch start together. A worker of the task starts the next query when one ends.
   const worker = async (): Promise<void> => {
     while (next < queries.length) {
       const index = next;
@@ -424,16 +554,10 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   // of another query, or another result, can name a source again. The key of a passage counts from the start of the
   // batch.
   const ordered = found.slice().sort((first, second) => first.index - second.index);
-  const sources = uniqueSources(ordered.flatMap((item) => item.sources));
-  const passages: PassageInput[] = [];
-  const seen = new Set<string>();
-  for (const item of ordered) {
-    for (const passage of item.passages) {
-      if (seen.has(passage.sourceId)) continue;
-      seen.add(passage.sourceId);
-      passages.push({ ...passage, key: `p${passages.length}` });
-    }
-  }
+  // The batch of the claims states each source in the rank of the branch: a source of a primary source comes first,
+  // and a repetition comes last. The first passage that a query found stays the passage of its source.
+  const sources = orderSources(uniqueSources(ordered.flatMap((item) => item.sources)));
+  const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
   const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
   const readable = passages.filter(
     (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
@@ -447,7 +571,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       : await providers.research.extract(
           {
             question: run.request.topic,
-            objective: input.objective,
+            objective: input.gap ?? input.objective,
             sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
             passages: extractionPassages,
           },
@@ -458,6 +582,12 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
         });
   if (extraction === null) return budget();
   const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
+  // The decision provider judged the cited source as the origin of what it states, and its judgment is certain at the
+  // threshold. The link then states the tier `primary`.
+  const primary = new Set(sources.map(({ snapshot }) => snapshot.id).filter((id) => {
+    const judgment = judged.get(id)?.primarySource.decision;
+    return judgment?.label === 'yes' && judgment.uncertain !== true;
+  }));
   const candidates: CandidateClaimInput[] = extraction.claims.map((claim, index) => ({
     key: `c${index}`,
     text: claim.text,
@@ -465,7 +595,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
     // plan from these links.
     requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
-    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports' }],
+    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
   }));
   // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
   // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
@@ -491,6 +621,22 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
         throw error;
       });
   const accepted = recorded.accepted;
+  // The sources that go to the verification (spec.md §4.5): a source whose relevance the decision provider could not
+  // judge, refused or left uncertain, a source with a passage that a rule finds to contradict a supported claim of the
+  // run, and each source of an adversarial investigation. A rule states a candidate and not a verdict: the
+  // verification judges it. The flag names the required questions of the branch, so that the verification compares the
+  // passages of the source with the claims of high impact that answer these questions.
+  const supported = (ledger?.claims ?? []).filter((claim) => claim.status === 'supported').slice(0, COMPARED_CLAIMS);
+  const review: ReviewFlag[] = sources
+    .filter(({ snapshot, content }) => {
+      const relevance = judged.get(snapshot.id)?.relevance.decision;
+      const unjudged = relevance === undefined && judgeFailed && !unreadable.has(snapshot.id);
+      const ambiguous = unjudged || relevance?.label === 'no' || relevance?.uncertain === true;
+      const contradiction = [...content].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(content) &&
+        supported.some((claim) => contradictsByRule(claim.text, content));
+      return ambiguous || contradiction || input.adversarial === true;
+    })
+    .map(({ snapshot }) => ({ source: snapshot.id, questions: [...(input.requiredQuestionIds ?? [])] }));
   // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
   // follow-up query and such notes stay out of the result.
   return {
@@ -498,6 +644,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
     outcome: analysis === null ? 'budget' : recorded.outcome,
     accepted,
+    review,
+    judged: judged.size,
     // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
@@ -653,11 +801,113 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
   };
 };
 
-/** The verification: the service checks the citations of the latest draft and stores the report with its event. */
-const verifyJob: Job = async ({ run, operations, call, now }) => {
+/**
+ * The verification of the report (spec.md §5.3, §7.3): the checks of the claims of the latest draft, with one repair
+ * of the writer or with a controlled patch.
+ *
+ * - The pass of the claims (`checkClaims`) starts from the draft and from the result of its citation checks. It
+ *   screens the statements of the material claims, sends the ones that the screening did not settle to the research
+ *   model, and patches the text.
+ * - A process without an entailment screening of a citation makes the citation checks of the report domain only.
+ * - A statement that the checks found gets one repair when the time allows and the draft came from a writer: a new
+ *   call of the writer with the statements that the checks found. The writer streams the next version of the draft,
+ *   and the pass reads that version. A repair that fails changes nothing: the pass ends with the patch of the first
+ *   draft.
+ * - The service stores the result. The report gets a new version when the pass changed its text or its status.
+ *
+ * A refusal of the budget of the run is the outcome of the task, and the coordinator fails the run with the stop
+ * reason of that limit.
+ */
+const verifyJob: Job = async ({ run, task, operations, providers, call, now }) => {
   if (now() >= call().deadlineMs) throw new ServiceError('report_refused', 'The time limit for verification passed.');
-  const report = await operations.verifyReport(run.id);
-  return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
+  const { decisions, judge, writers } = providers;
+  if (decisions?.checkCitations === undefined && decisions?.checkCitation === undefined) {
+    const report = await operations.verifyReport(run.id);
+    return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
+  }
+  const { ledger, draft, report, synthesisStartedAt } = await operations.loadRun(run.id);
+  const dossier = ledger?.dossier;
+  if (draft === null || dossier === undefined) {
+    throw new ServiceError('conflict', `Run "${run.id}" has no draft of the report, so there is nothing to verify.`);
+  }
+  const outcomeOf = (stored: ReportArtifact, claims: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => ({
+    artifactId: stored.id,
+    version: stored.version,
+    verificationStatus: stored.verificationStatus,
+    revised: stored.revised,
+    claims,
+  });
+  // A delivery that comes after another delivery of the record ended gives the report that it stored.
+  if (draft.verification?.status === 'finished' && draft.verification.claims !== undefined && report !== null) return outcomeOf(report, { stored: true });
+
+  // The report domain gives no artifact for a draft with an unknown citation or with an address of no captured source.
+  // That is an error before the pass: no provider reads that draft.
+  const before = buildReportArtifact(draft, frameFromDossier(dossier), { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() });
+  if (!before.success) throw new ServiceError('report_refused', before.error.message, { path: before.error.code });
+
+  const verificationStartedAt = now();
+  const passWork: ClaimPassWork = { dossier, decisions, judge, call, now };
+  const checked = await checkClaims(passWork, draft);
+  const summaryOf = (result: CheckedDraft, repaired: boolean): Readonly<Record<string, unknown>> =>
+    claimPassSummary(result, { repaired, verificationLatencyMs: now() - verificationStartedAt });
+
+  /** `true` when the wall clock of the run admits one more call of the writer and the checks of the draft that it writes. */
+  const timeForRepair = async (): Promise<boolean> => {
+    // The time of the call that wrote the draft runs from the start of its version to its last chunk.
+    const started = await operations.lastEvent(run.id, ['report.started']);
+    const last = await operations.lastEvent(run.id, ['report.delta']);
+    if (started?.type !== 'report.started' || last?.type !== 'report.delta' || started.version !== draft.version || last.version !== draft.version) return false;
+    const writingMs = Date.parse(last.createdAt) - Date.parse(started.createdAt);
+    return writingMs > 0 && now() + writingMs + checked.pass.latencyMs + REPAIR_MARGIN_MS <= finalizationDeadlineOf(run, synthesisStartedAt);
+  };
+
+  /** One repair: the writer streams the next version of the draft, the pass reads it, and the service stores its report. */
+  const repair = async (reportWriters: ReportWriters): Promise<{ readonly checked: CheckedDraft; readonly stored: ReportArtifact }> => {
+    const writer = selectReportWriter(reportWriters, run.configuration.writer);
+    const version = await operations.startReportDraft(run.id, { version: draft.version + 1, taskKey: task.taskKey });
+    const deltas = new ReportDeltas((events) => operations.publishEvents(run.id, events), REPORT_DELTA_BATCH_MS, REPORT_DELTA_BATCH_CHARS);
+    const written = await writeReport({
+      writer: storableWriter(writer),
+      dossier,
+      // A new context of a call. Its deadline is the wall clock that remains for the run.
+      context: call(),
+      draft: { mode: run.request.mode, version, repair: checked.found.map(({ text }) => text) },
+      identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
+      onChunk: deltas.push,
+    });
+    await deltas.close();
+    if (!written.success) {
+      throw written.error instanceof ProviderError ? written.error : new ServiceError('report_refused', written.error.message, { path: written.error.code });
+    }
+    if (written.value.draft.completion !== 'complete') {
+      throw new ServiceError('report_refused', 'The repair of the report writer stopped before the end of its text.');
+    }
+    const repaired = await checkClaims(passWork, written.value.draft);
+    const artifact = buildReportArtifact(repaired.draft, frameFromDossier(dossier), { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() });
+    if (!artifact.success) throw new ServiceError('report_refused', artifact.error.message, { path: artifact.error.code });
+    return { checked: repaired, stored: await operations.storeWriterReport(run.id, { draft: repaired.draft, artifact: artifact.value }) };
+  };
+
+  if (writers !== null && draft.origin === 'writer' && checked.found.length > 0 && (await timeForRepair())) {
+    try {
+      const repaired = await repair(writers);
+      return outcomeOf(repaired.stored, summaryOf(repaired.checked, true));
+    } catch (error) {
+      // The repair is one attempt (spec.md §7.3): a writer that failed leaves the first draft to the patch. A newer
+      // delivery of the record that superseded this one, a cancelled run, or an error with no type of the application
+      // ends the job.
+      if (isSuperseded(error) || (error instanceof ProviderError && error.code === 'cancelled')) throw error;
+      if (!(error instanceof ProviderError || error instanceof ServiceError)) throw error;
+    }
+  }
+  const stored = await operations.verifyReport(run.id, {
+    version: draft.version,
+    text: checked.result.text,
+    unsupported: checked.result.unsupported,
+    claims: checked.pass,
+    taskKey: task.taskKey,
+  });
+  return outcomeOf(stored, summaryOf(checked, false));
 };
 
 const JOBS: Readonly<Record<JobTaskType, Job>> = {
@@ -682,9 +932,18 @@ function outcomeOf(task: StoredTask): TaskOutcome {
   return { ok: false, error: task.error ?? { code: task.state } };
 }
 
-function isBudgetRefusal(error: unknown): boolean {
-  return error instanceof ProviderError && error.code === 'ledger_unavailable' &&
-    error.cause instanceof ProviderError && error.cause.detail === 'run_budget';
+const isBudgetRefusal = (error: unknown): boolean => error instanceof ProviderError && error.budgetRefused;
+
+/**
+ * The providers of the process for one run. The live mode makes its decision provider for the calibration that admission
+ * sealed into the run (T109). The provider of the policy of the process serves each run of that policy, so the call is
+ * one comparison. A run of another calibration gets the provider of that calibration, and the adapter refuses a
+ * calibration that is not valid with an error that names its member.
+ */
+function providersOfRun(providers: WorkerProviders, calibration: CalibrationSettings): WorkerProviders {
+  if (providers.decisionsFor === undefined) return providers;
+  const decisions = providers.decisionsFor({ calibration });
+  return decisions === providers.decisions ? providers : { ...providers, decisions };
 }
 
 /**
@@ -707,6 +966,7 @@ function failureOf(error: unknown): { outcome: TaskOutcome; internal: boolean } 
           sent: error.sent,
           retryable: error.retryable,
           ...(error.attemptId === undefined ? {} : { attemptId: error.attemptId }),
+          ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
           ...(error.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: error.estimatedCostMicroUsd }),
         },
       },
@@ -799,14 +1059,20 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       const { run, synthesisStartedAt } = await deps.operations.loadRun(runId);
       const controller = new AbortController();
       lease.onCancel(() => controller.abort());
-      const until = stageEndOf(taskType, run, synthesisStartedAt);
+      const stageEnd = stageEndOf(taskType, run, synthesisStartedAt);
+      // A rating task or a verification task ends by the time that its input states: its calls get that deadline, so
+      // the coordinator gets the ratings in time for the follow-up, or it ranks the gaps with the rule.
+      const input = task.input;
+      const untilMs = input?.untilMs;
+      const bounded = taskType === 'research.plan' && typeof untilMs === 'number' && (Array.isArray(input?.gapBatch) || isVerificationTask(task));
+      const until = bounded ? Math.min(stageEnd, untilMs) : stageEnd;
       // The writer uses the time left before verification. Its adapter can set a shorter timeout.
       const budgetMs = taskType === 'research.synthesize' ? Number.POSITIVE_INFINITY : deps.settings.callBudgetMs;
       let outcome: TaskOutcome;
       try {
         outcome = {
           ok: true,
-          result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller, until, budgetMs), now: deps.now }),
+          result: await job({ run, task, operations: deps.operations, providers: providersOfRun(deps.providers, run.configuration.calibration), call: callOf(task, deps, controller, until, budgetMs), now: deps.now }),
         };
       } catch (error) {
         // A lost claim is not a failure of the task. The error of Absurd ends the handler, and nothing is written:

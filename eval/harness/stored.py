@@ -127,9 +127,10 @@ def grade_in_place(directory, judge, *, manifest, cache, limit: int | None = Non
     budget = BatchBudget.load(output / batch.BUDGET_FILE)
     entries = batch.tasks_of_run(run, manifest, cache, limit)
     earlier = run.get("judge")
-    if earlier is not None and earlier != grading.describe(judge):
-        # The verdicts of the earlier judge stay in their files with their own key. The spend of that grading stays in
-        # the history of the batch and in its budget.
+    if earlier is not None and not grading.same_judge(earlier, judge):
+        # Another configuration of the judge grades the reports again. The verdicts of the earlier judge stay in their
+        # files with their own key. The spend of that grading stays in the history of the batch and in its budget. A
+        # price or a limit of the request that changed keeps the verdicts and the spend of each task.
         spend = {"known_usd": 0.0, "unknown_usd": 0.0}
         for result in results:
             if result["grading"]:

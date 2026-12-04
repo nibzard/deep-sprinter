@@ -1047,13 +1047,20 @@ describe('event cursor and page limit', () => {
     }
   });
 
-  test('five members of the run are optional until the service returns their data', () => {
+  test('the run requires each member of the snapshot of the service, and no member is optional', () => {
     const run = document.components.schemas.ResearchRun;
+    const required = (name: string) => document.components.schemas[name].required;
 
-    expect(run.required).toEqual(['id', 'kind', 'status', 'phase', 'topic', 'params', 'createdAt', 'updatedAt', 'stopReason', 'eventWatermark', 'findings', 'stats', 'links']);
-    expect(Object.keys(run.properties).filter((member) => !run.required.includes(member)).sort()).toEqual(
-      ['coverage', 'deadlineAt', 'limits', 'timings', 'usage'],
-    );
+    expect(run.required).toEqual([
+      'id', 'kind', 'status', 'phase', 'topic', 'params', 'createdAt', 'updatedAt', 'deadlineAt', 'stopReason', 'eventWatermark',
+      'findings', 'stats', 'limits', 'timings', 'coverage', 'usage', 'links',
+    ]);
+    expect(Object.keys(run.properties).filter((member) => !run.required.includes(member))).toEqual([]);
+    // Each of the five members is the schema that the service validates in the snapshot.
+    for (const [member, schema] of [['limits', 'RunLimits'], ['timings', 'RunTimings'], ['coverage', 'RunCoverage'], ['usage', 'RunUsage']] as const) {
+      expect(run.properties[member], member).toEqual({ $ref: `#/components/schemas/${schema}` });
+    }
+    expect(required('RunUsage')).toEqual(expect.arrayContaining(['reportedCostUsd', 'estimatedCostUsd', 'uncertainCostUsd', 'pendingReservationCostUsd']));
   });
 });
 

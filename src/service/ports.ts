@@ -1,6 +1,6 @@
 import type { EvidenceLedger, FindingCard, SourceCapture, SourceSnapshot } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
-import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
+import type { Id, ISODateTime, ResearchRun, RunIntake } from '../research/runs/index';
 import type { RunCoverage, RunEvent, RunEventPayload, RunPhase, RunStats, RunTimings, RunUsage } from './index';
 
 /**
@@ -108,6 +108,7 @@ export interface RunRecords {
    * status of the run. It refuses with `not_found` when the store has no run that the caller may read.
    */
   lock(runId: Id): Promise<RunView>;
+  sealIntake(runId: Id, intake: RunIntake): Promise<void>;
   /**
    * The runs, the newest first. Each page ends at the position that `before` names. `nextBefore` is `null` on the last
    * page, also when the page is full: the contract says that `nextCursor` is `null` on the last page.

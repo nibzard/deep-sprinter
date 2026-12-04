@@ -123,7 +123,12 @@ export type RunLimits = {
   maxWallClockMs: number;
 };
 
-export type RunTimings = Record<string, number>;
+export type RunTimings = {
+  queued?: number;
+  researching?: number;
+  synthesizing?: number;
+  verifying?: number;
+};
 
 export type RunCoverage = {
   requiredQuestions: number;
@@ -138,6 +143,7 @@ export type RunUsage = {
   cacheReadTokens: number;
   estimatedCostUsd: number;
   reportedCostUsd: number;
+  uncertainCostUsd: number;
   pendingReservationCostUsd: number;
   sources: number;
   models: Record<string, unknown>;
@@ -173,15 +179,15 @@ export type ResearchRun = {
   params: ResearchRunParams;
   createdAt: string;
   updatedAt: string;
-  deadlineAt?: string | null;
+  deadlineAt: string | null;
   stopReason: StopReason | null;
   eventWatermark: number;
   findings: Array<FindingCard>;
   stats: RunStats;
-  limits?: RunLimits;
-  timings?: RunTimings;
-  coverage?: RunCoverage;
-  usage?: RunUsage;
+  limits: RunLimits;
+  timings: RunTimings;
+  coverage: RunCoverage;
+  usage: RunUsage;
   links: ResearchRunLinks;
 };
 

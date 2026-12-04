@@ -2,7 +2,8 @@
 
 The evaluation harness proves the quality of Deep Sprinter on `modegolden`, DRACO and
 ResearchRubrics. Report generation and grading are two separate stages. The grading stage
-reads stored files only, and it makes no model call.
+reads the stored reports only. It makes no research run, and it makes a model call only for a
+criterion without a stored verdict.
 
 ## Setup
 
@@ -129,6 +130,11 @@ zero-based row in the pinned file.
   commit that the manifest names.
 - `held-out-v1.json` pins the 20 held-out release tasks: 12 of DRACO and eight of
   ResearchRubrics. None of them is a development task.
+- `judge-pilot-v1.json` pins the 36 tasks of the pilot of the judge (T043): nine of DRACO and
+  27 of ResearchRubrics. Each has a stored legacy report and stored verdicts of a paper judge of
+  another family than the legacy agent. None of them is a held-out task.
+- `stored-baseline-v1.json` pins the 168 tasks of the stored baseline with a recorded score:
+  100 of DRACO and 68 of ResearchRubrics.
 
 The dataset files, the verdict files, the stored reports and the upstream `modegolden`
 tasks stay out of this repository.
@@ -229,12 +235,43 @@ python3 -B -m eval.harness bench --api http://127.0.0.1:3001 \
    text. `--condition NAME=VALUE` records one more condition of the batch. Repeat the option
    for each condition.
 1. `--build` is the commit of the build under test, when the system runs from another tree
-   than this harness. Without it, the record states the commit of `HEAD` and a digest of the
-   changes that are not committed.
+   than this harness. Without it, the record states the build of the work tree of the harness.
+   See [The build record of a batch](#the-build-record-of-a-batch).
 1. `--output` is a new directory for the batch. Without it, the batch gets a new directory
    under `eval/out/bench/`. The name of that directory is the identifier of the batch.
+1. `--judge NAME` grades the stored reports after the research stage with that judge of
+   `eval/judges.json`. `--pilot` states that the use of the judge is a measurement of a pilot.
+   Without `--judge`, the batch ends after the research stage.
 
-The exit status is 0 when each task is complete, and 1 when work is unfinished.
+The exit status is 0 when each task is complete, and 1 when work is unfinished. A task whose
+grading is incomplete is unfinished work.
+
+### The build record of a batch
+
+Without `--build`, the build under test is the work tree of the harness. `build` in `run.json`
+then states `source tree` with these members:
+
+- `commit` is the commit of `HEAD`.
+- `changes` is the count of the changes that are not committed. `dirty` is `true` when that
+  count is above zero. A tree with no change gives `dirty false` and `changes 0`.
+- `changes_sha256` identifies those changes. It is `null` when there is no change.
+
+The digest is the SHA-256 of one record for each change. The records are sorted by the two
+status letters of `git status`, then by the path. A record holds these parts:
+
+1. The two status letters, a space, the path from the root of the work tree, and a NUL byte.
+   The path of a rename is the new path. The earlier path and a NUL byte follow it.
+1. When the path is a file, the SHA-256 digest of the bytes of the file in the work tree, as
+   32 bytes. A deleted path is not a file, so it adds nothing.
+
+Two trees with the same commit and with different bytes in a changed file give two digests.
+The tests of `build_of` in `eval/tests/test_bench.py` state the records of each case.
+
+The files of Looper (`to-do.json`, `to-do.schema.json` and `to-do.json.context/`) are not
+changes. The files that Git ignores stay out, as they stay out of a commit.
+
+With `--build`, `source` is `option`, `commit` is that commit, and the three other members
+are `null`.
 
 ### The research stage
 
@@ -246,7 +283,9 @@ the task, and no other member of the dataset. Each task of a batch sends the sam
   `balanced`.
 - `harness.type` is `massively_parallel`. `reportWriterMode` is `default` or `sota`
   (`--writer-mode`). The batch ends before its first run when the deployment has no SOTA
-  writer.
+  writer. `--writer-mode sota` needs `--sota-writer-label`: the model that writes the reports.
+  `/v1/capabilities` does not name the frontier writer, and a comparison needs the family of
+  that writer.
 - `maxCostUsd` and `maxWallClockMs` are the ceilings of the preset, or a lower value from
   `--max-cost-usd` and `--max-wall-clock-ms`. A higher value does not raise the ceiling. The
   service enforces these limits on each run.
@@ -264,6 +303,14 @@ report is not empty. The other statuses of a task are `partial`, `failed`, `canc
 When the API states that it has no such run (`404 not_found`), the task is `cancelled` with
 the reason `deleted`. The runner asks for no report then, and the reservation of the run
 stays charged as not known.
+
+When the create request gets no answer, or a problem with a status of 500 or above, the
+task is `failed`. The service commits the run before it builds its answer, so a run can
+exist with the idempotency key of the request. The runner does not know the identifier of
+that run, so it cannot stop it. The limits of the run end it. For this reason, the
+reservation of the run stays charged as not known, and the detail of the result states the
+key. The reason is `transport` for a lost answer, and the code of the problem for a
+problem. A problem with a status below 500 made no run, so nothing is charged.
 
 `--concurrency` is the number of tasks that run at one time. The default is 4 for `bench`, and 6 for `bench-legacy`.
 
@@ -313,26 +360,75 @@ default is 6.00 USD, the starting budget of a routine candidate run in spec.md �
   summary reports that charge as "not known". The available budget never states more than
   what is left.
 
-The API of the build of 2026-12-01 states no `usage` in its answers (T096 adds it). Until
-then, each run charges its whole reservation as a charge that is not known. A batch of 12
-Fast runs then reports 4.20 USD not known, which is not the actual spend. T032 and T033 need
-the actual spend.
+Each answer of a run states `usage` since T096. The runner reads `usage.estimatedCostUsd`
+as the known charge. It reads `usage.pendingReservationCostUsd` and `usage.uncertainCostUsd`
+as the part that is not known: the reservations of the calls in flight, and the reservations
+of the calls that reached a provider and stated no charge. A build before T096 states no
+`usage`. Each run then charges its whole reservation as a charge that is not known, so a
+batch of 12 Fast runs reports 4.20 USD not known.
+
+In the fixture mode, each call states its charge. A batch of the first two questions of
+`modegolden` and one unknown question reports 0.009711 USD known and 0 USD not known:
+0.004336, 0.003237 and 0.002138 USD for its three runs. `tests/test_bench_service.py` states
+these charges. `TASK.usage.json` states `timings`, `coverage` and `usage` of the run at its
+end.
 
 ### The grading stage
 
 The grading stage is apart from the research stage. It reads the stored reports, and it makes
-no request to the API. `harness/grading.py` holds the stage and the port `Judge`. T043 adds
-the adapters of the judges. Without an adapter, `bench` ends after the research stage and
-stores the reports. The stage makes at most four calls of the judge at one time. A call that
-fails, or a verdict record that the stage cannot store, ends the grading of that task with
-the reason `error`. The charge of the call stays in the result.
+no request to the API of the research runs. `harness/grading.py` holds the stage and the port
+`Judge`. `harness/judges.py` holds the adapters of the judges, and `eval/judges.json` is their
+configuration. The stage makes at most four calls of the judge at one time. A call that fails,
+or a verdict record that the stage cannot store, ends the grading of that task with the reason
+`error`. The charge of the call stays in the result.
 
-A verdict record is good for the content of the report that it graded and for the judge that
-gave it. A later grading grades only the criteria that have no verdict for that content and
-that judge. A task without a report is `not_graded`. A task with a criterion that has no
-verdict is `incomplete`, with the reason `budget` or `error`. A verdict that does not parse
-is an error. It is never a verdict `met=false`. `score-verdicts` scores the directory
-`verdicts/BENCHMARK` of a batch.
+### The configuration of a judge
+
+`eval/judges.json` pins each judge: its provider, its model, its endpoint, its settings, and
+the SHA-256 digest of each file of its prompts. The record of a batch and each verdict record
+state `judge_sha256`, the digest of that configuration. A change of the model, of a setting or
+of a prompt gives a new digest. The prices, the count of the attempts and the limit of the
+request are apart from the digest, because they change no verdict. The file also pins the
+version of the scoring, `scoring-1`.
+
+- The adapter `chat` sends the prompts of the upstream evaluators to a model of OpenAI with
+  Structured Outputs. One call grades one criterion.
+- The adapter `jev` sends one question `noul` for each criterion to Jev 1.14 of TypeSafe. The
+  criterion is met when the probability is 0.5 or more.
+
+Before a call, the batch reserves the estimate of the call. The adapter `chat` counts each byte
+of the request as one token. That count is above the count of tokens of the provider, so the
+estimate stays an upper bound. The judge refuses a report before any request when that count
+is above the limit of the request.
+
+### The cache of the verdicts
+
+A verdict record is good for three things: the content of the report (`report_sha256`), the
+version of the rubric (`rubric_sha256`) and the configuration of the judge (`judge_sha256`).
+A later grading makes a call only for a criterion without a verdict for that key. In the
+directory of a batch, the grading of an unchanged report costs nothing a second time. A new
+prompt or a new model grades the reports again.
+
+A task without a report is `not_graded`. A task with a criterion that has no verdict is
+`incomplete`, with the reason `budget`, `error` or `interrupted`. A response of the judge that
+does not parse is an error after three attempts. It is never a verdict `met=false`.
+`score-verdicts` scores the directory `verdicts/BENCHMARK` of a batch.
+
+### The judge of a routine run
+
+A call of the judge is a paid call. `--pilot` states that the use of the judge is a measurement
+of a pilot. Without `--pilot`, each command that names a judge refuses until the human check of
+T045 passes. `human_check.status` in `eval/judges.json` is then `passed`.
+
+`selected` in `eval/judges.json` names the two judges and the rule of the choice. The pilot of
+T043 graded the 36 tasks of `judge-pilot-v1.json` with four judges.
+`reports/m2-judge-pilot.md` states the measurements.
+
+- `jev-1.14` is the routine judge.
+- `jev-1.14` is the cross-family judge. Spec.md §13.3 requires a judge of another model family
+  than the SOTA writer for a comparison with that writer, against self-preference. The SOTA
+  writer is a frontier model of GPT or of Claude, so a judge of the family `gpt` or `claude`
+  cannot grade that comparison.
 
 ### Output of a batch
 
@@ -343,7 +439,11 @@ batch creates it. A batch that ends before that prints no path.
 - `run.json` states the conditions of the batch: the build, the research mode, the depth, the
   writer mode, the limits, the retrieval conditions, the other conditions, the origin of the
   API with a digest of its OpenAPI document, the manifest with its digest, the tasks and the
-  budget. `legacy_baseline` names the legacy baseline that pairs with the batch.
+  budget. The build is `commit`, `dirty`, `changes` and `changes_sha256`
+  ([The build record of a batch](#the-build-record-of-a-batch)). `legacy_baseline` names the
+  legacy baseline that pairs with the batch. `judge` states the judge of the last grading with
+  the digest of its configuration. `judge_history` states each earlier judge of another
+  configuration with its spend.
 - `reports/BENCHMARK/TASK.md` is the report of a task. `TASK.usage.json` is its sidecar. It
   holds the identifier of the run, the idempotency key, the request, the status, the limits,
   the timings, the coverage, the `usage`, the stop and the latency. `TASK.progress.jsonl`
@@ -355,8 +455,9 @@ batch creates it. A batch that ends before that prints no path.
   command prints the same summary. `unfinished` has one entry for each task that is not
   complete, with its stage and its reason. A task that failed and a task whose grading is
   incomplete are two entries.
-- `verdicts/BENCHMARK/TASK.jsonl` holds one verdict record for each criterion that the judge
-  graded.
+- `verdicts/BENCHMARK/TASK.jsonl` holds the verdict records of a task. The last record of a
+  criterion is its verdict. Each record states the key of its verdict: the digest of the report,
+  of the rubric and of the configuration of the judge.
 
 The latency of a task is the time from its create request to the end of its run. The wait for
 the budget of the batch is not a part of it. `summary.json` states the median and the 90th
@@ -444,8 +545,8 @@ python3 -B -m eval.harness bench-legacy --checkout /path/to/upstream-checkout \
   is not known.
 - `--depth` and `--max-sources` go to each child as the arguments of the bridge. `--max-sources`
   is 10 by default. The other options are those that the two commands share: the manifest, the
-  cache, `--limit`, `--output`, `--budget-usd`, `--concurrency`, `--retrieval`, `--condition`
-  and `--build`.
+  cache, `--limit`, `--output`, `--budget-usd`, `--concurrency`, `--retrieval`, `--condition`,
+  `--build`, `--judge` and `--pilot`.
 
 `run.json` states the baseline of the batch: its name, its harness, its entry `src/bench.ts`
 and the commit of the manifest. Upstream measures the single agent loop, without `/v1`. The
@@ -454,6 +555,104 @@ commit of the manifest. A `bench` batch names the same baseline in `legacy_basel
 
 The tests of the batch use `tests/legacy_stub.py`. They prove the legacy path without the
 upstream checkout and without a paid call.
+
+## The results of a benchmark
+
+Four commands read the reports and the verdicts of a batch. They make no research run. Three
+of them make no model call: `score`, `report` and `agreement`.
+
+### `judge`
+
+```sh
+python3 -B -m eval.harness judge --batch DIR --judge NAME --pilot
+python3 -B -m eval.harness judge --reports DIR --judge NAME --pilot [options]
+```
+
+`judge` grades stored reports with one judge of `eval/judges.json`. Give one of the two
+sources:
+
+- `--batch DIR` grades the reports in the directory of a batch of `bench` or of `bench-legacy`,
+  in that directory. A verdict that is good for the report, the rubric and the judge stays, so
+  the call grades only the criteria without one. The budget is that of the batch.
+- `--reports DIR` reads a directory with the stored reports `<benchmark>/<task id>.md`. The
+  command copies the reports into a new directory of a batch.
+
+The options are these:
+
+- `--judge NAME` is the judge. `--pilot` states that its use is a measurement of a pilot.
+- `--manifest`, `--cache` and `--limit` give the tasks of the batch. `--condition NAME=VALUE`
+  records one condition of the batch. `--build` is the commit of the build under test.
+- `--writer-label` is the model that wrote the reports, for the record. `--writer-mode` is
+  `sota` when a frontier model wrote the reports. `--name` is the name of the system that wrote
+  the reports. The default is `stored`. `--retrieval` states the retrieval conditions of the
+  runs that wrote the reports. The default is `not stated`.
+- `--output` is a new directory for the batch. The default is a new directory under
+  `eval/out/judged/`. `--budget-usd` is the budget of the grading calls. The default is 1.80
+  USD. `--concurrency` is the number of tasks that grade at one time. The default is 4.
+
+The options of the last two bullets go with `--reports` only. With `--batch`, the record of the
+batch states them. The exit status is 0 when each task is graded, and 1 when work is unfinished.
+
+### `score`
+
+```sh
+python3 -B -m eval.harness score --batch DIR --output FILE
+```
+
+`score` scores the verdict records of one judge in a batch. The two benchmarks stay apart.
+`--judge NAME` names a judge when the record of the batch names none. `--manifest`, `--cache`
+and `--limit` must give the tasks of that batch. A task with a criterion without a verdict is
+in no score, and the counts state it. The result states the totals, the four sections of DRACO,
+the spend and the latency of the grading.
+
+### `report`
+
+```sh
+python3 -B -m eval.harness report --baseline FILE --candidate FILE --output FILE
+```
+
+`report` compares two results of `score`. `--baseline FILE` and `--candidate FILE` are the two
+files. They must have one judge and one version of the scoring. For each benchmark, the result
+states these:
+
+- The score of each side and the change. The metric is the normalized score for DRACO and the
+  weighted compliance for ResearchRubrics. The pass rate is apart.
+- The per-task changes with the wins, the losses and the ties, on the tasks that the two sides
+  graded.
+- The four sections of DRACO.
+- The counts of the tasks attempted, completed and graded on each side.
+- The length of the reports. The result states the mean words of each side, the wins and the
+  losses on each class of length (longer, shorter, equal), the coefficient of Pearson of the
+  change with the logarithm of the ratio of the lengths, and the change at equal length. The
+  result also states the range of the ratio of the lengths. When no report has about the length
+  of the report of the baseline, the change at equal length is an extrapolation, and the lines
+  state it.
+
+A side with a SOTA writer needs a judge of another family than that writer, against
+self-preference and a bias for long reports (spec.md §13.3). The command refuses a judge of the
+same family. `--allow-same-family` compares, and the result states that the comparison is not
+of another family.
+
+### `agreement`
+
+```sh
+python3 -B -m eval.harness agreement --batch DIR --output FILE \
+  --reference draco=claude-haiku-4-5-20251001=/path/to/verdicts
+```
+
+`agreement` measures the judge of a batch against reference judges.
+`--reference BENCHMARK=NAME=DIR` names one reference judge: its benchmark, its name and its
+directory with the verdict files `<task id>.jsonl`. Repeat the option for each reference. For
+each reference, the result states these:
+
+- The agreement of the verdicts on each criterion, and the kappa of Cohen. A record of the
+  reference that states no verdict stays out.
+- The regrade: the score of the judge against the recorded score of the reference, on the same
+  tasks. `--tolerance` is the tolerance of that difference. The default is 0.03, three points.
+  The recorded score counts a criterion without a verdict as not met. So the result states that
+  regrade apart on the tasks where the reference states each verdict.
+
+`--judge`, `--manifest`, `--cache` and `--limit` are those of `score`.
 
 ## Commands
 
@@ -466,15 +665,22 @@ upstream checkout and without a paid call.
 | `python3 -B -m eval.harness fetch-datasets [--cache DIR]` | Setup | Download the two pinned dataset files, or confirm the cache |
 | `python3 -B -m eval.harness select-heldout --draco FILE --researchrubrics FILE --output FILE` | Setup | Write the held-out manifest from two pinned dataset files |
 | `python3 -B -m eval.harness score-verdicts --benchmark B --dataset FILE --verdicts DIR --output FILE` | Grading | Score stored verdict files |
-| `python3 -B -m eval.harness bench --api ORIGIN --retrieval TEXT [options]` | Generation | Run the tasks of a manifest through `POST /v1/research-runs` and store their reports |
-| `python3 -B -m eval.harness bench-legacy --task-reserve-usd USD --retrieval TEXT [options]` | Generation | Run the tasks of a manifest in the legacy harness of a checkout, or in a stand-in process |
+| `python3 -B -m eval.harness bench --api ORIGIN --retrieval TEXT [options]` | Generation | Run the tasks of a manifest through `POST /v1/research-runs`, store their reports, and grade them with `--judge` |
+| `python3 -B -m eval.harness bench-legacy --task-reserve-usd USD --retrieval TEXT [options]` | Generation | Run the tasks of a manifest in the legacy harness of a checkout, or in a stand-in process, and grade the reports with `--judge` |
+| `python3 -B -m eval.harness judge (--batch DIR or --reports DIR) --judge NAME [--pilot] [options]` | Grading | Grade stored reports with one judge of `eval/judges.json`. Each verdict is good for the report, the rubric and the judge |
+| `python3 -B -m eval.harness score --batch DIR --output FILE` | Grading | Score the verdict records of one judge in a batch. This stage makes no model call |
+| `python3 -B -m eval.harness report --baseline FILE --candidate FILE --output FILE` | Grading | Compare two scores of one judge: the changes, the wins and the losses, the counts of tasks and the length of the reports |
+| `python3 -B -m eval.harness agreement --batch DIR --reference BENCHMARK=NAME=DIR --output FILE` | Grading | Measure the agreement of the judge of a batch with reference judges, and the regrade against their recorded scores |
 
 ## Later tasks
 
 - T031 added the HTTP benchmark runner (`harness/runner.py`) and the batch of the legacy
   baseline. The tests of both paths make no paid call: they use a stand-in of the API and a
   stand-in process.
-- T032 and T033 run the first baselines with `bench`. They need the actual spend of a run,
-  which the `usage` member of `/v1` states (T096).
-- T043 adds the judge adapters, the cache of verdicts, and the `judge`, `score` and
-  `report` commands for the benchmark results.
+- T032 and T033 run the first baselines with `bench`. The `usage` member of each run of
+  `/v1` states its actual spend since T096.
+- T043 adds the adapters of the judges, the cache of the verdicts, and the `judge`, `score`,
+  `report` and `agreement` commands for the results of a benchmark. `eval/reports/m2-judge-pilot.md`
+  states the pilot that chose the judge.
+- T045 checks the judge against the labels of a human on a small sample. The routine use of the
+  judge waits for that check.

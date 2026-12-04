@@ -69,7 +69,8 @@ export const STOP_MS = 10_000;
  * `teardown_race.ts` measured 24 errors in 300 repetitions of the end of a test of `tests/persistence.test.ts`,
  * under 24 busy processes on 8 cores.
  *
- * The sessions of a pool that ended need less than 61 milliseconds under that load (300 iterations on 2026-12-02).
+ * The sessions of a pool that ended need less than 68 milliseconds under that load (at most 67.79 milliseconds in
+ * 300 iterations on 2026-12-02).
  * A session that stays longer delays the drop by at most this time. The drop then ends that session, and its client
  * gets the error `57P01`.
  */
@@ -86,6 +87,21 @@ const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 const LOCAL_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A client of `pg` that has a listener for `error`.
+ *
+ * When the server ends a connection, `pg` gives an error to the statement that runs on it, and the client emits the
+ * same error. A client with no listener for `error` throws then. In a test, Bun gives that error to the test that
+ * runs at that moment. After the limit of a test, the supervisor ends the cluster of that test, and a client of that
+ * test with no listener fails the test that runs then. The error reaches the caller through the statement, so the
+ * listener does nothing.
+ */
+export function clientWithErrorListener(config: pg.ClientConfig): pg.Client {
+  const client = new pg.Client(config);
+  client.on("error", () => undefined);
+  return client;
+}
 
 export async function freePort(): Promise<number> {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -154,7 +170,7 @@ async function waitForServer(connectionString: string, timeoutMs: number, stoppe
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = new Error(`PostgreSQL did not accept a connection in ${timeoutMs} ms`);
   while (Date.now() < deadline) {
-    const client = new pg.Client({ connectionString, connectionTimeoutMillis: 2_000 });
+    const client = clientWithErrorListener({ connectionString, connectionTimeoutMillis: 2_000 });
     try {
       await client.connect();
       return client;
@@ -367,7 +383,7 @@ fi
 
 async function withAdmin<T>(adminUrl: string, run: (client: pg.Client) => Promise<T>): Promise<T> {
   // The timeout stops a wait on a server that stopped. The cleanup of an interrupted test uses it.
-  const client = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: ADMIN_CONNECT_MS });
+  const client = clientWithErrorListener({ connectionString: adminUrl, connectionTimeoutMillis: ADMIN_CONNECT_MS });
   await client.connect();
   try {
     return await run(client);
@@ -554,7 +570,7 @@ export async function createPrivateDatabase(options: PrivateDatabaseOptions = {}
 
 /** Applies the pinned Absurd schema to `database`. */
 export async function applyAbsurdSchema(database: PrivateDatabase, schemaPath: string): Promise<void> {
-  const client = new pg.Client({ connectionString: database.url });
+  const client = clientWithErrorListener({ connectionString: database.url });
   await client.connect();
   try {
     await client.query(readFileSync(schemaPath, "utf8"));

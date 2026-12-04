@@ -1,6 +1,5 @@
 import type { CalibrationSettings } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
-import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger, type ProviderOperation } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
 import { duplicateByScreen } from '../decisions/deterministic';
@@ -39,7 +38,7 @@ import {
 } from '../decisions/types';
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { CallContext, ClassificationInput, Decision, DecisionProvider, JudgmentInput, ScoreInput } from '../index';
-import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import { ApiKeySchema, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
 import { parseClassificationInput, parseJudgmentInput, parseScoreInput } from '../requests';
 import type { TokenUsage } from '../usage';
 import {
@@ -74,6 +73,7 @@ import {
   citationRequest,
   citationsRequest,
   duplicateRequest,
+  gapBatchRequest,
   gapRequest,
   intentQuestions,
   intentState,
@@ -89,6 +89,8 @@ export {
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
   UNCALIBRATED_JEV_THRESHOLDS,
+  jevCalibrationOf,
+  selectedJevModel,
   thresholdOf,
   type JevConfiguration,
 } from './contract';
@@ -151,8 +153,6 @@ export interface JevDecisionProvider extends DecisionProvider, ResearchDecisions
 }
 
 const CONFIGURE_SITE = { provider: JEV_PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
-// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a space at an end, which would change the key.
-const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
 const REQUEST_ID_HEADER = 'x-typesafe-request-id';
 // An identifier of a request of the provider, as the provider states it in a header of an answer that is not a success.
 const REQUEST_ID = /^[\x21-\x7e]{1,128}$/;
@@ -212,7 +212,7 @@ function checkedEntriesOf(questions: readonly JevQuestionEntry[], site: Provider
  * does not retry: the scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createJevDecisionProvider(options: JevOptions): JevDecisionProvider {
-  const key = safeParseContract(API_KEY, options.apiKey);
+  const key = safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
@@ -403,6 +403,15 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     };
   }
 
+  function gapOf(answers: JevAnswers, thresholds: ThresholdsOf, prefix = ''): GapScore {
+    const importance = `${prefix}importance`;
+    const novelty = `${prefix}novelty`;
+    return byProvider(answers.model, {
+      importance: ratingOf(answerOf(answers, importance, 'score'), GAP_IMPORTANCE_LEVELS, thresholds.get(importance)),
+      novelty: ratingOf(answerOf(answers, novelty, 'score'), GAP_NOVELTY_LEVELS, thresholds.get(novelty)),
+    });
+  }
+
   function citationOf(answers: JevAnswers, id: string, threshold: ThresholdsOf): Omit<CitationCheck, 'source' | 'model'> {
     const probability = answerOf(answers, id, 'noul').noul;
     const label = probability >= 0.5 ? 'entailed' : 'not_entailed';
@@ -481,11 +490,17 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
       const parsed = parseDecisionInput(GapInputSchema, input, site, 'scoreGap');
       const request = gapRequest(parsed);
       const answers = await ask(request, context, site, 'score');
-      const threshold = thresholdsFor(request, answers);
-      return byProvider(answers.model, {
-        importance: ratingOf(answerOf(answers, 'importance', 'score'), GAP_IMPORTANCE_LEVELS, threshold.get('importance')),
-        novelty: ratingOf(answerOf(answers, 'novelty', 'score'), GAP_NOVELTY_LEVELS, threshold.get('novelty')),
-      });
+      return gapOf(answers, thresholdsFor(request, answers));
+    },
+
+    async scoreGaps(inputs, context): Promise<readonly GapScore[]> {
+      if (inputs.length === 0) return [];
+      const site = siteOf('score_gap');
+      const parsed = inputs.map((input) => parseDecisionInput(GapInputSchema, input, site, 'scoreGaps'));
+      const request = gapBatchRequest(parsed);
+      const answers = await ask(request, context, site, 'score');
+      const thresholds = thresholdsFor(request, answers);
+      return parsed.map((_, index) => gapOf(answers, thresholds, `gap_${index}_`));
     },
 
     async screenAnswer(input, context): Promise<AnswerScreening> {

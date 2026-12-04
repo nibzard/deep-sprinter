@@ -17,6 +17,7 @@ import {
   type ResearchPlan,
   type ResearchRun,
   type ReportWriterMode,
+  type RunIntake,
   type RunCapabilities,
   type RunConfiguration,
   type RunRequestInput,
@@ -41,12 +42,14 @@ import {
   type RunCursor,
   type RunEventPayload,
   type RunParams,
+  type RunScheduling,
   type RunSnapshot,
   type RunStore,
   type RunUsageReader,
   type RunView,
   type ServiceErrorCode,
   type StoreErrorCode,
+  type StoredTask,
   type TaskState,
 } from '../src/service/index';
 import { parseContract, type ContractIssueReason } from '../src/service/validation/errors';
@@ -251,7 +254,10 @@ interface Rig {
   heal(method: string): void;
 }
 
-function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { cardLimit?: number; usage?: RunUsageReader } = {}): Rig {
+function rig(
+  configuration: DeploymentConfiguration = CONFIGURATION,
+  options: { cardLimit?: number; usage?: RunUsageReader; scheduling?: RunScheduling } = {},
+): Rig {
   let now = Date.parse(AT);
   let count = 0;
   const clock = (): string => new Date(now).toISOString();
@@ -278,6 +284,18 @@ function rig(configuration: DeploymentConfiguration = CONFIGURATION, options: { 
 }
 
 let keys = 0;
+
+/** A scheduling that states the first task of a coordinator, and the list of each task that it receives for dispatch. */
+function recordingScheduling(): { scheduling: RunScheduling; dispatched: StoredTask[] } {
+  const dispatched: StoredTask[] = [];
+  const scheduling: RunScheduling = {
+    firstTask: (run) => ({ runId: run.id, taskType: 'research.run', taskKey: `coordinator:${run.id}:1`, attempt: 1, input: { note: 'The first round.' } }),
+    dispatch: async (task) => {
+      dispatched.push(task);
+    },
+  };
+  return { scheduling, dispatched };
+}
 
 /** Creates a run of `OWNER` with the defaults of the request and the values of `patch`. */
 function create(r: Rig, patch: Record<string, unknown> = {}, ownerId: string = OWNER): Promise<RunSnapshot> {
@@ -346,6 +364,71 @@ function publishedParameter(name: 'Limit' | 'After'): Record<string, unknown> {
 }
 
 describe('the research service', () => {
+  test('the service seals the first classification with its plan', async () => {
+    const r = rig();
+    const run = await create(r);
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    const classification = { source: 'decision_provider', intent: 'lookup', complexity: 'simple', route: 'search_fast' } as const;
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN, classification });
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN, classification: { ...classification, intent: 'synthesis', complexity: 'complex' } });
+    expect((await storedRun(r, run.id)).configuration.intake).toEqual({ ...classification, initialBranches: 4, followUpTasks: 1 });
+
+    // A run that left its research seals no classification.
+    const ended = await create(r);
+    await r.service.advanceRun(ended.id, { to: 'researching' });
+    await r.service.stopResearch(ended.id, { reason: 'user_finalize' });
+    await r.service.setPlan(ended.id, { plan: TOLL_PLAN, classification });
+    expect((await storedRun(r, ended.id)).configuration.intake).toBeUndefined();
+  });
+
+  test('the store of the memory seals an intake once, and only while the run is in research', async () => {
+    const r = rig();
+    const run = await create(r);
+    const intake = { source: 'decision_provider', intent: 'lookup', complexity: 'simple', route: 'search_fast', initialBranches: 4, followUpTasks: 1 } as const;
+    const other = { ...intake, initialBranches: 6 };
+    const seal = (id: string, value: RunIntake) => r.store.transaction((tx) => tx.runs.sealIntake(id, value));
+    const intakeOf = async (id: string) => (await storedRun(r, id)).configuration.intake;
+    // A run that waits for its research does not get an intake.
+    await seal(run.id, intake);
+    expect(await intakeOf(run.id)).toBeUndefined();
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    await seal(run.id, intake);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    // The intake is sealed. A second call changes nothing, also while the run is still in research.
+    await seal(run.id, other);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    // A run that left its research does not get an intake, and a run without an intake does not get one after it.
+    await r.service.stopResearch(run.id, { reason: 'user_finalize' });
+    await seal(run.id, other);
+    expect(await intakeOf(run.id)).toEqual(intake);
+    const late = await create(r);
+    await r.service.advanceRun(late.id, { to: 'researching' });
+    await r.service.stopResearch(late.id, { reason: 'user_finalize' });
+    await seal(late.id, intake);
+    expect(await intakeOf(late.id)).toBeUndefined();
+  });
+
+  test('only a new claim batch schedules coverage reassessment and wakes the coordinator', async () => {
+    const r = rig();
+    const run = await create(r);
+    await r.service.advanceRun(run.id, { to: 'researching' });
+    await r.service.setPlan(run.id, { plan: TOLL_PLAN });
+    const first = await r.service.consolidateEvidence(run.id);
+    expect(first.ledger.coverage[0]?.state).toBe('missing');
+    const batch = batchOf(run.id, TOLL_BATCH);
+    await r.service.recordEvidence(run.id, { ...batch, part: 'sources', candidates: [] });
+    expect((await storedLedger(r, run.id)).pending).toBe(false);
+    // A batch with no new claim does not wake the coordinator of the run.
+    expect(insideLastTransaction(r.calls)).not.toContain('tasks.wake');
+    await r.service.recordEvidence(run.id, batch);
+    expect((await storedLedger(r, run.id)).pending).toBe(true);
+    // The batch of new claims wakes the coordinator in the same transaction. Its round reassesses the coverage.
+    expect(insideLastTransaction(r.calls)).toContain('tasks.wake');
+    expect((await r.service.consolidateEvidence(run.id)).ledger.coverage[0]?.state).toBe('covered');
+    await r.service.recordEvidence(run.id, { ...batch, part: 'repeated' });
+    expect((await storedLedger(r, run.id)).pending).toBe(false);
+  });
+
   describe('the capabilities of the deployment', () => {
     test('come from the run policy: the research model writes the default report, and each limit is the limit of its preset', async () => {
       expect(await rig().service.getCapabilities()).toEqual({
@@ -440,7 +523,7 @@ describe('the research service', () => {
         coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
         usage: {
           inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-          reportedCostUsd: 0, estimatedCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+          reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
         },
         topic: TOPIC,
         depth: 'quick',
@@ -552,6 +635,33 @@ describe('the research service', () => {
       expect([first.id, second.id]).toEqual(['run_001', 'run_002']);
       expect([first.createdAt, second.createdAt]).toEqual([AT, at(5)]);
     });
+
+    test('a snapshot of the new run that its schema refuses makes no run: the snapshot passes its schema before the commit', async () => {
+      // The cause is a ceiling of the deployment above the range of the integers of the contract. The admission of the
+      // run domain accepts the limit, and the schema of the snapshot refuses it.
+      const UNSAFE: DeploymentConfiguration = { ...CONFIGURATION, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } };
+      const { scheduling, dispatched } = recordingScheduling();
+      const cases: [name: string, options: { scheduling?: RunScheduling }][] = [
+        ['without scheduling', {}],
+        ['with scheduling', { scheduling }],
+      ];
+      for (const [name, options] of cases) {
+        const r = rig(UNSAFE, options);
+        const refusal = await refusalOf(() => create(r, { idempotencyKey: KEY }), name);
+        expect(refusal.code, name).toBe('internal_error');
+        expect(refusal.issues, name).toContainEqual(expect.objectContaining({ path: 'limits.maxWallClockMs', reason: 'too_big' }));
+        // The refusal leaves nothing in the store: no run, no first task of the coordinator, and no dispatch.
+        expect([await r.store.runs.find('run_001'), await r.store.tasks.listOpen(), dispatched], name).toEqual([null, [], []]);
+        // The key made no run. On a deployment with valid ceilings, the same request makes a new run on the same store.
+        const healthy = createResearchService({
+          store: r.store,
+          configuration: CONFIGURATION,
+          identity: { newRunId: () => 'run_healthy', now: () => AT },
+        });
+        const made = await healthy.createRun(OWNER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+        expect([made.id, made.status, made.limits.maxWallClockMs], name).toEqual(['run_healthy', 'queued', RESEARCH_MODE_PRESETS.fast.maxWallClockMs]);
+      }
+    });
   });
 
   describe('the idempotency key', () => {
@@ -575,6 +685,26 @@ describe('the research service', () => {
       r.tick();
       expect(await create(r, { idempotencyKey: KEY })).toEqual({ ...first, timings: { queued: 1_000 } });
       expect(idsOf(await r.service.listRuns(OWNER))).toEqual([first.id]);
+    });
+
+    test('with scheduling, a repeated request admits no task of the coordinator and dispatches nothing', async () => {
+      const input: CreateRunInput = { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY };
+      const { scheduling, dispatched } = recordingScheduling();
+      // The run of the first delivery has its task of the coordinator. The repeated request changes nothing.
+      const r = rig(CONFIGURATION, { scheduling });
+      const first = await r.service.createRun(OWNER, input);
+      r.tick();
+      expect(await r.service.createRun(OWNER, input)).toEqual({ ...first, timings: { queued: 1_000 } });
+      expect(r.calls.filter((call) => call === 'tasks.admit')).toHaveLength(1);
+      expect(dispatched.map((task) => task.runId)).toEqual([first.id]);
+      // The run of the first delivery has no task: a service without scheduling made it. The repeated request makes
+      // no task, and the reconciler of a worker gives the run its coordinator.
+      const alone = rig();
+      const withoutTask = await alone.service.createRun(OWNER, input);
+      alone.tick();
+      const later = createResearchService({ store: alone.store, configuration: CONFIGURATION, scheduling, identity: { newRunId: () => 'run_late', now: () => AT } });
+      expect(await later.createRun(OWNER, input)).toEqual({ ...withoutTask, timings: { queued: 1_000 } });
+      expect([await alone.store.tasks.listOpen(), dispatched.map((task) => task.runId)]).toEqual([[], [first.id]]);
     });
 
     test('a repeated request returns the run as it is now', async () => {
@@ -1045,6 +1175,38 @@ describe('the research service', () => {
       expect((await r.service.listRuns(OWNER)).runs).toEqual([completed]);
       expect(r.calls.slice(reads)).not.toContain('events.listAfter');
       expect(r.calls.slice(reads)).not.toContain('events.latest');
+    });
+
+    test('a run with an attempt that ended with an uncertain charge states that charge apart in its usage', async () => {
+      const attempts = new InMemoryProviderAttemptLedger();
+      const r = rig(CONFIGURATION, { usage: { summarize: async (id) => runUsageOf(await attempts.summarize(id)) } });
+      const { id } = await create(r);
+      const start = (reservationId: string) =>
+        attempts.startAttempt({
+          runId: id, taskId: 'task', traceId: 'trace', reservationId, provider: 'fixture', model: 'model',
+          operation: 'plan', startedAtMs: 1, deadlineMs: 100, timeoutMs: 99,
+          reservation: { costMicroUsd: 500, requests: 1 },
+        });
+      // This call ended before its request left the process. Its reservation is no charge.
+      const unsent = await start('unsent');
+      await attempts.finishAttempt(unsent.id, {
+        status: 'failed', endedAtMs: 2, charge: { kind: 'none', costMicroUsd: 0 },
+        error: { code: 'cancelled', message: 'The call was cancelled before its request.', sent: false, retryable: false },
+      });
+      // This call reached its provider, and the provider stated no charge. Its reservation is a charge that is not known.
+      const timeout = await start('timeout');
+      await attempts.finishAttempt(timeout.id, {
+        status: 'failed', endedAtMs: 3, charge: { kind: 'uncertain', costMicroUsd: 500 },
+        error: { code: 'timeout', message: 'The provider did not answer in time.', sent: true, retryable: true },
+      });
+
+      // The uncertain charge is in no other sum: the known charge and the pending reservations are zero.
+      expect((await r.service.getRun(OWNER, id)).usage).toEqual({
+        inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+        reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0.0005, pendingReservationCostUsd: 0,
+        sources: 0, models: { model: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } },
+      });
+      expect((await r.service.listRuns(OWNER)).runs[0]?.usage.uncertainCostUsd).toBe(0.0005);
     });
 
     test('a batch of events gives its last phase and its last stats to the snapshot, and two captures of one page count as one source', async () => {
@@ -3038,8 +3200,18 @@ describe('the research service', () => {
       // The status `synthesizing` is not in the input of `advanceRun`. The research starts from `researching`, the
       // request `to: 'researching'` selects that start, and the finalize action finds the runs that are in research.
       // The event `run.started` needs the status that the run has before its research starts.
+      // `recordEvidence`, `recordVerdicts` and `setPlan` wake the coordinator while the run is in research only.
       const statuses = [...useCases.matchAll(/'(queued|researching|synthesizing|verifying|completed|partial|failed|cancelled)'/g)].map((match) => match[1]);
-      expect(statuses).toEqual(['synthesizing', 'researching', 'researching', 'researching', 'queued']);
+      expect(statuses).toEqual([
+        'synthesizing',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'researching',
+        'queued',
+      ]);
       // No table of the transitions.
       expect(useCases).not.toMatch(/\bNEXT_STATUSES\b|\bcanTransition\b/);
     });

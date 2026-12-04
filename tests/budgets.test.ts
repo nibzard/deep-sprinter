@@ -252,7 +252,7 @@ test('a reservation that ended before its request counts no search, as a call th
   // The reservations of the two calls in flight are pending. No attempt names a model, so the usage has no model.
   expect((await openService().getRun('budget-owner', id)).usage).toEqual({
     inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-    reportedCostUsd: 0, estimatedCostUsd: 0, pendingReservationCostUsd: 0.0002, sources: 0, models: {},
+    reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0002, sources: 0, models: {},
   });
 });
 
@@ -401,6 +401,57 @@ test('after the research of the run ends, a search gets no reservation, and a se
   expect((await ledger.listAttempts(id)).map((attempt) => [attempt.reservationId, attempt.status])).toEqual([[inFlight.reservationId, 'pending']]);
   await ledger.releaseSearch(inFlight, inFlight.reservationId);
   expect((await ledger.listAttempts(id)).map((attempt) => [attempt.status, attempt.charge?.kind])).toEqual([['failed', 'none']]);
+});
+
+/** A fast run that is in verification. Its limit of spend is 36,000 micro-USD, and its reserve of verification is 13,000. */
+async function verifying(): Promise<string> {
+  const id = await researching();
+  await openService().stopResearch(id, { reason: 'sufficient' });
+  await openService().advanceRun(id, { to: 'verifying' });
+  return id;
+}
+
+/** Starts an attempt of `operation` that reserves `costMicroUsd`, with the ledger that enforces the budget. */
+const attemptOf = (context: CallContext, operation: 'judge' | 'analyze' | 'synthesize' | 'plan', costMicroUsd: number): Promise<ProviderAttempt> =>
+  store.providerAttempts.budgeted(Date.now).startAttempt({
+    ...context, provider: 'fixture', operation, startedAtMs: Date.now(), timeoutMs: 5_000,
+    reservation: { costMicroUsd, requests: 1 },
+  });
+
+test('a call of the decision provider in verification is admitted, the escalation to the research model is admitted, and a call of the research is refused', async () => {
+  const id = await verifying();
+  // The checks of the claims of the report spend the reserve of the verification. They protect no part of it after them.
+  const judge = await attemptOf(contextOf(id), 'judge', 1_000);
+  const escalation = await attemptOf(contextOf(id), 'analyze', 1_000);
+  expect([judge.status, escalation.status]).toEqual(['pending', 'pending']);
+  // A call of the research, as a plan, belongs to no verification. The ledger records no attempt.
+  const error = await refusalOf(() => attemptOf(contextOf(id), 'plan', 1_000));
+  expect([error.code, error.sent, error.detail]).toEqual(['provider_rejected', false, 'run_budget']);
+  expect((await store.providerAttempts.listAttempts(id)).map((attempt) => attempt.operation)).toEqual(['judge', 'analyze']);
+});
+
+test('the same call of the decision provider in a terminal status of the run is refused, and the ledger records no attempt', async () => {
+  const id = await verifying();
+  await openService().advanceRun(id, { to: 'failed', reason: 'The test ends the run.' });
+  const error = await refusalOf(() => attemptOf(contextOf(id), 'judge', 1_000));
+  expect([error.code, error.sent, error.detail]).toEqual(['provider_rejected', false, 'run_budget']);
+  expect(await store.providerAttempts.listAttempts(id)).toEqual([]);
+});
+
+test('a call of the verification that costs more than the spend left is refused, and a repair of the writer must leave the reserve of the verification whole', async () => {
+  // A check of 13,000 leaves 23,000 of the limit. A check of 24,000 costs more than that, and one of 23,000 is the last that fits.
+  const id = await verifying();
+  await attemptOf(contextOf(id), 'judge', 13_000);
+  const refused = await refusalOf(() => attemptOf(contextOf(id), 'judge', 24_000));
+  expect([refused.code, refused.detail]).toEqual(['provider_rejected', 'run_budget']);
+  expect((await attemptOf(contextOf(id), 'judge', 23_000)).status).toBe('pending');
+  expect(await refusalOf(() => attemptOf(contextOf(id), 'judge', 1))).toMatchObject({ detail: 'run_budget' });
+  // A new call of the writer is the repair of a statement that the checks found. It leaves the 13,000 of the reserve of the verification for the checks of its draft: a repair of 23,000 fits, and one of 24,000 does not.
+  const other = await verifying();
+  expect((await attemptOf(contextOf(other), 'synthesize', 23_000)).status).toBe('pending');
+  const late = await refusalOf(() => attemptOf(contextOf(other), 'synthesize', 24_000));
+  expect([late.code, late.detail]).toEqual(['provider_rejected', 'run_budget']);
+  expect((await store.providerAttempts.listAttempts(other)).map((attempt) => attempt.reservation.costMicroUsd)).toEqual([23_000]);
 });
 
 test('a reservation waits for the lock of the budget of its run', async () => {

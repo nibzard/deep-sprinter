@@ -1,5 +1,4 @@
 import { safeParseContract } from '../../service/validation/errors';
-import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
 import { createProviderCaller, type ProviderStated, type ProviderStreamSource } from '../call';
 import { ProviderError, type ProviderCallSite } from '../errors';
@@ -17,7 +16,7 @@ import {
   type GenerationRequest,
   type RefusedAnswer,
 } from '../generation';
-import { httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import { ApiKeySchema, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
 import { errorTextOf } from '../parallel/http';
 import { parseTextRequest } from '../requests';
 import type { ReservationAmounts, TokenUsage } from '../usage';
@@ -81,9 +80,6 @@ const PROVIDER = 'cerebras';
 const CONFIGURE_SITE = { provider: PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
 const EVENT_STREAM = 'text/event-stream';
 const TEXT_SITE = { provider: PROVIDER, operation: 'synthesize' } as const satisfies ProviderCallSite;
-// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a
-// space at an end, which would change the key.
-const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
 
 /**
  * The messages of an error and of the errors that it names as their cause. The caller of the ledger keeps only the
@@ -109,7 +105,7 @@ function describe(cause: unknown): string {
  * not retry: the scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasResearchModel {
-  const key = safeParseContract(API_KEY, options.apiKey);
+  const key = safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,

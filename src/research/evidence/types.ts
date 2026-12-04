@@ -43,13 +43,91 @@ export interface EvidencePassage {
   endOffset?: number;
 }
 
-/** The judgment of a model about one link, when a model made the link. */
+/**
+ * Where a judgment comes from. `decision_provider`: the decision provider of the deployment made it.
+ * `deterministic_filter`: a rule in code made it. `research_model`: the research model made it, after an escalation
+ * or after the decision provider failed. `skipped`: no one made it, so its label is the safe label and the judgment
+ * is uncertain.
+ */
+export type JudgmentSource = 'decision_provider' | 'deterministic_filter' | 'research_model' | 'skipped';
+
+/**
+ * The judgment of a judge about one link, when a judge made the link. The judge is the decision provider, a rule in
+ * code or the research model.
+ */
 export interface ClaimJudgment {
   providerId: string;
   modelId?: string;
   calibrationVersion?: string;
+  /** The strength that the judge stated for its label. A judgment signal: the status of a claim, its support and its rank read no score. */
   score?: number;
   reason?: string;
+  /** The relation that the judge chose. Absent when the judgment is not a verdict on the relation of a passage to a claim. */
+  label?: Relation;
+  /** The probability of each relation as the judge stated it. A judgment signal, and not a probability of truth: no rule reads it. */
+  probabilities?: Readonly<Record<Relation, number>>;
+  /** `true` when the strength of the judgment is below the threshold of its type, or when no calibrated threshold exists. */
+  uncertain?: boolean;
+  source?: JudgmentSource;
+}
+
+/** A verdict of a judge on the relation of one passage to one claim. */
+export interface RelationVerdict {
+  readonly kind: 'relation';
+  /** The claim in the form in which the ledger identifies it: its normalized text. */
+  readonly claim: string;
+  readonly passageId: Id;
+  readonly relation: Relation;
+  readonly judgment: ClaimJudgment;
+}
+
+/** A verdict of a judge on two statements that a cheap comparison found similar. */
+export interface DuplicateVerdict {
+  readonly kind: 'duplicate';
+  /** The two statements in their normalized form. */
+  readonly claims: readonly [string, string];
+  /** `duplicate`: the judge confirmed that the two statements make the same claim. `distinct`: they stay two claims. */
+  readonly label: 'duplicate' | 'distinct';
+  readonly judgment: ClaimJudgment;
+}
+
+/** A decision of a judge about one question: its label, its strength and whether it is uncertain. */
+export interface JudgmentDecision {
+  readonly label: string;
+  readonly score?: number;
+  readonly uncertain?: boolean;
+}
+
+/** What the code decides after the screening of a pivotal answer (spec.md §4.5). */
+export type AnswerEscalation = 'none' | 'research_model' | 'more_retrieval' | 'both';
+
+/** The screening of a pivotal claim: the relevance and the correctness are judged apart. */
+export interface AnswerVerdict {
+  readonly kind: 'answer';
+  /** The claim in its normalized form. */
+  readonly claim: string;
+  readonly questionId: Id;
+  /** `yes`: the claim addresses the required question. */
+  readonly relevance: JudgmentDecision;
+  /** `yes`: the evidence establishes that the claim is correct. */
+  readonly correctness: JudgmentDecision;
+  /** What the code decided after the screening, after the check by the research model when that check ran. */
+  readonly escalation: AnswerEscalation;
+  readonly judgment: ClaimJudgment;
+}
+
+/** A verdict as the judge states it, before the ledger accepts it. */
+export type VerdictInput = RelationVerdict | DuplicateVerdict | AnswerVerdict;
+
+/** A verdict that the ledger accepted. The ledger never changes it. */
+export type Verdict = VerdictInput & { readonly id: Id; readonly batchId: Id };
+
+/** What one verification task states in one step. */
+export interface VerdictBatch {
+  /** A batch that the ledger already applied changes nothing. */
+  id: Id;
+  runId: Id;
+  verdicts: VerdictInput[];
 }
 
 export interface ClaimEvidenceLink {
@@ -80,7 +158,7 @@ export interface ResearchClaim {
   /** The number of independent sources that support the claim (upstream `independentCorroboration`). The consolidation sets it on each claim that it makes. */
   independentCorroboration?: number;
   /** The contradiction groups that have this claim. The consolidation sets it on each claim that it makes. */
-  contradictionGroupIds?: Id[];
+  contradictionGroupIds: Id[];
 }
 
 /** A passage with the source snapshot that captured it. */
@@ -148,6 +226,12 @@ export interface ContradictionGroup {
     /** Passages of the group that contradict this claim. */
     contradictingPassageIds: Id[];
   }[];
+  /**
+   * Why the claims are a group: which passage supports and contradicts which claim, and how many of these relations
+   * have a verdict. The consolidation composes it from the links. The ledger keeps the claims apart and computes no
+   * average of them.
+   */
+  justification: string;
 }
 
 /** A part of the research question that the evidence does not settle at freeze. */
@@ -182,11 +266,13 @@ export interface ResearchDossier {
   structuredTables?: readonly StructuredTable[];
   derivedCalculations?: readonly DerivedCalculation[];
   /** The groups at the freeze. The freeze sets it on each dossier that it makes. */
-  contradictionGroups?: readonly ContradictionGroup[];
+  contradictionGroups: readonly ContradictionGroup[];
   unresolved: readonly UnresolvedItem[];
   coverage: readonly CoverageEntry[];
+  /** The verdicts at the freeze. The freeze sets it on each dossier that it makes. */
+  verdicts: readonly Verdict[];
   /** The citation index: `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`. The freeze sets it on each dossier that it makes. */
-  citations?: readonly Citation[];
+  citations: readonly Citation[];
   stopReason: DossierStopReason;
 }
 
@@ -323,8 +409,12 @@ export type EvidenceRejectionCode =
   | 'id_conflict'
   /** The passage quotes a source that is not in its batch or that the ledger rejected. */
   | 'unknown_source'
-  /** The evidence quotes no accepted passage of the batch. */
+  /** The evidence quotes no accepted passage of the batch, or a verdict names no stored passage. */
   | 'unknown_passage'
+  /** A verdict names no statement of the ledger, or states it in a form that is not its normalized text. */
+  | 'unknown_claim'
+  /** A verdict has a kind, a label, an escalation or a decision that no rule admits. */
+  | 'invalid_verdict'
   /** The quoted text does not occur in the captured content (spec.md §4.3). */
   | 'excerpt_not_found'
   /** The text between the offsets of a passage is not the text of the passage. */
@@ -386,9 +476,9 @@ export type SupportLevel = 'high' | 'medium' | 'low';
  * The evidence of one run as plain data. Each operation returns a new ledger and does not change its input.
  * The coordinator serializes the operations on the ledger of a run: only one operation runs at a time.
  *
- * Each record is frozen at runtime. The arrays `batchIds`, `sources`, `passages`, `candidates`, `links`, `claims`,
- * `contradictionGroups` and `cards` grow with the run and are read-only by their type only. The frozen dossier freezes
- * each array.
+ * Each record is frozen at runtime. The arrays `batchIds`, `sources`, `passages`, `candidates`, `verdicts`, `links`,
+ * `claims`, `contradictionGroups` and `cards` grow with the run and are read-only by their type only. The frozen
+ * dossier freezes each array.
  */
 export interface EvidenceLedger {
   readonly runId: Id;
@@ -400,12 +490,14 @@ export interface EvidenceLedger {
   readonly plan?: ResearchPlan;
   /** The identifiers of the batches that the ledger applied, in order. */
   readonly batchIds: readonly Id[];
-  /** `true` when a batch or a plan arrived after the last consolidation. */
+  /** `true` when a batch, a plan or a verdict arrived after the last consolidation. */
   readonly pending: boolean;
-  // The three arrays below are append-only (spec.md §4.3).
+  // The four arrays below are append-only (spec.md §4.3).
   readonly sources: readonly SourceSnapshot[];
   readonly passages: readonly EvidencePassage[];
   readonly candidates: readonly RecordedCandidate[];
+  /** The verdicts that the judges made, in the order in which the ledger accepted them. */
+  readonly verdicts: readonly Verdict[];
   // The values below are the result of the last consolidation.
   readonly claims: readonly ResearchClaim[];
   readonly links: readonly ClaimEvidenceLink[];
@@ -452,6 +544,19 @@ export type AppendBatchResult =
       /** `duplicate`: the ledger already applied a batch with this identifier. The ledger does not change. */
       readonly outcome: 'applied' | 'duplicate';
       readonly accepted: AcceptedCounts;
+      readonly rejected: readonly EvidenceRejection[];
+    }
+  | { readonly success: false; readonly error: EvidenceError };
+
+/** The result of a batch of verdicts. A value that the ledger already had counts as accepted. */
+export type RecordVerdictsResult =
+  | {
+      readonly success: true;
+      readonly ledger: EvidenceLedger;
+      /** `duplicate`: the ledger already applied a batch with this identifier. The ledger does not change. */
+      readonly outcome: 'applied' | 'duplicate';
+      /** The number of verdicts that the ledger accepted. */
+      readonly accepted: number;
       readonly rejected: readonly EvidenceRejection[];
     }
   | { readonly success: false; readonly error: EvidenceError };

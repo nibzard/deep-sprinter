@@ -1650,9 +1650,12 @@ describe('provider adapters', () => {
         snippet:
           'Retrieval adds $0.200 to the shared research subtotal of $0.396, so search and extraction are nearly half of the research cost of an illustrative Deep run.',
         publishedAt: '2026-11-20T09:00:00.000Z',
+        independenceGroup: 'cost-model',
       });
-      // A document without a publication date has no `publishedAt` member.
+      // A document without a publication date has no `publishedAt` member, and one without a group has no `independenceGroup` member.
       expect(Object.keys(results[4]).sort()).toEqual(['snippet', 'title', 'url']);
+      // The roundup is derivative reporting of the cost model, so it shares the group of the cost model.
+      expect(results.map((result) => result.independenceGroup)).toEqual(['cost-model', undefined, 'cost-model', undefined, undefined]);
       expect(await providers.search.search({ query: answerable, maxResults: 2 }, context())).toEqual(results.slice(0, 2));
       // Capital letters and stop words do not change a search.
       expect(await providers.search.search({ query: `  HOW   do ${answerable.toUpperCase()}  ` }, context())).toEqual(results);
@@ -2845,6 +2848,25 @@ describe('provider adapters', () => {
       expect(refused).toBeInstanceOf(ProviderError);
       expect([(refused as ProviderError).code, (refused as ProviderError).detail]).toEqual(['invalid_response', 'source.title']);
       expect((refused as ProviderError).message).toContain('The contract does not permit the source snapshot');
+    });
+
+    test('a title with U+0000 or with a lone surrogate gives the host of the link as the title, for each capture type', () => {
+      const base = { runId: RUN_ID, url: 'https://example.org/docs/a-page', retrievedAt: RETRIEVED_AT, provider: 'fixture' as const, content: 'Text.' };
+      // [the defect, the title]. A lone surrogate is written by its code unit, because the file must be well-formed.
+      const DEFECTS: readonly [string, string][] = [
+        ['U+0000', 'A title\u0000with a cut'],
+        ['a lone high surrogate', 'A title \ud800with a gap'],
+        ['a lone low surrogate', 'A title \udc00with a gap'],
+      ];
+      for (const captureType of ['search_excerpt', 'full_content'] as const) {
+        // A title that the store can keep stays as it is.
+        expect([captureType, createSourceSnapshot({ ...base, captureType, title: 'A title' }, SITE).title]).toEqual([captureType, 'A title']);
+        for (const [defect, title] of DEFECTS) {
+          const snapshot = createSourceSnapshot({ ...base, captureType, title }, SITE);
+          // The snapshot passes the contract and its title is the host of the link.
+          expect([captureType, defect, parseContract(SourceSnapshotSchema, snapshot).title]).toEqual([captureType, defect, 'example.org']);
+        }
+      }
     });
 
     test('a snapshot is plain data that passes the contract after JSON stores it', async () => {

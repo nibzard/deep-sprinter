@@ -40,10 +40,10 @@ export function citationIndexFor(sources: readonly SourceSnapshot[]): readonly C
  * Freezes the dossier of a run (spec.md §4.6, §6). The dossier is the complete immutable record of the evidence at
  * this moment. Its version is 1.
  *
- * A batch or a plan that the ledger did not consolidate yet is consolidated first. The events of the result publish
+ * A batch, a plan or a batch of verdicts that the ledger did not consolidate yet is consolidated first. The events of the result publish
  * the cards of that consolidation: the coordinator publishes them with the freeze.
  *
- * After the freeze, the ledger accepts no batch and no plan, and `consolidate` changes nothing. A late result cannot
+ * After the freeze, the ledger accepts no batch, no plan and no verdict, and `consolidate` changes nothing. A late result cannot
  * change the dossier (spec.md §4.6). A second call with the frozen ledger changes nothing and returns the same dossier.
  */
 export function freezeDossier(ledger: EvidenceLedger, input: FreezeInput): FreezeResult {
@@ -72,6 +72,7 @@ export function freezeDossier(ledger: EvidenceLedger, input: FreezeInput): Freez
     contradictionGroups: current.ledger.contradictionGroups,
     unresolved: current.ledger.unresolved,
     coverage: current.ledger.coverage,
+    verdicts: current.ledger.verdicts,
     citations: citationIndexFor(current.ledger.sources),
     stopReason: input.stopReason,
   });

@@ -91,6 +91,10 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--depth", choices=tuple(runner.MODES), default="quick", help="The depth of each run. `quick` is the Fast research mode.")
     bench.add_argument("--optimize-for", choices=runner.OPTIMIZE_FOR, default="balanced")
     bench.add_argument("--writer-mode", choices=runner.WRITER_MODES, default="default", help="The writer of the reports.")
+    bench.add_argument(
+        "--sota-writer-label",
+        help="With --writer-mode sota: the model that writes the reports. /v1/capabilities does not name the frontier writer, and a comparison needs the family of the writer.",
+    )
     bench.add_argument("--max-cost-usd", type=float, help="The cost limit of one run. The default is the ceiling of the preset.")
     bench.add_argument("--max-wall-clock-ms", type=int, help="The wall-clock limit of one run. The default is the ceiling of the preset.")
     bench.add_argument(
@@ -169,6 +173,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="BENCHMARK=NAME=DIR",
         help="A reference judge: its benchmark, its name and its directory with the verdict files <task id>.jsonl. Repeat the option for each reference.",
     )
+    agreement.add_argument(
+        "--tolerance",
+        type=float,
+        default=results.REGRADE_TOLERANCE,
+        help=f"The tolerance of the score of the judge against the score of a reference. The default is {results.REGRADE_TOLERANCE}, three points.",
+    )
     _task_options(agreement)
     agreement.add_argument("--output", type=Path, required=True)
     return parser
@@ -204,15 +214,15 @@ def conditions(values: list[str]) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
-def output_of(args, root=batch.DEFAULT_OUTPUT) -> tuple[Path, str | None]:
+def output_of(args, root=None) -> tuple[Path, str | None]:
     """
     The directory of the batch and the identifier that the batch gets. Without `--output`, the directory is new under
-    `root`, and its name is the identifier of the batch.
+    `root`, and its name is the identifier of the batch. `root` defaults to the default output of `bench`.
     """
     if args.output is not None:
         return args.output, None
     batch_id = batch.new_batch_id()
-    return root / batch_id, batch_id
+    return (root or batch.DEFAULT_OUTPUT) / batch_id, batch_id
 
 
 def judge_of(args):
@@ -255,6 +265,7 @@ def bench_command(args) -> int:
             depth=args.depth,
             optimize_for=args.optimize_for,
             writer_mode=args.writer_mode,
+            sota_writer_label=args.sota_writer_label,
             max_cost_usd=args.max_cost_usd,
             max_wall_clock_ms=args.max_wall_clock_ms,
             budget_usd=args.budget_usd,
@@ -270,12 +281,21 @@ def bench_command(args) -> int:
     return 0 if summary["ok"] else 1
 
 
-def judge_command(args, parser: argparse.ArgumentParser) -> int:
-    """ `judge`: the grading of stored reports. The exit status is 0 when each task is graded, and 1 when work is unfinished. """
+def report_defaults(parser: argparse.ArgumentParser) -> dict:
+    """ The defaults of the options of `judge` that go with `--reports`, as the parser states them. """
+    empty = parser.parse_args(["judge", "--batch", "-", "--judge", "-"])
+    return {name: getattr(empty, name) for name in REPORT_OPTIONS}
+
+
+def judge_command(args, defaults: dict) -> int:
+    """
+    `judge`: the grading of stored reports. The exit status is 0 when each task is graded, and 1 when work is
+    unfinished.
+    """
     if args.batch is not None:
-        for name in REPORT_OPTIONS:
-            if getattr(args, name) != parser.get_default(name):
-                raise ValueError(f"--{name.replace('_', '-')} goes with --reports. The record of the batch states it.")
+        stated = [f"--{name.replace('_', '-')}" for name in REPORT_OPTIONS if getattr(args, name) != defaults[name]]
+        if stated:
+            raise ValueError(f"{', '.join(stated)} go with --reports. The record of the batch states them.")
     registry = judges.Registry()
     judges.check_use(registry, args.judge, args.pilot)
     judge = judges.judge_of(args.judge, registry=registry)
@@ -358,7 +378,7 @@ def main(argv=None):
         if args.command == "bench-legacy":
             return legacy_command(args)
         if args.command == "judge":
-            return judge_command(args, parser)
+            return judge_command(args, report_defaults(parser))
         if args.command == "score-modegolden":
             result = score_reports(args.reports, args.key)
         elif args.command == "select-heldout":
@@ -373,7 +393,9 @@ def main(argv=None):
                 print(line)
         elif args.command == "agreement":
             scores = results.score_batch(args.batch, judge=args.judge, manifest=args.manifest, cache=args.cache, limit=args.limit)
-            result = results.agreement_batch(scores, references(args.reference))
+            result = results.agreement_batch(scores, references(args.reference), results.tasks_of(args.batch, args.manifest, args.cache, args.limit), tolerance=args.tolerance)
+            for line in results.agreement_lines(result):
+                print(line)
         else:
             fetch_datasets(args.manifest, args.cache)
             return

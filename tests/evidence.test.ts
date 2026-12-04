@@ -78,6 +78,11 @@ type _DossierStopReason = ExpectTrue<SameType<ResearchDossier['stopReason'], Dos
 type _FreezeInputStopReason = ExpectTrue<SameType<FreezeInput['stopReason'], DossierStopReason>>;
 // A dossier publishes each stop reason of a run except `low_expected_value` (spec.md §6).
 type _DossierStopReasons = ExpectTrue<SameType<DossierStopReason, Exclude<StopReason, 'low_expected_value'>>>;
+// The contradiction groups of a claim, and the groups and the citation index of a dossier are required (spec.md §6).
+type IsRequired<Members> = {} extends Members ? false : true;
+type _ClaimGroupsRequired = ExpectTrue<IsRequired<Pick<ResearchClaim, 'contradictionGroupIds'>>>;
+type _DossierGroupsRequired = ExpectTrue<IsRequired<Pick<ResearchDossier, 'contradictionGroups'>>>;
+type _DossierCitationsRequired = ExpectTrue<IsRequired<Pick<ResearchDossier, 'citations'>>>;
 
 const RUN = 'run_bridge_toll';
 const QUESTION = 'What does it cost to cross the Golden Gate Bridge?';
@@ -1830,11 +1835,16 @@ describe('status, independence and support: the rules of the upstream ledger', (
   test('the independence key of a passage changes at 40 characters, and it ignores case, whitespace and `www.`', () => {
     const forty = 'a'.repeat(40);
     const fortyOne = 'a'.repeat(41);
-    expect(independenceKey('https://www.example.org/a?x=1', forty)).toBe('host:example.org');
-    expect(independenceKey('https://www.example.org/a?x=1', fortyOne)).toBe(`excerpt:${fortyOne}`);
-    expect(independenceKey('https://www.EXAMPLE.org:443/a', `  ${forty}  `)).toBe('host:example.org');
+    expect(independenceKey({ canonicalUrl: 'https://www.example.org/a?x=1' }, forty)).toBe('host:example.org');
+    expect(independenceKey({ canonicalUrl: 'https://www.example.org/a?x=1' }, fortyOne)).toBe(`excerpt:${fortyOne}`);
+    expect(independenceKey({ canonicalUrl: 'https://www.EXAMPLE.org:443/a' }, `  ${forty}  `)).toBe('host:example.org');
     const copied = 'The toll for a two-axle vehicle is $9.75.';
-    expect(independenceKey('https://a.org/1', ` ${copied}`)).toBe(independenceKey('https://b.org/2', copied.toLowerCase()));
+    expect(independenceKey({ canonicalUrl: 'https://a.org/1' }, ` ${copied}`)).toBe(
+      independenceKey({ canonicalUrl: 'https://b.org/2' }, copied.toLowerCase()),
+    );
+    // A source that states an independence group belongs to that group on each host.
+    expect(independenceKey({ canonicalUrl: 'https://a.org/1', independenceGroup: 'district' }, forty)).toBe('group:district');
+    expect(independenceKey({ canonicalUrl: 'https://b.org/2', independenceGroup: 'district' }, fortyOne)).toBe('group:district');
     expect(independentCorroboration([], new Map())).toBe(0);
   });
 
@@ -1890,6 +1900,11 @@ describe('status, independence and support: the rules of the upstream ledger', (
   });
 });
 
+/** The justification of a group of which no relation has a verdict. `parts` states each passage of the group. */
+function noVerdict(parts: readonly string[]): string {
+  return `${parts.join(' ')} No verdict states these relations. The claims stay apart: the ledger computes no average.`;
+}
+
 describe('contradictions: acceptance 4', () => {
   test('incompatible claims get one contradiction group, and the ledger does not average them', () => {
     const ledger = commit(newLedger(), CONFLICT).ledger;
@@ -1906,6 +1921,7 @@ describe('contradictions: acceptance 4', () => {
           { claimId: 'claim-1', supportingPassageIds: ['passage-1'], contradictingPassageIds: [] },
           { claimId: 'claim-2', supportingPassageIds: [], contradictingPassageIds: ['passage-1'] },
         ],
+        justification: noVerdict([`S1 supports "${TOLL_CLAIM}" and contradicts "${LOW_TOLL_CLAIM}".`]),
       },
     ]);
     expect(ledger.claims.map((claim) => claim.contradictionGroupIds)).toEqual([['contradiction-1'], ['contradiction-1']]);
@@ -1926,6 +1942,7 @@ describe('contradictions: acceptance 4', () => {
           { claimId: 'claim-1', supportingPassageIds: ['passage-1'], contradictingPassageIds: [] },
           { claimId: 'claim-2', supportingPassageIds: [], contradictingPassageIds: ['passage-1'] },
         ],
+        justification: noVerdict([`S1 supports "${TOLL_CLAIM}" and contradicts "${LOW_TOLL_CLAIM}".`]),
       },
     ]);
     expect(ledger.cards.find((card) => card.id === 'finding-2')).toMatchObject({ status: 'contested', visual: { kind: 'uncertainty' }, version: 1 });
@@ -1955,6 +1972,10 @@ describe('contradictions: acceptance 4', () => {
           { claimId: 'claim-2', supportingPassageIds: ['passage-2'], contradictingPassageIds: ['passage-1'] },
           { claimId: 'claim-3', supportingPassageIds: [], contradictingPassageIds: ['passage-2'] },
         ],
+        justification: noVerdict([
+          `S1 supports "${TOLL_CLAIM}" and contradicts "${LOW_TOLL_CLAIM}".`,
+          `S2 supports "${LOW_TOLL_CLAIM}" and contradicts "The Golden Gate Bridge toll for a two-axle vehicle is $6.".`,
+        ]),
       },
     ]);
   });
@@ -2974,6 +2995,7 @@ describe('freeze: acceptance 8', () => {
       contradictionGroups: [],
       unresolved: [],
       coverage: [{ requiredQuestionId: 'q_toll', state: 'covered', claimIds: ['claim-1'] }],
+      verdicts: [],
       citations: [
         { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL },
         { citationId: 'S2', sourceId: 'src_news', title: 'Bay News: the toll in 2026', url: NEWS_URL },
@@ -3080,7 +3102,7 @@ describe('freeze: acceptance 8', () => {
     expect(ledger.links[0]).toMatchObject({ candidateIds: ['candidate-1'] });
     const result = freezeDossier(ledger, FREEZE);
     if (!result.success) throw new Error(result.error.message);
-    // The types permit an absent member. A dossier that the freeze makes has each member.
+    expect(result.dossier.claims[0]).toMatchObject({ contradictionGroupIds: [] });
     expect(result.dossier.contradictionGroups).toEqual([]);
     expect(result.dossier.citations).toEqual([{ citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL }]);
   });
@@ -3092,7 +3114,7 @@ describe('citations: acceptance 9', () => {
   const citationsOf = (ledger: EvidenceLedger) => {
     const result = freezeDossier(ledger, { frozenAt: FROZEN_AT, stopReason: 'sufficient' });
     if (!result.success) throw new Error(result.error.message);
-    return result.dossier.citations ?? [];
+    return result.dossier.citations;
   };
 
   test('the citation index numbers the sources from 1 in their order, and no code can change the result', () => {

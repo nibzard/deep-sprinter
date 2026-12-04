@@ -45,6 +45,8 @@ const API_KEY = 'secret-key-1';
 const HEARTBEAT = ': heartbeat\n\n';
 /** Short times of the stream, so that each test is quick. The times of a deployment are in `STREAM_TIMING`. */
 const FAST: StreamTiming = { pollMs: 5, batchMs: 40, heartbeatMs: 150 };
+/** The times `FAST` with a heartbeat that no test of this file waits for. A test that deletes a run then proves that no write came after the delete. */
+const NO_HEARTBEAT: StreamTiming = { ...FAST, heartbeatMs: 60_000 };
 /** `Bun.serve` ends a request after 10 seconds without output. Each read of a socket stays far below that time. */
 const READ_LIMIT_MS = 3_000;
 const CONFIGURATION: DeploymentConfiguration = {
@@ -65,11 +67,12 @@ interface Rig {
   call(method: string, path: string, init?: RequestInit): Promise<Response>;
 }
 
+/** The counters of this file. Each key of idempotency and each id of a run is unique in the file, because the tests on PostgreSQL share one store. */
 let keys = 0;
+let runs = 0;
 
 function rig(options: { apiKey?: string | null; store?: RunStore; stream?: StreamTiming } = {}): Rig {
   const store = options.store ?? InMemoryRunStore.open({ now: () => AT });
-  let runs = 0;
   const service = createResearchService({
     store,
     configuration: CONFIGURATION,
@@ -317,6 +320,45 @@ async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, enough
   return text;
 }
 
+/** The levels of the console that a stream can write at its end. */
+type Level = 'info' | 'warn' | 'error';
+
+/**
+ * The three levels of the console, silenced for one test. `lines` gives the calls of one level. `restore` gives the
+ * console its methods again. A test that ended at its time limit left its spies on the console: Bun gives the same
+ * spies again, so each one starts with no call.
+ */
+function captureLog(): { lines(level: Level): unknown[][]; restore(): void } {
+  const spies = { info: spyOn(console, 'info'), warn: spyOn(console, 'warn'), error: spyOn(console, 'error') };
+  for (const spy of Object.values(spies)) {
+    spy.mockClear();
+    spy.mockImplementation(() => undefined);
+  }
+  return {
+    lines: (level) => spies[level].mock.calls,
+    restore: () => {
+      for (const spy of Object.values(spies)) spy.mockRestore();
+    },
+  };
+}
+
+/**
+ * The calls of one level as lines of text. Each call has one argument, and the argument is one line: a call with an
+ * error object fails here, and a call with a text of more than one line fails here too.
+ */
+function linesOf(calls: readonly (readonly unknown[])[]): string[] {
+  return calls.map((call) => {
+    expect(call).toHaveLength(1);
+    expect(typeof call[0]).toBe('string');
+    const line = call[0] as string;
+    expect(line).not.toContain('\n');
+    return line;
+  });
+}
+
+/** The line at the level `info` for the end of a stream after a delete of the run `runId`. */
+const deletedRunLine = (runId: string): string => `Event stream ended: the run "${runId}" does not exist.`;
+
 /** A client on a raw socket. It takes no data until `resume` reads the response to its end. */
 function pausedClient(port: number, path: string): { resume(): Promise<string> } {
   const socket = net.connect({ host: '127.0.0.1', port });
@@ -401,24 +443,31 @@ const stateOf = (run: ApiResearchRun): State => ({
 });
 
 describe('the stream of a run', () => {
-  test('answers 404 not_found at once for an unknown run and for the run of another owner, and it reads no event', async () => {
+  test('answers 404 not_found at once for an unknown run and for the run of another owner, and it reads no event and logs no line', async () => {
     const r = rig();
     await started(r);
     const foreign = await newRun(r, OTHER);
-    const answers: [string, Response][] = [];
-    // A stream that waited for an event would give no answer in this time.
-    for (const runId of ['run_unknown', foreign]) {
-      const answer = await Promise.race([r.call('GET', streamPath(runId)), Bun.sleep(2_000)]);
-      if (!(answer instanceof Response)) throw new Error(`The stream of ${runId} gave no answer in 2 seconds.`);
-      answers.push([runId, answer]);
-    }
+    const log = captureLog();
+    try {
+      const answers: [string, Response][] = [];
+      // A stream that waited for an event would give no answer in this time.
+      for (const runId of ['run_unknown', foreign]) {
+        const answer = await Promise.race([r.call('GET', streamPath(runId)), Bun.sleep(2_000)]);
+        if (!(answer instanceof Response)) throw new Error(`The stream of ${runId} gave no answer in 2 seconds.`);
+        answers.push([runId, answer]);
+      }
 
-    for (const [runId, response] of answers) {
-      expect([runId, response.status, response.headers.get('Content-Type')]).toEqual([runId, 404, PROBLEM_MEDIA_TYPE]);
-      expect([response.status, (await response.json()).type], runId).toEqual([404, `${PROBLEM_TYPE}/not_found`]);
+      for (const [runId, response] of answers) {
+        expect([runId, response.status, response.headers.get('Content-Type')]).toEqual([runId, 404, PROBLEM_MEDIA_TYPE]);
+        expect([response.status, (await response.json()).type], runId).toEqual([404, `${PROBLEM_TYPE}/not_found`]);
+      }
+      // The API read each run before it opened a stream, and it read no event.
+      expect(r.calls).toEqual(['getRun', 'getRun']);
+      // No stream opened, so no stream ended: the log of the API has no line for the two answers.
+      expect([log.lines('info'), log.lines('warn'), log.lines('error')]).toEqual([[], [], []]);
+    } finally {
+      log.restore();
     }
-    // The API read each run before it opened a stream, and it read no event.
-    expect(r.calls).toEqual(['getRun', 'getRun']);
   });
 
   test('answers 200 with the media type of a stream, no cache and no proxy buffer, and a heartbeat is its first write', async () => {
@@ -654,6 +703,27 @@ describe('the replay of a stream', () => {
     const ended = await r.call('GET', `${streamPath(runId)}?after=${log.at(-1)!.id}`);
     expect(await ended.text()).toBe(HEARTBEAT);
   });
+
+  test('ends when a client deletes the run before the client takes the replay: the client gets the heartbeat only, and the log has one line at the level info', async () => {
+    const r = rig({ stream: NO_HEARTBEAT });
+    const runId = await started(r);
+    await r.service.publishEvents(runId, logOf(250));
+    const log = captureLog();
+    try {
+      const stream = new StreamReader(await r.call('GET', streamPath(runId)));
+      // The stream keeps its heartbeat for the client. The client takes no write, so the stream reads no page.
+      await Bun.sleep(FAST.pollMs * 10);
+      expect([pageReads(r), stream.taken.length]).toEqual([0, 0]);
+
+      // The run is gone before the replay starts. The client takes the heartbeat, and then the stream ends.
+      await r.service.deleteRun(CALLER, runId);
+      expect(await stream.end()).toBe(HEARTBEAT);
+      expect(linesOf(log.lines('info'))).toEqual([deletedRunLine(runId)]);
+      expect([log.lines('warn'), log.lines('error')]).toEqual([[], []]);
+    } finally {
+      log.restore();
+    }
+  });
 });
 
 describe('the snapshot of a run and its stream', () => {
@@ -836,7 +906,7 @@ describe('the live stream', () => {
     expect(draftOf(reconnected.frames.map(({ event }) => event), 2)).toEqual({ success: true, value: text });
   });
 
-  test('ends with no error on the wire when the store fails after the first write, writes one error log, and a new connection replays', async () => {
+  test('ends with no error on the wire when the store fails after the first write, writes one error log and no line at info, and a new connection replays', async () => {
     const r = rig();
     const runId = await started(r);
     const holder: { listEvents?: ResearchService['listEvents'] } = {};
@@ -848,7 +918,7 @@ describe('the live stream', () => {
         listEvents: (...args: Parameters<ResearchService['listEvents']>) => (holder.listEvents ?? r.service.listEvents.bind(r.service))(...args),
       }),
     });
-    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = captureLog();
     try {
       const stream = new StreamReader(await api(new Request(`${ORIGIN}${streamPath(runId)}`)));
       expect([await stream.take(), ids(await stream.events())]).toEqual([HEARTBEAT, [1]]);
@@ -857,7 +927,9 @@ describe('the live stream', () => {
       };
       // The next read of the store fails. The stream ends, and the client sees no error frame.
       expect(await stream.take()).toBeNull();
-      expect(logged.mock.calls).toEqual([['Event stream ended by an error', expect.any(ServiceError)]]);
+      // The error is no result of a delete. It keeps the level `error`, and the log gets the error itself.
+      expect(log.lines('error')).toEqual([['Event stream ended by an error', expect.any(ServiceError)]]);
+      expect([linesOf(log.lines('info')), log.lines('warn')]).toEqual([[], []]);
 
       // The store answers again. The client connects again, and it receives the event of the time without a stream.
       holder.listEvents = undefined;
@@ -866,22 +938,75 @@ describe('the live stream', () => {
       expect([await again.take(), ids(await again.events())]).toEqual([HEARTBEAT, [1, 2]]);
       await again.cancel();
     } finally {
-      logged.mockRestore();
+      log.restore();
     }
   });
 
-  test('ends when a client deletes the run while the stream is open', async () => {
+  test('keeps the level error for each other error of a read: the log gets the error itself, and it has no line at info', async () => {
     const r = rig();
     const runId = await started(r);
-    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    const failures: [label: string, error: Error][] = [
+      ['a refusal of the service with another code', new ServiceError('unavailable', 'The event log is unavailable.')],
+      ['an error that has no type of the service', new TypeError('Cannot read properties of undefined (reading "payload")')],
+    ];
+    for (const [label, failure] of failures) {
+      let failing = false;
+      const api = createApiHandler({
+        apiKey: null,
+        environment: 'test',
+        stream: FAST,
+        service: patched(r.service, {
+          listEvents: async (...args: Parameters<ResearchService['listEvents']>) => {
+            if (failing) throw failure;
+            return r.service.listEvents(...args);
+          },
+        }),
+      });
+      const log = captureLog();
+      try {
+        const stream = new StreamReader(await api(new Request(`${ORIGIN}${streamPath(runId)}`)));
+        expect([await stream.take(), ids(await stream.events())]).toEqual([HEARTBEAT, [1]]);
+        failing = true;
+
+        // The stream ends with no error frame, and the one line of the log is at the level `error` with the error.
+        expect(await stream.take(), label).toBeNull();
+        expect(log.lines('error'), label).toHaveLength(1);
+        const [message, logged] = log.lines('error')[0]!;
+        expect([message, logged === failure], label).toEqual(['Event stream ended by an error', true]);
+        expect([linesOf(log.lines('info')), log.lines('warn')], label).toEqual([[], []]);
+      } finally {
+        log.restore();
+      }
+    }
+  });
+
+  test('ends when a client deletes the run while three clients read its stream: each stream gives no byte after the delete, and each one writes one line at the level info', async () => {
+    const r = rig({ stream: NO_HEARTBEAT });
+    const runId = await started(r);
+    const log = captureLog();
     try {
-      const stream = new StreamReader(await r.call('GET', streamPath(runId)));
-      expect(ids(await stream.events())).toEqual([1]);
+      const streams = await Promise.all(Array.from({ length: 3 }, async () => new StreamReader(await r.call('GET', streamPath(runId)))));
+      for (const stream of streams) expect(ids(await stream.events())).toEqual([1]);
+      const read = streams.map((stream) => stream.taken.join(''));
+
       await r.service.deleteRun(CALLER, runId);
-      expect(await stream.take()).toBeNull();
-      expect(logged.mock.calls.map(([message]) => message)).toEqual(['Event stream ended by an error']);
+      // Each stream ends with no error frame and with no write after the delete: that end is the result of the delete.
+      for (const [index, stream] of streams.entries()) {
+        expect(await stream.take()).toBeNull();
+        expect(stream.taken.join('')).toBe(read[index]);
+      }
+
+      // One line for each stream at the level `info`. Each call has one argument of one line, so the log has no
+      // error object and no stack trace. The line names the run and the reason.
+      expect(linesOf(log.lines('info'))).toEqual([deletedRunLine(runId), deletedRunLine(runId), deletedRunLine(runId)]);
+      expect([log.lines('warn'), log.lines('error')]).toEqual([[], []]);
+
+      // The streams ended, so no read and no second line for a stream follow.
+      await Bun.sleep(FAST.pollMs * 20);
+      expect(linesOf(log.lines('info'))).toHaveLength(3);
+      expect([log.lines('warn'), log.lines('error')]).toEqual([[], []]);
     } finally {
-      logged.mockRestore();
+      log.restore();
     }
   });
 });
@@ -1028,7 +1153,7 @@ describe('the stream over a socket', () => {
         }),
       }),
     );
-    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = captureLog();
     try {
       const reader = (await fetch(`${server.origin}${streamPath(runId)}`)).body!.getReader();
       const head = await readUntil(reader, (text) => parse(text).frames.length >= 1);
@@ -1038,9 +1163,32 @@ describe('the stream over a socket', () => {
       // The store fails at its next read. The response ends after the writes that left: no error frame is on the wire.
       const { frames, heartbeats } = parse(head + (await readToEnd(reader)));
       expect([ids(frames), heartbeats]).toEqual([[1], 1]);
-      expect(logged.mock.calls.map(([message]) => message)).toEqual(['Event stream ended by an error']);
+      // The error is no result of a delete: the one line is at the level `error`, with the error.
+      expect(log.lines('error')).toEqual([['Event stream ended by an error', expect.any(ServiceError)]]);
+      expect([linesOf(log.lines('info')), log.lines('warn')]).toEqual([[], []]);
     } finally {
-      logged.mockRestore();
+      log.restore();
+      server.stop();
+    }
+  });
+
+  test('ends the response when a client deletes the run: the client sees the end of the stream with no error frame, and the server writes one line at info and no error', async () => {
+    const r = rig();
+    const runId = await started(r);
+    const server = serve(createApiHandler({ apiKey: null, environment: 'test', service: r.service, stream: NO_HEARTBEAT }));
+    const log = captureLog();
+    try {
+      const reader = (await fetch(`${server.origin}${streamPath(runId)}`)).body!.getReader();
+      const head = await readUntil(reader, (text) => parse(text).frames.length >= 1);
+      await r.service.deleteRun(CALLER, runId);
+      // The response ends after the writes that left: no error frame and no other write is on the wire.
+      const { frames, heartbeats } = parse(head + (await readToEnd(reader)));
+      expect([ids(frames), heartbeats]).toEqual([[1], 1]);
+      // The end is the result of the delete: one line at the level `info`, and no line at `warn` or at `error`.
+      expect(linesOf(log.lines('info'))).toEqual([deletedRunLine(runId)]);
+      expect([log.lines('warn'), log.lines('error')]).toEqual([[], []]);
+    } finally {
+      log.restore();
       server.stop();
     }
   });
@@ -1128,5 +1276,25 @@ describe('the stream on PostgreSQL', () => {
     const again = reconnected.frames.map(({ event }) => event);
     expect(ids(again)).toEqual(ids(ended.slice(before + 1)));
     expect(reassembleDraft(1, deltasOf(again) as ReportChunk[])).toEqual({ success: true, value: text });
+  }, limitFor(0));
+
+  test('ends when a client deletes the run while the stream is open: the log has one line at the level info and no error', async () => {
+    const r = rig({ store: PostgresRunStore.open(pool), stream: NO_HEARTBEAT });
+    const runId = await started(r);
+    const log = captureLog();
+    try {
+      const stream = new StreamReader(await r.call('GET', streamPath(runId)));
+      expect(ids(await stream.events())).toEqual([1]);
+      await r.service.deleteRun(CALLER, runId);
+
+      // The stream ends with no write after the delete. The store of a deployment refuses the next read with
+      // `not_found`, as the store in the memory does. So the log has one line at the level `info`.
+      expect(await stream.take()).toBeNull();
+      expect(linesOf(log.lines('info'))).toEqual([deletedRunLine(runId)]);
+      expect([log.lines('warn'), log.lines('error')]).toEqual([[], []]);
+      await expect(r.service.getRun(CALLER, runId)).rejects.toMatchObject({ code: 'not_found' });
+    } finally {
+      log.restore();
+    }
   }, limitFor(0));
 });

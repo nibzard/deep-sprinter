@@ -9,13 +9,15 @@ import type {
   PassageInput,
   SourceCapture,
   SourceSnapshot,
+  VerdictInput,
 } from '../research/evidence/index';
-import type { ReportArtifact, ReportDraft, VerificationStatus } from '../research/reports/index';
+import type { ClaimPass, ReportArtifact, ReportDraft, UnsupportedClaim, VerificationStatus } from '../research/reports/index';
 import type {
   ApiDepth,
   DossierStopReason,
   Id,
   ISODateTime,
+  IntakeClassification,
   MassivelyParallelHarness,
   OptimizeFor,
   ResearchPlan,
@@ -54,7 +56,10 @@ export interface RunTokenUsage {
 
 export interface RunUsage extends RunTokenUsage {
   reportedCostUsd: number;
+  /** The known charge of the run: `reportedCostUsd` and the charges that are only estimated. */
   estimatedCostUsd: number;
+  /** The reservation of the calls that reached a provider and stated no charge. The budget of the run counts it. */
+  uncertainCostUsd: number;
   pendingReservationCostUsd: number;
   sources: number;
   models: Record<string, RunTokenUsage>;
@@ -220,8 +225,28 @@ export interface RecordedEvidence {
   rejected: readonly EvidenceRejection[];
 }
 
+/** What one verification task sends: the verdicts that judges made on the claims of the run (spec.md §4.5). */
+export interface RecordVerdictsInput {
+  /**
+   * The key of the verification task that made the verdicts. It is unique in the run. It is the identifier of the
+   * batch of verdicts, so a second delivery of the task changes nothing.
+   */
+  taskKey: string;
+  verdicts: VerdictInput[];
+}
+
+export interface RecordedVerdicts {
+  /** `duplicate`: the ledger applied a batch of verdicts with the identifier before. The ledger does not change. */
+  outcome: 'applied' | 'duplicate';
+  /** The number of verdicts that the ledger accepted. */
+  accepted: number;
+  /** Each verdict that the ledger did not accept, with its location and its code. */
+  rejected: readonly EvidenceRejection[];
+}
+
 export interface SetPlanInput {
   plan: ResearchPlan;
+  classification?: IntakeClassification;
 }
 
 export interface PlanUpdate {
@@ -271,6 +296,20 @@ export interface WriterReportInput {
   artifact: ReportArtifact;
 }
 
+/** The result of the pass of the claims of a draft, for the verification of the report. */
+export interface ClaimPassInput {
+  /** The version of the draft that the pass read. */
+  version: number;
+  /** The text of the draft with the controlled patches of the pass. It is the text of the draft when the pass patched nothing. */
+  text: string;
+  /** The claims that the pass found, for the section of the caveats of the report. */
+  unsupported: readonly UnsupportedClaim[];
+  /** The judgment of each statement that the pass checked, and the latency of the pass. */
+  claims: ClaimPass;
+  /** The record of the task that did the pass. It names the record when the report gets a new version. */
+  taskKey: string;
+}
+
 /**
  * The operations of the coordinator and of the workers (spec.md §9: "Workers use application operations for task
  * completion, evidence freeze and report verification"). They have no owner, because the worker acts for the system.
@@ -295,6 +334,11 @@ export interface ResearchOperations {
   stopResearch(runId: Id, input: StopResearchInput): Promise<ResearchRun>;
   /** Records the evidence of one branch task. A rejection of one value does not reject the batch. */
   recordEvidence(runId: Id, input: RecordEvidenceInput): Promise<RecordedEvidence>;
+  /**
+   * Records the verdicts of one verification task: the relation of a passage to a claim, the comparison of two
+   * statements, and the screening of a pivotal claim. A rejection of one verdict does not reject the batch.
+   */
+  recordVerdicts(runId: Id, input: RecordVerdictsInput): Promise<RecordedVerdicts>;
   setPlan(runId: Id, input: SetPlanInput): Promise<PlanUpdate>;
   /** Consolidates the ledger and publishes the card events with the ledger in one transaction. */
   consolidateEvidence(runId: Id): Promise<ConsolidationResult>;
@@ -353,8 +397,14 @@ export interface ResearchOperations {
    * Checks the citations of the latest draft against the frozen dossier, builds the report artifact and stores it with
    * its event `report.completed`, in one transaction. A draft that already has the report of its version gives that
    * report, so a second delivery changes nothing.
+   *
+   * With `input`, the pass of the claims of `research.verify` ended: the result goes with the draft of its version. A
+   * draft that has no report gets the artifact of its version. When the pass changes the text or the verification
+   * status of a report that exists, the report gets a new version: `report.started` names it, its chunks and its
+   * `report.completed` follow. It refuses with `conflict` (`path` is `LATE_DELIVERY`) when the record of the task
+   * ended, and with `conflict` when the draft of `input.version` is no longer the latest draft.
    */
-  verifyReport(runId: Id): Promise<ReportArtifact>;
+  verifyReport(runId: Id, input?: ClaimPassInput): Promise<ReportArtifact>;
 }
 
 export {

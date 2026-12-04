@@ -23,6 +23,7 @@ import {
   failByLimit,
   finalizationDeadlineOf,
   finalizationReserveOf,
+  intakeOf,
   isRunStopReason,
   isTerminalStatus,
   mapDepthToResearchMode,
@@ -50,6 +51,19 @@ import {
   type StopReason,
 } from '../src/research/runs/index';
 import { capabilitiesFixture } from './fixtures/contracts';
+
+test('intake sets breadth and follow-up limits for both modes', () => {
+  const simple = { source: 'deterministic_filter', intent: 'lookup', complexity: 'simple', route: 'search_fast' } as const;
+  const complex = { ...simple, intent: 'synthesis', complexity: 'complex' } as const;
+  for (const [depth, min, max] of [['quick', 4, 8], ['deep', 12, 24]] as const) {
+    const run = admit(request({ depth }));
+    expect(intakeOf(run, simple).initialBranches).toBe(min);
+    expect(intakeOf(run, complex).initialBranches).toBe(max);
+    expect(intakeOf(run, simple).followUpTasks).toBeLessThan(intakeOf(run, complex).followUpTasks);
+  }
+  const limited = admit(request({ harness: harness({ maxBranches: 2, maxSearchRequests: 2 }) }));
+  expect(intakeOf(limited, complex)).toMatchObject({ initialBranches: 1, followUpTasks: 1 });
+});
 
 // `bun run typecheck` fails when a type of the run domain drifts apart from a type of this file.
 type ExpectTrue<Check extends true> = Check;
@@ -1368,7 +1382,7 @@ describe('module boundary', () => {
     const imports = files.flatMap((file) =>
       [...readFileSync(join(dir, file), 'utf8').matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)].map((match) => [file, match[1]] as const),
     );
-    expect(files.sort()).toEqual(['admission.ts', 'fallback.ts', 'index.ts', 'lifecycle.ts', 'presets.ts', 'queries.ts', 'types.ts']);
+    expect(files.sort()).toEqual(['admission.ts', 'fallback.ts', 'index.ts', 'intake.ts', 'lifecycle.ts', 'presets.ts', 'queries.ts', 'types.ts']);
     expect(imports.length).toBeGreaterThanOrEqual(5);
     for (const [file, specifier] of imports) {
       const allowed = specifier === '../../service/validation/limits' || /^\.\/[a-z]+$/.test(specifier);

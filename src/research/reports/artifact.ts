@@ -13,8 +13,9 @@ import type {
   ReportResult,
   ReportSectionName,
   ReportSource,
+  UnsupportedClaim,
 } from './types';
-import { reportLabels, reportRevised, reportText, unresolvedMaterialClaims, verificationStatus } from './verification';
+import { changedConclusions, reportLabels, reportRevised, reportText, unresolvedMaterialClaims, verificationStatus } from './verification';
 
 /** The headings of the sections that the report domain checks, completes or writes. */
 export const REPORT_HEADINGS = {
@@ -33,6 +34,8 @@ const REQUIRED_SECTIONS: readonly (readonly [ReportSectionName, string])[] = [
 // The sections that take their content from the frozen evidence. The report domain writes them, so it removes the
 // sections of the writer. A list of the writer can name sources that were not captured.
 const REPLACED_SECTIONS = ['Sources', 'Source list', 'References', 'Bibliography', 'Research date'];
+/** The sections that state no claim of the draft: the report domain writes them, or they state caveats. */
+const NOTICE_SECTIONS = [REPORT_HEADINGS.caveats, REPORT_HEADINGS.coverageLimitation, ...REPLACED_SECTIONS];
 
 const NOTICE_TITLES = {
   degraded: 'Degraded report',
@@ -48,6 +51,10 @@ const UNCHECKED_CAVEAT =
   'The claim and citation checks have not finished for this text, so no statement in this report is checked.';
 const UNSUPPORTED_NOTICE =
   'The claim and citation checks found material statements that the cited evidence does not support or contradicts. The section "Caveats" lists them.';
+const UNSETTLED_NOTICE =
+  'The claim and citation checks did not settle material statements of this report, because a limit or a failed provider stopped the checks. The section "Caveats" lists them.';
+const CHANGED_NOTICE =
+  'The claim and citation checks hedged or removed statements of the executive summary, so a conclusion of this report changed. The section "Caveats" lists them.';
 const NO_CAVEAT = 'The evidence record and the checks list no caveat for this report.';
 const NOT_WRITTEN = '_Not written. Report writing stopped before this part of the report._';
 const INTERRUPTED_MARK = '*[Report writing was interrupted here. The text above is not complete.]*';
@@ -55,7 +62,7 @@ const INTERRUPTED_MARK = '*[Report writing was interrupted here. The text above 
 /** Why a report covers less than the question asks (spec.md §2.3), with the sentence of the report. */
 const LIMITATION_SENTENCES: Readonly<Record<CoverageLimitation, string>> = {
   interrupted: 'Report writing was interrupted, so the text of the report is not complete.',
-  budget: 'Research stopped at the spend limit of the run, so the evidence covers less than the question asks.',
+  budget: 'Research reached a limit on work or spend, so the evidence covers less than the question asks.',
   deadline: 'Research stopped at the time limit for evidence collection, so the evidence covers less than the question asks.',
   user_finalize: 'A client ended the research before it was complete, so the evidence covers less than the question asks.',
   degraded: 'A fallback produced a part of the research result, so the evidence can cover less than the question asks.',
@@ -122,12 +129,17 @@ function nameForms(name: string): readonly string[] {
  * after a separator, as in `Sources (2026)`. When `textCanFollow` is true, any text can follow the name, as in
  * `Executive summary for the CFO`.
  */
-function isSection(heading: string, name: string, textCanFollow = false): boolean {
+export function isSection(heading: string, name: string, textCanFollow = false): boolean {
   const normalized = headingName(heading);
   const matching = nameForms(name).filter((form) => normalized.startsWith(form));
   if (matching.length === 0) return false;
   const rest = normalized.slice(Math.max(...matching.map((form) => form.length)));
   return rest === '' || (textCanFollow ? !/^[\p{L}\p{N}]/u.test(rest) : SEPARATOR.test(rest));
+}
+
+/** `true` when a heading opens a section that states no claim of the draft. */
+export function isNoticeSection(heading: string): boolean {
+  return NOTICE_SECTIONS.some((name) => isSection(heading, name));
 }
 
 /** The position where the section of a heading ends: before the next heading of the same level or of a higher level. */
@@ -136,6 +148,14 @@ function sectionEnd(headings: readonly Heading[], index: number, length: number)
     if (headings[next].level <= headings[index].level) return headings[next].start;
   }
   return length;
+}
+
+/** A caveat on a claim that the checks found and that stays in the text. */
+function claimCaveat(claim: UnsupportedClaim): string {
+  const statement = `"${escapeInline(claim.text)}"`;
+  // No one read a claim that no judgment settled: the evidence does not refuse it.
+  if (claim.relation === 'unsettled') return `No judgment settled this statement: ${statement}.`;
+  return `The cited evidence ${claim.relation === 'contradicted' ? 'contradicts' : 'does not support'} this statement: ${statement}.`;
 }
 
 function applyEdits(text: string, edits: readonly Edit[]): string {
@@ -240,6 +260,10 @@ export function buildReportArtifact(
   const labels = reportLabels(draft);
   const result = draft.verification?.status === 'finished' ? draft.verification : undefined;
   const unresolved = result === undefined ? [] : unresolvedMaterialClaims(result);
+  const unsettled = unresolved.filter((claim) => claim.relation === 'unsettled');
+  // A claim that a judgment found and that the pass did not hedge or remove.
+  const found = unresolved.filter((claim) => claim.relation !== 'unsettled');
+  const changed = result === undefined ? [] : changedConclusions(result);
   const limitations = coverageLimitationsFor(frame.stopReason, draft.completion);
   const limitationSentences = limitations.map((limitation) => LIMITATION_SENTENCES[limitation]);
 
@@ -263,7 +287,9 @@ export function buildReportArtifact(
   const banners: string[] = [];
   if (labels.includes('degraded')) banners.push(`**${NOTICE_TITLES.degraded}.** ${DEGRADED_NOTICE}`);
   if (labels.includes('unverified')) banners.push(`**${NOTICE_TITLES.unverified}.** ${UNCHECKED_NOTICE}`);
-  if (unresolved.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${UNSUPPORTED_NOTICE}`);
+  if (found.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${UNSUPPORTED_NOTICE}`);
+  if (unsettled.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${UNSETTLED_NOTICE}`);
+  if (changed.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${CHANGED_NOTICE}`);
   if (limitationSentences.length > 0) banners.push(`**${NOTICE_TITLES.limited}.** ${limitationSentences.join(' ')}`);
 
   const preamble = title === undefined ? '' : text.slice(0, title.start).trim();
@@ -306,9 +332,10 @@ export function buildReportArtifact(
   const caveats: string[] = [];
   if (labels.includes('degraded')) caveats.push(DEGRADED_NOTICE);
   if (labels.includes('unverified')) caveats.push(UNCHECKED_CAVEAT);
-  for (const claim of unresolved) {
-    const relation = claim.relation === 'contradicted' ? 'contradicts' : 'does not support';
-    caveats.push(`The cited evidence ${relation} this statement: "${escapeInline(claim.text)}".`);
+  for (const claim of unresolved) caveats.push(claimCaveat(claim));
+  for (const claim of changed) {
+    // A hedge or a removal leaves the statement out of the summary, so the caveat is the place that states it.
+    caveats.push(`The checks hedged or removed this statement of the executive summary, which the cited evidence ${claim.relation === 'contradicted' ? 'contradicts' : 'does not support'}: "${escapeInline(claim.text)}".`);
   }
   const hedged = result === undefined ? 0 : result.unsupported.filter((claim) => claim.resolved).length;
   if (hedged > 0) {

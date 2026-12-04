@@ -21,8 +21,8 @@ import uuid
 from eval.harness import __main__ as cli, batch, grading, runner, scoring
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget
 from eval.harness.client import RUNS, ApiProblem, ApiTransportError, Client
-from eval.tests.api_stub import ApiStub, FAST, DEEP, TERMINAL
-from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, rows_of
+from eval.tests.api_stub import ApiStub, CREATE_PROBLEMS, FAST, DEEP, TERMINAL
+from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, outside_each_work_tree, rows_of
 from eval.tests.judge_stub import JudgeStub
 
 RETRIEVAL = "Parallel search with Exa as the complementary retrieval, in the test."
@@ -36,6 +36,37 @@ def problem(code, status, path=None, issues=None):
     body.update({"path": path} if path is not None else {})
     body.update({"issues": issues} if issues is not None else {})
     return ApiProblem(status, body)
+
+
+def work_tree(prefix: str, files: dict[str, str]) -> Path:
+    """ A new Git work tree under the directory of the tests. Its first commit holds `files`. """
+    tree = Path(tempfile.mkdtemp(prefix=prefix))
+    for name, content in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(content, encoding="utf-8")
+    git = ["git", "-C", str(tree)]
+    subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "-m", "base"], check=True, capture_output=True)
+    return tree
+
+
+def status_of(tree: Path) -> list[str]:
+    """ The lines of the status of Git in its text format, sorted. Each path starts at the root of the work tree. Git quotes a name with characters that are not of ASCII, whatever the configuration of the machine. """
+    status = subprocess.run(["git", "-C", str(tree), "-c", "core.quotePath=true", "status", "--porcelain", "--untracked-files=all"], check=True, capture_output=True)
+    return sorted(status.stdout.decode("utf-8").splitlines())
+
+
+def changes_digest(changes: dict[bytes, bytes | None]) -> str:
+    """
+    The digest of the build for one change at each line of the status, in the order of the lines: the line and a NUL
+    byte, then the digest of the bytes of the file in the work tree. A deleted file adds nothing. The line of a rename
+    holds a NUL byte and the earlier path after the new path.
+    """
+    digest = hashlib.sha256()
+    for line, content in sorted(changes.items()):
+        digest.update(line + b"\0" + (hashlib.sha256(content).digest() if content is not None else b""))
+    return digest.hexdigest()
 
 
 class HelperTests(unittest.TestCase):
@@ -62,6 +93,8 @@ class HelperTests(unittest.TestCase):
     def test_the_charge_of_a_run_is_known_only_when_its_usage_states_a_total_and_its_reservations_in_flight(self):
         self.assertEqual(runner.charge_of({}), (None, 0.0))
         self.assertEqual(runner.charge_of({"usage": {"estimatedCostUsd": 0.2, "pendingReservationCostUsd": 0.01}}), (0.2, 0.01))
+        # A call that reached its provider and stated no charge has an uncertain charge. The runner counts it as a part that is not known.
+        self.assertEqual(runner.charge_of({"usage": {"estimatedCostUsd": 0.2, "pendingReservationCostUsd": 0.01, "uncertainCostUsd": 0.005}}), (0.2, 0.015))
         # A usage without both amounts is not of the contract. Its charge is then not known. A boolean is not an amount.
         for usage in ({"estimatedCostUsd": 0.2}, {"pendingReservationCostUsd": 0.01}, {"estimatedCostUsd": "0.2"}, {"estimatedCostUsd": -1}, {"estimatedCostUsd": True, "pendingReservationCostUsd": False}):
             self.assertEqual(runner.charge_of({"usage": usage}), (None, 0.0), usage)
@@ -147,7 +180,8 @@ class HelperTests(unittest.TestCase):
             {
                 "api": "http://127.0.0.1:1", "output": "out", "retrieval": "the conditions of the test", "api_key": None,
                 "manifest": batch.MANIFESTS / "development-v1.json", "cache": batch.DEFAULT_CACHE, "limit": None,
-                "depth": "quick", "optimize_for": "balanced", "writer_mode": "default", "max_cost_usd": None, "max_wall_clock_ms": None,
+                "depth": "quick", "optimize_for": "balanced", "writer_mode": "default", "sota_writer_label": None, "max_cost_usd": None,
+                "max_wall_clock_ms": None,
                 "budget_usd": 6.0, "concurrency": 4, "timeout_seconds": None, "poll_interval_seconds": 1.0,
                 "request_timeout_seconds": 15.0, "request_attempts": 3, "build": None, "conditions": (),
             },
@@ -348,49 +382,116 @@ class HelperTests(unittest.TestCase):
         head = subprocess.run(["git", "-C", str(batch.EVAL), "rev-parse", "HEAD"], capture_output=True, text=True)
         self.assertEqual((batch.git_head(batch.EVAL), batch.git_head("/")), (head.stdout.strip() if head.returncode == 0 else None, None))
 
-    def test_the_build_of_a_tree_counts_and_hashes_each_change_that_is_not_the_backlog(self):
-        tree = Path(tempfile.mkdtemp(prefix="t031-tree-"))
+    def test_git_finds_no_work_tree_above_the_directory_of_a_test(self):
+        # The directory of a test is in the work tree of another repository when `TMPDIR` is. Git gives the commit of
+        # that repository in that directory and in a checkout in it, until its search ends at the parent of the
+        # directory of the test.
+        work = Path(tempfile.mkdtemp(prefix="t121-ceiling-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        git = ["git", "-C", str(work)]
+        subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+        subprocess.run([*git, "-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"], check=True, capture_output=True)
+        root = work / "t031-bench-01234567"
+        (root / "checkout").mkdir(parents=True)
+        self.assertRegex(batch.git_head(work), r"^[0-9a-f]{40}$")
+        self.assertEqual((batch.git_head(root), batch.git_head(root / "checkout")), (batch.git_head(work),) * 2)
+        with outside_each_work_tree(root):
+            self.assertEqual((batch.git_head(root), batch.git_head(root / "checkout")), (None, None))
+
+    def test_the_build_of_a_tree_with_no_change_is_not_dirty_from_each_directory_of_the_work_tree(self):
+        # The harness is in `eval/`, below the root of its work tree, and it gives that directory to `build_of`.
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n", "src/main.ts": "before\n"})
         self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
-        (tree / "eval" / "harness").mkdir(parents=True)
-        (tree / "old.txt").write_text("before\n", encoding="utf-8")
-        (tree / "eval" / "harness" / "batch.py").write_text("print(1)\n", encoding="utf-8")
-
-        def git_run(*arguments):
-            return subprocess.run(["git", "-C", str(tree), *arguments], check=True, capture_output=True).stdout.decode("utf-8")
-
-        git_run("init", "-q")
-        git_run("add", "-A")
-        git_run("-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "-m", "base")
-        head = batch.git_head(tree)
-        clean = {"commit": head, "dirty": False, "changes": 0, "changes_sha256": None}
-        self.assertEqual((batch.build_of(tree), batch.build_record(tree)), (clean, {"source": "tree", **clean}))
-        self.assertEqual(batch.build_record(tree, "abc123"), {"source": "option", "commit": "abc123", "dirty": None, "changes": None, "changes_sha256": None})
+        clean = {"commit": batch.git_head(tree), "dirty": False, "changes": 0, "changes_sha256": None}
+        self.assertEqual([batch.build_of(at) for at in (tree, tree / "eval", tree / "eval" / "harness", tree / "src")], [clean] * 4)
+        self.assertEqual(batch.build_record(tree / "eval"), {"source": "tree", **clean})
+        self.assertEqual(batch.build_record(tree / "eval", "abc123"), {"source": "option", "commit": "abc123", "dirty": None, "changes": None, "changes_sha256": None})
         with mock.patch.object(batch, "git_head", return_value=None), self.assertRaisesRegex(ValueError, "is not a Git work tree. Give the commit of the build with --build."):
-            batch.build_record(tree)
-        # One new file makes the tree dirty.
-        (tree / "Zones.txt").write_text("a new file\n", encoding="utf-8")
-        one = hashlib.sha256(b"?? Zones.txt" + b"a new file\n").hexdigest()
-        self.assertEqual(batch.build_of(tree), {"commit": head, "dirty": True, "changes": 1, "changes_sha256": one})
-        # A file that changed, a file with a new name, and a file of the backlog. The backlog is not part of the build.
-        (tree / "eval" / "harness" / "batch.py").write_text("print(2)\n", encoding="utf-8")
-        (tree / "to-do.json").write_text("[]\n", encoding="utf-8")
-        git_run("mv", "old.txt", "new.txt")
-        lines = [" M eval/harness/batch.py", "?? Zones.txt", "?? to-do.json", "R  old.txt -> new.txt"]
-        self.assertEqual(sorted(git_run("status", "--porcelain", "--untracked-files=all").splitlines()), lines)
-        # The digest covers each line of the status, and the content of the file at its new path.
-        digest = hashlib.sha256()
-        for line, content in zip(lines, [b"print(2)\n", b"a new file\n", None, b"before\n"]):
-            if content is not None:
-                digest.update(line.encode("utf-8") + content)
-        changed = {"commit": head, "dirty": True, "changes": 3, "changes_sha256": digest.hexdigest()}
-        self.assertEqual(batch.build_of(tree), changed)
-        (tree / "new.txt").write_text("after a change\n", encoding="utf-8")
-        before = batch.build_of(tree)["changes_sha256"]
-        self.assertNotEqual(before, digest.hexdigest())
-        # The line of the status is part of the digest. Another path with the same content gives another digest.
+            batch.build_record(tree / "eval")
+        # A repository with a commit and without a work tree has no tree to build. Git states no status there, so the
+        # record must not state a tree with no change.
+        subprocess.run(["git", "-C", str(tree), "config", "core.bare", "true"], check=True, capture_output=True)
+        with self.assertRaisesRegex(ValueError, "is not a Git work tree. Give the commit of the build with --build."):
+            batch.build_record(tree / "eval")
+
+    def test_the_digest_of_the_build_holds_the_bytes_of_each_changed_file_from_the_root_of_the_work_tree(self):
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n", "src/changed.ts": "before\n", "src/deleted.ts": "gone\n", "old.txt": "before\n"})
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        head = batch.git_head(tree)
+
+        def put(name: str, content: str) -> None:
+            (tree / name).write_text(content, encoding="utf-8")
+
+        # One new file makes the tree dirty. Its bytes are a part of the digest.
+        put("Zones.txt", "a new file\n")
+        one = changes_digest({b"?? Zones.txt": b"a new file\n"})
+        self.assertEqual(batch.build_of(tree / "eval"), {"commit": head, "dirty": True, "changes": 1, "changes_sha256": one})
+        # A file below `eval/` and a file outside it change, a file has a new name, and a file is gone. The paths of the
+        # status start at the root of the work tree, so the harness reads each file from that root and not from `eval/`.
+        put("eval/harness/batch.py", "print(2)\n")
+        put("src/changed.ts", "A\n")
+        (tree / "src" / "deleted.ts").unlink()
+        subprocess.run(["git", "-C", str(tree), "mv", "old.txt", "new.txt"], check=True, capture_output=True)
+        self.assertEqual(status_of(tree), [" D src/deleted.ts", " M eval/harness/batch.py", " M src/changed.ts", "?? Zones.txt", "R  old.txt -> new.txt"])
+        changes = {
+            b" M eval/harness/batch.py": b"print(2)\n",
+            b" M src/changed.ts": b"A\n",
+            b" D src/deleted.ts": None,
+            b"R  new.txt\0old.txt": b"before\n",
+            b"?? Zones.txt": b"a new file\n",
+        }
+        first = batch.build_of(tree / "eval")
+        self.assertEqual((first, batch.build_of(tree)), ({"commit": head, "dirty": True, "changes": 5, "changes_sha256": changes_digest(changes)},) * 2)
+        # The same paths with other bytes give another digest.
+        put("eval/harness/batch.py", "print(3)\n")
+        put("src/changed.ts", "B\n")
+        other = {**changes, b" M eval/harness/batch.py": b"print(3)\n", b" M src/changed.ts": b"B\n"}
+        second = batch.build_of(tree / "eval")["changes_sha256"]
+        self.assertEqual((second, second != first["changes_sha256"]), (changes_digest(other), True))
+        # The line of the status is a part of the digest. Another path with the same bytes gives another digest.
         (tree / "Zones.txt").rename(tree / "Zones2.txt")
-        self.assertEqual(batch.build_of(tree)["changes"], 3)
-        self.assertNotEqual(batch.build_of(tree)["changes_sha256"], before)
+        moved = dict(other)
+        moved[b"?? Zones2.txt"] = moved.pop(b"?? Zones.txt")
+        self.assertEqual(batch.build_of(tree / "eval")["changes_sha256"], changes_digest(moved))
+        # The text format of the status quotes some names, and it states a new directory as one line. The bytes of a file
+        # with such a name, in a new directory, are a part of the digest too.
+        (tree / "src" / "new").mkdir()
+        put('src/new/Zon"sé.md', "A\n")
+        self.assertEqual(
+            status_of(tree),
+            [' D src/deleted.ts', ' M eval/harness/batch.py', ' M src/changed.ts', '?? "src/new/Zon\\"s\\303\\251.md"', '?? Zones2.txt', 'R  old.txt -> new.txt'],
+        )
+        self.assertEqual(batch.build_of(tree / "eval"), {"commit": head, "dirty": True, "changes": 6, "changes_sha256": changes_digest({**moved, b"?? " + os.fsencode('src/new/Zon"sé.md'): b"A\n"})})
+
+    def test_the_files_of_looper_are_not_changes_of_the_build(self):
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n"})
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        looper = {"to-do.json": "[]\n", "to-do.schema.json": "{}\n", "to-do.json.context/work-00-session-1/backlog.json": "[]\n"}
+        for name, content in looper.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(content, encoding="utf-8")
+        head = batch.git_head(tree)
+        self.assertEqual(status_of(tree), ["?? to-do.json", "?? to-do.json.context/work-00-session-1/backlog.json", "?? to-do.schema.json"])
+        # A work tree of Looper with no change of the project is a tree with no change.
+        clean = {"commit": head, "dirty": False, "changes": 0, "changes_sha256": None}
+        self.assertEqual((batch.build_of(tree / "eval"), batch.build_record(tree / "eval")), (clean, {"source": "tree", **clean}))
+        # With a change of the project, the files of Looper add nothing to the count and nothing to the digest.
+        (tree / "Zones.txt").write_text("a new file\n", encoding="utf-8")
+        zones = {b"?? Zones.txt": b"a new file\n"}
+        changed = {"commit": head, "dirty": True, "changes": 1, "changes_sha256": changes_digest(zones)}
+        self.assertEqual(batch.build_of(tree / "eval"), changed)
+        # Other bytes in a file of Looper, and one more file of Looper, give the same record.
+        more = {**looper, "to-do.json.context/work-00-session-1/task.json": "{}\n"}
+        for name in more:
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text("[{}]\n", encoding="utf-8")
+        self.assertEqual(batch.build_of(tree / "eval"), changed)
+        # The rule holds for the three names at the root of the work tree only. A file of the project with such a name
+        # below another directory is a change, and so is a file whose name starts with such a name.
+        (tree / "eval" / "to-do.json").write_text("[]\n", encoding="utf-8")
+        (tree / "to-do.json.bak").write_text("[]\n", encoding="utf-8")
+        project = {**zones, b"?? eval/to-do.json": b"[]\n", b"?? to-do.json.bak": b"[]\n"}
+        self.assertEqual(batch.build_of(tree / "eval"), {**changed, "changes": 3, "changes_sha256": changes_digest(project)})
 
     def test_an_output_directory_that_is_new_or_empty_is_accepted_and_one_that_holds_files_is_refused(self):
         root = Path(tempfile.mkdtemp(prefix="t031-output-"))
@@ -954,8 +1055,9 @@ class HttpBatchTests(BenchCase):
             self.run_batch(output=output)
         self.assertIn(f"The API at {self.stub.origin} refused a read before the batch: unauthorized: The API needs a key", str(caught.exception))
         self.assertEqual((len(self.stub.creates()), output.exists()), (0, False))
-        # The harness that is not in a Git work tree needs the commit of the build.
-        with mock.patch.object(batch, "EVAL", self.root), self.assertRaises(ValueError) as caught:
+        # The harness that is not in a Git work tree needs the commit of the build. The directory of the test is
+        # outside each work tree also when `TMPDIR` is inside the work tree of another repository.
+        with outside_each_work_tree(self.root), mock.patch.object(batch, "EVAL", self.root), self.assertRaises(ValueError) as caught:
             self.run_batch(output=output, build=None)
         self.assertIn("is not a Git work tree. Give the commit of the build with --build.", str(caught.exception))
         self.assertFalse(output.exists())
@@ -992,6 +1094,46 @@ class HttpBatchTests(BenchCase):
         self.assertEqual(lost["spend"], {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35})
         self.assertEqual((other["status"], summary["budget"]["unknown_usd"]), ("completed", 0.3505))
         self.assertUnfinished(summary, [("draco:d-0", "research", "failed", "transport")])
+
+    def test_a_problem_of_500_or_above_on_a_create_request_leaves_the_reservation_charged_as_unknown(self):
+        # The service commits the run before it builds its answer. A problem of 500 or above can come after that
+        # commit, so the run of the key of the request can exist.
+        for topic, (code, status, detail) in sorted(CREATE_PROBLEMS.items()):
+            with self.subTest(topic=topic):
+                self.api(delay=0.05)
+                self.dataset([topic])
+                summary, results, output = self.run_batch(concurrency=1)
+                lost = results[0]
+                self.assertEqual((lost["status"], lost["reason"], lost["run_id"], lost["report"]), ("failed", code, None, None))
+                # The charge of the run is not known, so the whole reservation stays charged.
+                self.assertEqual(lost["spend"], {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35})
+                self.assertEqual(
+                    (summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["budget"]["reserved_usd"]),
+                    (0.0, 0.35, 5.65, 0.0),
+                )
+                # The result states that a run can exist with the key of the request.
+                self.assertEqual(
+                    lost["detail"],
+                    f"The API gave a problem of HTTP {status} to the create request. A run can exist with the idempotency key {lost['idempotency_key']}: {code}: {detail}",
+                )
+                # The run exists on the API with the key of the request. The runner does not know its identifier, so
+                # it reads nothing of that run.
+                self.assertEqual(self.stub.keys(), [lost["idempotency_key"]])
+                self.assertEqual(self.stub.run("run_0001")["status"], "queued")
+                self.assertEqual(sum(f"{RUNS}/run_" in path for _, path, *_ in self.stub.requests), 0)
+                self.assertFalse((output / "reports").exists())
+                self.assertUnfinished(summary, [("draco:d-0", "research", "failed", code)])
+
+    def test_a_problem_of_500_on_a_create_request_stops_the_batch_and_its_reservation_stays_charged(self):
+        self.dataset(["create-error", "first question"])
+        summary, results, _ = self.run_batch(concurrency=1)
+        lost, other = results
+        # `internal_error` is a problem of the deployment: the batch admits no other task. The reservation of the
+        # failed task stays charged, and the run that can exist ends at the limits of the service.
+        self.assertEqual((other["status"], other["reason"], other["spend"]), ("not_admitted", "api_error", None))
+        self.assertEqual(other["detail"], "internal_error: Unexpected error")
+        self.assertEqual((len(self.stub.creates()), summary["budget"]["unknown_usd"], summary["budget"]["available_usd"]), (1, 0.35, 5.65))
+        self.assertUnfinished(summary, [("draco:d-0", "research", "failed", "internal_error"), ("draco:d-1", "research", "not_admitted", "api_error")])
 
     def test_a_limit_above_the_reservation_stops_the_run_and_the_batch(self):
         self.stub.enforced_cost = 0.5
@@ -1039,7 +1181,7 @@ class HttpBatchTests(BenchCase):
         self.assertTrue(all(result["spend"]["reservation_usd"] == 0.35 for result in results))
 
     def test_the_deep_preset_has_its_limits_and_the_runner_adds_time_to_the_wall_clock_limit(self):
-        plan = runner.plan_of(Client(self.stub.origin), self.options(depth="deep", optimize_for="quality", writer_mode="sota"))
+        plan = runner.plan_of(Client(self.stub.origin), self.options(depth="deep", optimize_for="quality", writer_mode="sota", sota_writer_label="gpt-5.2"))
         self.assertEqual((plan.mode, plan.depth, plan.max_cost_usd, plan.max_wall_clock_ms, plan.timeout_seconds), ("deep", "deep", 1.5, 120000, 180.0))
         self.assertEqual((plan.optimize_for, plan.writer_mode), ("quality", "sota"))
         self.assertEqual(plan.capabilities["limits"], {"fast": FAST, "deep": DEEP})
@@ -1051,7 +1193,9 @@ class HttpBatchTests(BenchCase):
     def test_the_batch_refuses_what_it_cannot_run_before_it_makes_a_run(self):
         self.stub.sota = False
         cases = [
-            (dict(writer_mode="sota"), "no SOTA writer"),
+            (dict(writer_mode="sota"), "--writer-mode sota needs --sota-writer-label"),
+            (dict(writer_mode="sota", sota_writer_label="  "), "--writer-mode sota needs --sota-writer-label"),
+            (dict(writer_mode="sota", sota_writer_label="gpt-5.2"), "no SOTA writer"),
             (dict(retrieval="  "), "--retrieval"),
             (dict(cache=self.root / "elsewhere"), "is not in the cache"),
             (dict(concurrency=0), "concurrency must be 1 or more"),
@@ -1106,6 +1250,18 @@ class HttpBatchTests(BenchCase):
         self.assertEqual({name: (pin["publisher"], pin["revision"], pin["file"], pin["sha256"]) for name, pin in run["manifest"]["benchmarks"].items()}, {name: tuple(pin[name] for name in ("publisher", "revision", "file", "sha256")) for name, pin in pins.items()})
         self.assertEqual([(task["benchmark"], task["id"], task["row"]) for task in run["tasks"]], [("draco", "d-0", 0), ("draco", "d-1", 1), ("researchrubrics", "r-0", 0)])
         self.assertEqual((run["budget_usd"], run["timeout_seconds"], run["poll_interval_seconds"], run["version"]), (6.0, 120.0, 0.02, 1))
+        # A comparison needs the family of the model that writes the reports (spec.md §13.3). The label of the stand-in
+        # names no family of eval/judges.json. The label of the research model of the service names one.
+        self.assertEqual(run["writer_family"], None)
+        self.stub.writer_label = "qwen-3.8-27b"
+        _, _, output = self.run_batch()
+        named = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(tuple(named[key] for key in ("writer_label", "writer_family")), ("qwen-3.8-27b", "qwen"))
+        # In the mode `sota`, the frontier writer writes the reports, and its label comes from the option.
+        self.stub.sota = True
+        _, _, output = self.run_batch(writer_mode="sota", sota_writer_label="gpt-5.2")
+        named = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(tuple(named[key] for key in ("writer_mode", "writer_label", "writer_family")), ("sota", "gpt-5.2", "gpt"))
         self.assertRegex(run["started_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
         # Each result states the cache condition of its run.
         self.assertEqual({result["cache"] for result in results}, {runner.SERVICE_CACHE})
@@ -1203,7 +1359,8 @@ class GradingTests(BenchCase):
         self.assertEqual(summary["grading"], {"requested": True, "graded": 3, "incomplete": 0, "incomplete_reasons": {}, "not_graded": 0, "spend_usd": {"known_usd": 0.03, "unknown_usd": 0.0}})
         # One budget covers the research stage and the grading stage.
         self.assertEqual((summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["available_usd"]), (0.0675, 0.0015, 5.931))
-        self.assertEqual(json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01})
+        # The record of the judge states the digest of its configuration, so that `score` finds its verdicts without the judge.
+        self.assertEqual(json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))["judge"], {"name": "stub", "model": "stub-model", "price_usd": 0.01, "judge_sha256": grading.judge_sha256(judge)})
         self.assertUnfinished(summary, [])
         # The scorer of T030 reads the verdict files of the batch.
         draco = [task for benchmark, _, task in self.entries() if benchmark == "draco"]
@@ -1392,6 +1549,7 @@ class GradingTests(BenchCase):
         graded = grading.grade_batch(judge, self.entries(), output, BatchBudget(1.0), results, stop=batch.Stopped())
         self.assertEqual((judge.calls, graded[0]["grading"]["reason"]), ([], "no_report"))
         self.assertFalse((output / batch.VERDICTS).exists())
+
     def test_a_verdict_file_can_have_lines_without_a_record(self):
         root = Path(tempfile.mkdtemp(prefix="t031-verdicts-"))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)

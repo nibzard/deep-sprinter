@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest import mock
 
-from eval.harness import batch, grading, judges, scoring
+from eval.harness import batch, grading, judges, results, scoring
 from eval.harness.budget import BatchBudget
 from eval.harness.datasets import Criterion, Task
 from eval.harness.judges import JudgeRefused, JudgeResponseError
@@ -132,13 +132,15 @@ class ChatJudgeTests(AdapterCase):
         chat = {name: entry for name, entry in registry["judges"].items() if entry["adapter"] == "chat"}
         for name in chat:
             judges.judge_of(name, registry=registry, api_key="the-key-of-the-test", sleep=lambda seconds: None).judge(draco_task(), draco_task().criteria[0], REPORT)
-        # The body has each setting of the generation that the configuration states, and no other.
+        # The judges come in the order of the configuration. The body has each setting of the generation that the
+        # configuration states, and no other.
         self.assertEqual(
             [(body["model"], body["reasoning_effort"], body.get("temperature"), body["max_completion_tokens"]) for body in stub.bodies()],
-            [("gpt-5.4-nano", "none", 0, 2048), ("gpt-5-mini", "minimal", None, 4096), ("gpt-5-nano", "minimal", None, 2048)],
+            [("gpt-5-nano", "minimal", None, 2048), ("gpt-5.4-nano", "none", 0, 2048), ("gpt-5-mini", "minimal", None, 4096)],
         )
+        self.assertEqual(list(chat), ["gpt-5-nano", "gpt-5.4-nano", "gpt-5-mini"])
         for body, entry in zip(stub.bodies(), chat.values()):
-            self.assertEqual(sorted(body), ["max_completion_tokens", "messages", "model", "response_format", *sorted(name for name in judges.GENERATION_SETTINGS if name in entry["settings"])])
+            self.assertEqual(sorted(body), sorted(["max_completion_tokens", "messages", "model", "response_format", *sorted(name for name in judges.GENERATION_SETTINGS if name in entry["settings"])]))
 
     def test_the_prompt_of_researchrubrics_is_the_official_one_with_the_criterion_and_the_weight(self):
         judge, stub, _, _ = self.judge("gpt-5-nano", {CHAT: [chat_answer('{"verdict": "Satisfied", "score": 1.0, "confidence": 0.9, "reasoning": "The toll is there.", "evidence_quotes": ["The toll is $4"], "missing_elements": []}')]})
@@ -246,8 +248,8 @@ class ChatJudgeTests(AdapterCase):
         task = draco_task()
         # Without a count of the cached tokens, each input token has the full price.
         self.assertEqual(judge.judge(task, task.criteria[0], REPORT).known_usd, (1000 * 0.05 + 50 * 0.40) / 1_000_000)
-        # The estimate is the limit of the input and of the output for the three attempts: 64,000 and 2,048 tokens.
-        self.assertAlmostEqual(judge.estimate_usd(task, task.criteria[0]), 3 * (64_000 * 0.05 + 2048 * 0.40) / 1_000_000, places=10)
+        # The estimate is the limit of the input and of the output for the three attempts: 256,000 and 2,048 tokens.
+        self.assertAlmostEqual(judge.estimate_usd(task, task.criteria[0]), 3 * (256_000 * 0.05 + 2048 * 0.40) / 1_000_000, places=10)
         self.assertGreater(judge.estimate_usd(task, task.criteria[0]), CHAT_CHARGE)
 
     def test_a_report_above_the_limit_of_the_judge_is_refused_before_any_request(self):
@@ -450,4 +452,28 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(selected[member], self.registry["judges"], member)
         # The SOTA writer is a frontier model of GPT or of Claude (spec.md §5.3). The judge of a comparison with it is of another family.
         self.assertNotIn(self.registry["judges"][selected["cross_family"]]["family"], ("gpt", "claude"))
+
+    def test_the_selected_judges_follow_the_rule_of_the_pilot(self):
+        selected = self.registry["selected"]
+        judges_of = selected["measured"]["judges"]
+        # The report of the pilot states the measurements.
+        self.assertTrue((judges.EVAL / selected["report"]).is_file())
+        self.assertEqual(sorted(judges_of), sorted(self.registry["judges"]))
+        # The routine judge has the highest mean agreement among the judges that cost at most five times the cheapest one.
+        low_cost = 5 * min(judge["cost_usd"] for judge in judges_of.values())
+        admissible = [name for name, judge in judges_of.items() if judge["cost_usd"] <= low_cost]
+        self.assertEqual(selected["routine"], max(admissible, key=lambda name: judges_of[name]["mean_agreement"]))
+        # The cross-family judge has the highest mean agreement among the judges of another family than GPT and Claude.
+        other = [name for name in judges_of if self.registry["judges"][name]["family"] not in ("gpt", "claude")]
+        self.assertEqual(selected["cross_family"], max(other, key=lambda name: judges_of[name]["mean_agreement"]))
+        # The cross-family judge passes the check of `report` for a SOTA writer of GPT and for one of Claude. A judge of
+        # the family of that writer does not pass.
+        for label in ("gpt-5.2", "claude-opus-5-5"):
+            side = {"writer_mode": "sota", "writer_label": label, "writer_family": judges.family_of(label, self.registry)}
+            check = results.cross_family_of(judges.record_of(selected["cross_family"], self.registry), {"candidate": side}, allow_same_family=False)
+            self.assertEqual((check["required"], check["ok"], check["judge_family"], check["sota_writer_families"]), (True, True, self.registry["judges"][selected["cross_family"]]["family"], {"candidate": side["writer_family"]}))
+            for name, entry in self.registry["judges"].items():
+                if entry["family"] == side["writer_family"]:
+                    with self.subTest(writer=label, judge=name), self.assertRaisesRegex(ValueError, "A comparison with a SOTA writer needs a judge of another family"):
+                        results.cross_family_of(judges.record_of(name, self.registry), {"candidate": side}, allow_same_family=False)
 

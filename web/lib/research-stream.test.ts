@@ -3,6 +3,7 @@ import { createResearchClient } from './research-client';
 import type { ResearchEvent, VerificationStatus } from './research-contract';
 import type { ResearchState } from './research-state';
 import { subscribeToResearchRun } from './research-stream';
+import type { StreamConnection } from './research-stream';
 import { artifact, card, eventOf, origin, runId, runPath, snapshot } from './research-test-fixtures';
 
 const heartbeat = ': heartbeat\n\n';
@@ -41,6 +42,7 @@ function scriptWithDelay(reconnectDelayMs: number, ...steps: Step[]) {
   open.add(controller);
   const requests: { path: string; lastEventId: string | null }[] = [];
   const states: ResearchState[] = [];
+  const connections: StreamConnection[] = [];
   const client = createResearchClient({
     baseUrl: origin,
     fetch: async (url, init) => {
@@ -55,8 +57,15 @@ function scriptWithDelay(reconnectDelayMs: number, ...steps: Step[]) {
   return {
     requests,
     states,
+    connections,
     subscribe: (signal?: AbortSignal) =>
-      subscribeToResearchRun(client, { runId, onState: (state) => { states.push(state); }, reconnectDelayMs, signal: signal ?? controller.signal }),
+      subscribeToResearchRun(client, {
+        runId,
+        onState: (state) => { states.push(state); },
+        onConnection: (connection) => { connections.push(connection); },
+        reconnectDelayMs,
+        signal: signal ?? controller.signal,
+      }),
   };
 }
 
@@ -249,20 +258,55 @@ test.each([
   { revised: false, verificationStatus: 'partial', status: 'partial' },
   { revised: false, verificationStatus: 'verified', status: 'completed' },
 ] as const)('replaces draft Markdown with the persisted artifact when completion is %j', async ({ revised, verificationStatus, status }) => {
+  const partial = status === 'partial';
   const s = script(
     Response.json(snapshot()),
     stream(heartbeat + frames(start(1, 1), delta(2, 1, 0, '# Draft'),
       eventOf(3, 'report.completed', { artifactId: 'artifact_1', version: 1, revised, verificationStatus }),
       ended(4, status))),
     Response.json(artifact({ status, verificationStatus })),
+    // A partial report ends the run with a new read of the snapshot, for the coverage of the run.
+    ...(partial ? [Response.json(snapshot({ status, phase: null, eventWatermark: 4 }))] : []),
   );
 
   const state = await s.subscribe();
-  expect(s.requests.map(({ path }) => path)).toEqual([runPath, `${streamPath}?after=0`, reportPath]);
+  expect(s.requests.map(({ path }) => path)).toEqual(partial ? [runPath, `${streamPath}?after=0`, reportPath, runPath] : [runPath, `${streamPath}?after=0`, reportPath]);
   expect(s.states[2].draft?.text).toBe('# Draft');
   // The report on screen is the artifact of `GET /v1/research-runs/:id/report` at each completion.
   expect(s.states[3]).toMatchObject({ phase: 'report', draft: null, report: { markdown: '# Persisted report', version: 1, revised, verificationStatus } });
   expect(state.report).toBe(s.states[3].report);
+});
+
+test('reads the snapshot when a partial report ends the run, so that the view has the coverage of the run', async () => {
+  const reason = 'The report is partial, because a report writer did not write it.';
+  const coverage = { requiredQuestions: 3, covered: 3, partial: 0, missing: 0 };
+  const final = snapshot({ status: 'partial', phase: null, stopReason: 'sufficient', eventWatermark: 4, coverage });
+  // The read fails one time. The client tries again and publishes the end of the run one time, with the coverage.
+  const s = script(
+    Response.json(snapshot()),
+    stream(heartbeat + frames(start(1, 1), delta(2, 1, 0, '# Draft'), completed(3), ended(4, 'partial', reason))),
+    Response.json(artifact({ status: 'partial' })),
+    new Response(null, { status: 503 }),
+    Response.json(final),
+  );
+  const state = await s.subscribe();
+  expect(s.requests.map(({ path }) => path)).toEqual([runPath, `${streamPath}?after=0`, reportPath, runPath, runPath]);
+  expect(s.states.map(({ lastEventId }) => lastEventId)).toEqual([0, 1, 2, 3, 4]);
+  expect(s.states[3].coverage).toEqual({ requiredQuestions: 0, covered: 0, partial: 0, missing: 0 });
+  expect(state).toMatchObject({ phase: 'report', status: 'partial', reason, coverage });
+  // The snapshot of the end gives its coverage only. The other members stay the ones of the events that the view applied.
+  expect(state.stopReason).toBeNull();
+
+  // Each other end of a run reads no snapshot. A completed run reads its report, because no completion announced it here.
+  for (const [status, reason, paths] of [
+    ['completed', undefined, [runPath, `${streamPath}?after=0`, reportPath]],
+    ['failed', 'Writer timed out', [runPath, `${streamPath}?after=0`]],
+    ['cancelled', undefined, [runPath, `${streamPath}?after=0`]],
+  ] as const) {
+    const other = script(Response.json(snapshot()), stream(heartbeat + frames(ended(1, status, reason))), Response.json(artifact()));
+    expect((await other.subscribe()).status).toBe(status);
+    expect(other.requests.map(({ path }) => path)).toEqual([...paths]);
+  }
 });
 
 test('restores the live draft at the snapshot watermark and finishes an unrevised report', async () => {
@@ -513,6 +557,88 @@ test('waits before it reads again after a failure of the API', async () => {
   ]);
   expect(state.phase).toBe('cancelled');
   expect(Date.now() - beganAt).toBeGreaterThanOrEqual(70);
+});
+
+test('reports the API as unavailable after three failed reads in a row and as available at its next answer', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = scriptWithDelay(1,
+    new Response(null, { status: 503 }), refused, new Response(null, { status: 502 }),
+    Response.json(snapshot({ eventWatermark: 2 })),
+    refused, refused, refused,
+    Response.json({ data: [began(1)] }),
+    stream(heartbeat + frames(cancel(3))),
+  );
+  const before = Date.now();
+  const state = await s.subscribe();
+  // The first row fails in the snapshot. The next row fails in the restore. Each row ends at the next answer.
+  expect(s.connections.map(({ available }) => available)).toEqual([false, true, false, true]);
+  expect(s.connections[0].failedAt).toBeGreaterThanOrEqual(before);
+  expect(s.connections[0].failedAt).toBeLessThanOrEqual(Date.now());
+  expect(s.connections[1].failedAt).toBeNull();
+  expect(s.requests.map(({ path }) => path)).toEqual([
+    runPath, runPath, runPath, runPath, firstEventPath, firstEventPath, firstEventPath, firstEventPath, `${streamPath}?after=2`,
+  ]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test('does not report the API as unavailable when a read answers between two failures', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = script(refused, Response.json(snapshot({ eventWatermark: 2 })), refused, Response.json({ data: [began(1)] }), stream(heartbeat + frames(cancel(3))));
+  const state = await s.subscribe();
+  expect(s.connections).toEqual([]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test('ends a row of failed reads at an answer, so a later outage counts from its own first failure', async () => {
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const s = scriptWithDelay(40,
+    refused,
+    Response.json(snapshot({ eventWatermark: 2 })),
+    refused, refused, Response.json({ data: [began(1)] }),
+    refused, refused, refused,
+    Response.json(snapshot({ eventWatermark: 2 })),
+    stream(heartbeat + frames(cancel(3))),
+  );
+  const beganAt = Date.now();
+  const state = await s.subscribe();
+  // The first two rows end at an answer before the third failure. The third row begins at the stream and goes on
+  // in the snapshot. Three waits come before it, so its time is after the three waits and not the time of the first
+  // failure of the first row.
+  expect(s.connections.map(({ available }) => available)).toEqual([false, true]);
+  expect(s.connections[0].failedAt!).toBeGreaterThanOrEqual(beganAt + 119);
+  expect(s.requests).toEqual([
+    { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null },
+    { path: firstEventPath, lastEventId: null }, { path: firstEventPath, lastEventId: null }, { path: firstEventPath, lastEventId: null },
+    { path: `${streamPath}?after=2`, lastEventId: null },
+    { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null }, { path: runPath, lastEventId: null },
+    { path: streamPath, lastEventId: '2' },
+  ]);
+  expect(state.phase).toBe('cancelled');
+});
+
+test.each([
+  ['EOF', [], '3'],
+  ['fetch error', [false, true], '2'],
+  ['read error', [false, true], '3'],
+] as const)('starts a row of failed reads at the %s of a stream only when a read fails', async (failure, available, lastEventId) => {
+  const first = heartbeat + frames(start(3, 1));
+  const refused = (): Response => { throw new TypeError('fetch failed'); };
+  const steps: Step[] = [Response.json(snapshot({ eventWatermark: 2 })), Response.json({ data: [began(1)] })];
+  if (failure === 'fetch error') steps.push(refused);
+  else if (failure === 'read error') {
+    steps.push(stream(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(encoder.encode(first)); },
+      pull(controller) { controller.error(new TypeError('Network interrupted')); },
+    })));
+  } else steps.push(stream(first));
+  // Two failed reads in a row follow. They make the API unavailable only when the stream began the row.
+  steps.push(refused, refused, Response.json(snapshot({ eventWatermark: 2 })), stream(heartbeat + frames(start(3, 1), cancel(4))));
+  const s = scriptWithDelay(1, ...steps);
+  const state = await s.subscribe();
+  expect(s.connections.map((connection) => connection.available)).toEqual([...available]);
+  // The view connects again from the last ID that it applied.
+  expect(s.requests.at(-1)).toEqual({ path: streamPath, lastEventId });
+  expect(state).toMatchObject({ phase: 'cancelled', draft: { text: '' } });
 });
 
 test('does not wait before it replays a gap in a live write', async () => {

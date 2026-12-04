@@ -1,10 +1,11 @@
 import { hasMeaningfulEvidence, isAssumptionCard, type EvidenceLedger } from '../research/evidence/index';
+import { MATERIAL_IMPORTANCE, coverageState, materialQuestions } from '../research/evidence/material';
 import { finalizationDeadlineOf, synthesisDeadlineOf } from '../research/runs/presets';
 import {
   QUERY_PURPOSES,
-  dispatchableFollowUps,
   fallbackPlan,
   fitQuery,
+  initialBranchesOf,
   queryPurposeOf,
   queryPurposesOf,
   type DossierStopReason,
@@ -15,27 +16,24 @@ import {
   type TerminalRunStatus,
 } from '../research/runs/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
-import { normalizeQuery } from '../providers/index';
+import { intentByFilter, normalizeQuery } from '../providers/index';
 import type { RoundContext, RoundDecision, RunEventPayload, RunLoop, StoredTask, TaskIntent, TaskState } from '../service/index';
+import { stepAdversarial, type AdversarialStep } from './adversarial-work';
 import { SPECULATIVE_BRANCH_ID, type BranchInput } from './jobs';
 import { jobTaskKey } from './keys';
+import { intakeLabels } from './decisions';
+import { isRatingTask } from './followup';
+import { stepFollowUps } from './followup-work';
+import { researchAdmission, taskOpen, type SearchProviders } from './research-admission';
+import { WORKER_SETTINGS } from './settings';
+import { isVerificationTask } from './verification';
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 type Phase = Extract<RunEventPayload, { type: 'run.phase' }>['phase'];
 const TASK_ENDED: readonly TaskState[] = ['succeeded', 'failed', 'cancelled'];
 /** The task types that plan, search and extract. The research of a run stops when each of their records ended. */
 const RESEARCH_TYPES: readonly string[] = ['research.plan', 'research.branch'];
-
-/**
- * The importance from which a required question is material to the answer (spec.md §4.6: "a material gap"). A limit
- * that stops the research with a material question without evidence gives a partial report.
- */
-export const MATERIAL_IMPORTANCE = 0.8;
-/**
- * The time that a follow-up search needs to be worth a task: its search, its extraction and its analysis. A follow-up
- * that starts later ends at the deadline of the research without an answer.
- */
-const FOLLOW_UP_TIME_MS = 1_500;
+export { MATERIAL_IMPORTANCE };
 
 /**
  * The reasons of the terminal events and statuses of a run that the loop decides. Each one is a text for a user: it
@@ -44,11 +42,18 @@ const FOLLOW_UP_TIME_MS = 1_500;
  */
 export const TERMINAL_REASONS = Object.freeze({
   noEvidence: 'The research found no meaningful evidence, so there is no report.',
+  /** A limit stopped the research before it found meaningful evidence. The snapshot of a run states the cause of its end in its stop reason alone. */
+  researchDeadline: 'The time limit of the research ended before it found meaningful evidence, so there is no report.',
+  researchBudget: 'The research reached a limit on work or on spend before it found meaningful evidence, so there is no report.',
   noReport: 'The report writer could not write the report.',
   /** The reason states the limit, because the stop reason of the run is its only other statement (spec.md §8.3). */
   writerBudget: 'The spend limit of the run refused the call of its report writer, so there is no report.',
+  /** A limit stopped the checks of the claims of the report. The reason states the limit, as for the writer. */
+  verifyBudget: 'The spend limit of the run stopped the checks of the report, so there is no verified report.',
   wallClock: 'The time limit of the run ended before its report was ready.',
   notVerified: 'The report of the run did not pass its verification.',
+  /** The report exists and is partial, because its checks hedged or removed a statement of the executive summary, or because they left material statements that no judgment settled. */
+  claimsUnverified: 'the checks of the claims in its verification changed a statement of the executive summary, or could not settle a material statement',
 });
 
 type JobType = 'research.plan' | 'research.branch' | 'research.synthesize' | 'research.verify';
@@ -80,7 +85,8 @@ interface Work {
 
 /**
  * What the branch work of a run stated, for its limits (spec.md §4.6). A record that a coordinator cancelled before
- * its start states nothing.
+ * its start states nothing. A record that started states its queries, also when a coordinator cancelled it later: its
+ * searches left the process.
  */
 interface SearchUse {
   /** The branches of the plan that have a task in the run. A follow-up round of a branch adds no branch. */
@@ -89,11 +95,38 @@ interface SearchUse {
   requests: number;
   /** The normalized queries that the records state. A query of a run goes to one task. */
   readonly queries: Set<string>;
+  /** The branch tasks that stated something. Each task makes at least one search request. */
+  tasks: number;
 }
 
 export interface ResearchLoopOptions {
   /** The number of attempts of one unit of work before the loop gives the work up. The default is 3. */
   maxAttempts?: number;
+  /**
+   * The branch tasks of the run that are open at the same time, and that the loop admits in one round. The default is
+   * the size of the pool of the branch tasks of the worker.
+   */
+  branchConcurrency?: number;
+  /** `true` when the decisions of the worker can rate a gap: a follow-up then waits for the ratings of its gaps. */
+  scoreGaps?: boolean;
+  /**
+   * The search provider of each purpose of a query. An estimate then reads the measurements of that provider, and a
+   * refusal of that provider holds its searches. The default names no provider: an estimate reads each measurement, and
+   * a refusal of any provider holds the searches.
+   */
+  searchProviders?: SearchProviders;
+  /**
+   * `true` when the decisions of the worker can judge a claim and a passage. The loop then admits a verification of the
+   * sources that the branches flag and of the pivotal claims, and one independent branch for each investigation that a
+   * verification states (spec.md §4.3, §4.5).
+   */
+  verify?: boolean;
+  /**
+   * `true` when the decisions of the worker can screen the entailment of a citation. The job `research.verify` then
+   * checks the claims of the draft, and the run ends only when that pass stored its result. Without it, the citation
+   * checks of the report domain are the whole verification.
+   */
+  checkClaims?: boolean;
 }
 
 /** The time at which the research of the run ends, in UTC milliseconds. */
@@ -109,12 +142,8 @@ export function speculativeInput(run: ResearchRun): BranchInput {
 
 /** The coverage of the plan is adequate when each required question has a claim with support (spec.md §4.6). */
 export function coverageAdequate(ledger: EvidenceLedger): boolean {
-  return (ledger.plan?.requiredQuestions.length ?? 0) > 0 && ledger.coverage.every((entry) => entry.state !== 'missing');
-}
-
-/** The state of one required question in the coverage, or `missing` when the coverage has no entry for it. */
-function stateOf(ledger: EvidenceLedger, questionId: string): EvidenceLedger['coverage'][number]['state'] {
-  return ledger.coverage.find((entry) => entry.requiredQuestionId === questionId)?.state ?? 'missing';
+  const questions = materialQuestions(ledger);
+  return questions.length > 0 && questions.every(({ id }) => coverageState(ledger, id) === 'covered');
 }
 
 /** The cards of the claims of a run. The cards of the assumptions of the plan are not findings. */
@@ -124,7 +153,7 @@ function findingsOf(ledger: EvidenceLedger | null): number {
 
 /** `true` when a required question of the plan that is material to the answer has no evidence or has a conflict. */
 export function hasMaterialGap(ledger: EvidenceLedger): boolean {
-  return ledger.unresolved.some((item) => item.questionId !== undefined && item.importance >= MATERIAL_IMPORTANCE);
+  return materialQuestions(ledger).some(({ id }) => coverageState(ledger, id) !== 'covered');
 }
 
 /** A dossier has no stop reason `low_expected_value` (spec.md §6): its research stopped with what it found. */
@@ -134,20 +163,38 @@ function dossierReason(stopReason: RunStopReason | undefined): DossierStopReason
 
 const LIMIT_CAUSES: Readonly<Partial<Record<RunStopReason, string>>> = {
   deadline: 'its time limit',
-  budget: 'its spend limit',
+  budget: 'its research budget',
   user_finalize: 'the request of a client',
 };
 
 /**
  * How a run ends, and the text of its terminal event. The status agrees with the report (spec.md §5.3, §7.3): a run
- * is `completed` only when a writer wrote the report and its artifact is `verified`. The report is `partial` when the
- * fallback built it, when its artifact is `partial`, or when a limit stopped the research with a material gap.
+ * is `completed` only when a writer wrote the report, the pass of its verification ended, and its artifact is
+ * `verified`. The report is `partial` when the checks of the claims found material statements that stayed unsupported
+ * or unsettled, when the fallback built it, when its artifact is `partial`, or when a limit stopped the research with
+ * a material gap.
  */
 export function terminalOf(run: ResearchRun, draft: ReportDraft, report: ReportArtifact, ledger: EvidenceLedger): { status: TerminalRunStatus; reason?: string } {
   const cause = run.stopReason !== undefined && run.stopReason in LIMIT_CAUSES && hasMaterialGap(ledger) ? LIMIT_CAUSES[run.stopReason] : undefined;
   if (draft.origin === 'writer' && report.verificationStatus === 'verified' && cause === undefined) return { status: 'completed' };
-  const why = cause === undefined ? (draft.origin === 'writer' ? 'the writer stopped before the end of the draft' : 'a report writer did not write it') : `the research stopped at ${cause} with a gap in the coverage`;
+  const checksFailed = draft.origin === 'writer' && draft.completion === 'complete' && report.verificationStatus === 'partial' &&
+    draft.verification?.status === 'finished' && draft.verification.claims !== undefined;
+  const why = cause !== undefined ? `the research stopped at ${cause} with a gap in the coverage`
+    : checksFailed ? TERMINAL_REASONS.claimsUnverified
+    : draft.origin === 'writer' ? 'the writer stopped before the end of the draft' : 'a report writer did not write it';
   return { status: 'partial', reason: `The report is partial, because ${why}.` };
+}
+
+/**
+ * The reason of a run that fails because its dossier has no meaningful evidence (spec.md §7.3: "No meaningful
+ * evidence"). A limit that stopped the research is the cause of the failure, so the reason states that limit. The
+ * deadline of the research counts from the creation of the run, and it includes the time of the run in the queue. A
+ * run that no limit stopped fails with the reason of the evidence alone.
+ */
+export function noEvidenceReasonOf(stopReason: RunStopReason | undefined): string {
+  if (stopReason === 'deadline') return TERMINAL_REASONS.researchDeadline;
+  if (stopReason === 'budget') return TERMINAL_REASONS.researchBudget;
+  return TERMINAL_REASONS.noEvidence;
 }
 
 function latestOf(tasks: readonly StoredTask[]): StoredTask | undefined {
@@ -171,9 +218,12 @@ function branchInputOf(task: StoredTask): BranchInput {
     queries: stringsOf(input.queries),
     ...(Array.isArray(input.queryPurposes) ? { queryPurposes: purposesOf(input.queryPurposes) } : {}),
     ...(Array.isArray(input.requiredQuestionIds) ? { requiredQuestionIds: stringsOf(input.requiredQuestionIds) } : {}),
+    ...(typeof input.gap === 'string' ? { gap: input.gap } : {}),
     ...(input.critical === true ? { critical: true } : {}),
     round: typeof input.round === 'number' ? input.round : 1,
     ...(input.speculative === true ? { speculative: true } : {}),
+    ...(input.adversarial === true ? { adversarial: true } : {}),
+    ...(typeof input.investigation === 'string' ? { investigation: input.investigation } : {}),
   };
 }
 
@@ -213,9 +263,10 @@ function branchWork(run: ResearchRun, context: RoundContext, input: BranchInput,
 
 /** What the branch work of a run stated, in the order of admission. */
 function searchUseOf(context: RoundContext): SearchUse {
-  const use: SearchUse = { branches: new Set(), requests: 0, queries: new Set() };
+  const use: SearchUse = { branches: new Set(), requests: 0, queries: new Set(), tasks: 0 };
   for (const task of context.tasks) {
-    if (task.taskType !== 'research.branch' || task.state === 'cancelled') continue;
+    if (task.taskType !== 'research.branch' || (task.state === 'cancelled' && task.startedAt === null)) continue;
+    use.tasks += 1;
     use.branches.add(String(task.input?.branchId));
     const queries = stringsOf(task.input?.queries);
     use.requests += queries.length;
@@ -229,7 +280,13 @@ const requestRoom = (use: SearchUse, limit: number): number => Math.max(0, limit
 
 /** The queries that no unit of the run states. */
 function freeQueries(queries: readonly string[], use: SearchUse): string[] {
-  return queries.filter((query) => !use.queries.has(normalizeQuery(query)));
+  const seen = new Set<string>();
+  return queries.filter((query) => {
+    const key = normalizeQuery(query);
+    if (use.queries.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** The evidence that the research retrieved before the plan, for the deterministic plan: one item for each source. */
@@ -250,15 +307,20 @@ function evidenceOf(ledger: EvidenceLedger | null): { title: string; text: strin
  * 1. The research starts with one broad speculative search from the question and with the planning task at the same
  *    time. A plan that failed gives way to the deterministic plan, which needs no model and no clarification.
  * 2. While the run is in research, the loop admits the first round of each branch of the plan, and then a follow-up
- *    round for a branch that can close a gap in the coverage. A query of the run goes to one task. The limits of the
- *    run bound the branches, the search requests and the rounds of a branch.
- * 3. The research stops when its work ended or at its deadline. The loop admits no research work after the stop, it
- *    cancels the tasks that did not end, and it freezes the dossier.
- * 4. A dossier without meaningful evidence fails the run. Each other run gets a draft and its verification, and the
- *    terminal status agrees with the report.
+ *    task for a material gap in the coverage, in the order of the priority of the gap (spec.md §4.6). A query of the
+ *    run goes to one task. The limits of the run bound the branches, the tasks, the search requests and the rounds of
+ *    a branch, and the loop admits no more branch tasks at one time than the pool of the worker runs.
+ * 3. The research stops when each material question has adequate evidence, at its deadline, or when no useful work
+ *    fits the limits. The admission closes at the stop. A branch task that no worker started is cancelled, because its
+ *    searches can no longer change the coverage. A branch task that a worker started ends, and then the dossier
+ *    freezes.
+ * 4. A dossier without meaningful evidence fails the run. Its reason states the limit that stopped the research, when
+ *    a limit stopped it. Each other run gets a draft and its verification, and the terminal status agrees with the
+ *    report.
  */
 export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+  const concurrency = Math.max(1, options.branchConcurrency ?? WORKER_SETTINGS.concurrency['research.branch']);
 
   /**
    * Stops the research tasks that did not end (spec.md §4.6: "admission closes at freeze ... obsolete tasks cancelled
@@ -320,53 +382,128 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       await operations.consolidateEvidence(run.id);
       ledger = (await operations.loadRun(run.id)).ledger ?? null;
     }
-
     const use = searchUseOf(context);
+    // What the research spent and stated, and what a new task needs (spec.md §4.6). The round reads the attempts of the
+    // providers of the run once.
+    const admission = researchAdmission(context, (await context.researchAttempts?.()) ?? [], options.searchProviders);
     let budgetStopped = false;
-    let open = false;
-    let active = context.tasks.filter((task) => task.taskType === 'research.branch' && !TASK_ENDED.includes(task.state)).length;
+    let timeStopped = false;
+    let retryAt = end;
+    const newBranches: BranchInput[] = [];
+    // A branch serves a question that has no support, or it is the work of the plan that states no question. The tasks
+    // of the branches whose questions each have support get no new admission: their work can no longer change the coverage.
+    const needed = (ids: readonly string[]) => ids.length === 0 || ledger === null || ids.some((id) => coverageState(ledger!, id) !== 'covered');
+    const material = new Set(ledger === null ? [] : materialQuestions(ledger).map(({ id }) => id));
+    // The branch tasks that are open: queued, or in a worker. The loop cancels none of them here. Only the round that
+    // finds the coverage adequate cancels the tasks that no worker started.
+    let active = context.tasks.filter((task) => task.taskType === 'research.branch' && taskOpen(task)).length;
 
     /**
      * Steps one round of one branch. A round that has no record takes its input from `makeInput`: `null` means that
-     * the round needs no task. The limits of the run admit the work: a new branch needs room in the limit of branches,
-     * and its queries get at most the room that the limit of search requests leaves. Work that a limit refused gets
-     * no task, and the run stops with the reason `budget`.
+     * the round needs no task. The limits of the run admit the work: a task needs a free slot of concurrency, a new
+     * branch needs room in the limit of branches and in the limit of tasks, and its queries get at most the room that
+     * the limit of search requests leaves. Work that a limit refused gets no task, and the run stops with the reason
+     * `budget`.
+     *
+     * With `optional`, the branch is an investigation of the verification (spec.md §4.3). Its question needs no gap,
+     * and a limit that refuses the branch changes no stop reason: the investigation is work that the run goes without.
+     * The result is `true` when the round admitted a task.
      */
-    const stepBranch = async (branchId: string, round: number, makeInput: () => BranchInput | null): Promise<void> => {
+    const stepBranch = async (branchId: string, round: number, makeInput: () => BranchInput | null, optional = false): Promise<boolean> => {
       const tasks = tasksOfType(context, 'research.branch', inBranch(branchId, round));
       const latest = latestOf(tasks);
       const input = latest === undefined ? makeInput() : branchInputOf(latest);
-      if (input === null) return;
+      if (input === null || (!optional && !needed(input.requiredQuestionIds ?? []))) return false;
       const retry = latest !== undefined && latest.state === 'failed' && latest.attempt < maxAttempts && latest.error?.retryable !== false;
-      // The limit of branches admits the branches of the plan. A follow-up round of a branch that is in the run is no
-      // new branch: the limit of the rounds of a branch bounds it.
-      if (latest === undefined && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) {
-        budgetStopped = true;
-        return;
-      }
-      // A retry makes the requests of the attempt that failed, so it takes their room in its place.
-      if (retry && input.queries.length > requestRoom(use, limits.maxSearchRequests) + stringsOf(latest?.input?.queries).length) {
-        budgetStopped = true;
-        return;
-      }
-      const step = await stepWork(context, branchWork(run, context, input, branchId, round), maxAttempts);
-      if (step.state !== 'open') return;
-      open = true;
-      if (step.admitted) {
-        active += 1;
-        use.requests += input.queries.length;
-        if (latest === undefined) {
-          // The queries of the new task are in the run. A later task of this round states none of them.
-          use.branches.add(branchId);
-          for (const query of input.queries) use.queries.add(normalizeQuery(query));
+      if (!optional && latest?.state === 'failed' && latest.attempt >= maxAttempts && latest.error?.retryable !== false &&
+          input.requiredQuestionIds?.some((id) => material.has(id))) budgetStopped = true;
+      if (latest === undefined || retry) {
+        // A new task fits the time of its provider and the time of the research (spec.md §4.6). Its searches wait for
+        // the delay that a refusal of the provider stated. A task that cannot end before the cutoff gets no worker:
+        // its work can no longer contribute to the dossier.
+        const estimate = admission.estimate(input.queryPurposes ?? [], input.gap === undefined ? 'fast' : 'deep');
+        if (estimate.readyAt >= end || Math.max(estimate.readyAt, now) + estimate.latencyMs >= end) {
+          if (!optional) timeStopped = true;
+          return false;
+        }
+        if (estimate.readyAt > now) {
+          retryAt = Math.min(retryAt, estimate.readyAt);
+          return false;
         }
       }
+      if ((latest === undefined || retry) && active >= concurrency) return false;
+      // The limits refuse an optional branch without a stop reason.
+      const refuse = (): false => {
+        if (!optional) budgetStopped = true;
+        return false;
+      };
+      if ((latest === undefined || retry) && use.tasks >= limits.maxSearchRequests) return refuse();
+      // The limit of branches admits the branches of the plan. A follow-up round of a branch that is in the run is no
+      // new branch: the limit of the rounds of a branch bounds it.
+      if (latest === undefined && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) return refuse();
+      // A retry makes the requests of the attempt that failed, so it takes their room in its place.
+      if (retry && input.queries.length > requestRoom(use, limits.maxSearchRequests) + stringsOf(latest?.input?.queries).length) return refuse();
+      const step = await stepWork(context, branchWork(run, context, input, branchId, round), maxAttempts);
+      if (step.state !== 'open' || !step.admitted) return false;
+      active += 1;
+      use.tasks += 1;
+      use.requests += input.queries.length;
+      newBranches.push(input);
+      if (latest === undefined) {
+        // The queries of the new task are in the run. A later task of this round states none of them.
+        use.branches.add(branchId);
+        for (const query of input.queries) use.queries.add(normalizeQuery(query));
+      }
+      return true;
     };
+
+    // The verification of the evidence and the investigations that it asks for (spec.md §4.3, §4.5). A round calls the
+    // step once here. A round after which no branch work is open calls it again with `final`.
+    const adversarial = async (final: boolean): Promise<AdversarialStep> =>
+      stepAdversarial({
+        context,
+        ledger,
+        cutoff: end,
+        verify: options.verify === true,
+        maxAttempts,
+        final,
+        freeQueries: (queries) => freeQueries(queries, use),
+        queryRoom: () => requestRoom(use, limits.maxSearchRequests),
+        hasSlot: () => active < concurrency,
+        investigate: (input) => stepBranch(input.branchId, input.round, () => input, true),
+      });
+
+    if (ledger !== null && coverageAdequate(ledger)) {
+      // Each material question has adequate evidence, so the admission is closed and the dossier freezes as soon as
+      // the tasks in flight end (spec.md §4.6). A rating has no evidence to add. A branch task that no worker started
+      // makes searches that can no longer change the coverage: the round cancels it (spec.md §4.6: "Skip redundant or
+      // queued work when it can no longer contribute"). A task that a worker started ends: its searches are in flight,
+      // the run pays for them, and their evidence is corroboration. Only those tasks stay open, with the branches of
+      // the investigations: a verdict of the verification can state that a claim of high impact is wrong or that it
+      // conflicts with a source, and an independent search then changes what the report can state.
+      for (const task of context.tasks) {
+        if (isRatingTask(task) && !TASK_ENDED.includes(task.state)) await context.cancel(task.taskKey);
+      }
+      const open = context.tasks.filter((task) => task.taskType === 'research.branch' && !TASK_ENDED.includes(task.state));
+      for (const task of open) {
+        if (task.state !== 'running' && task.input?.adversarial !== true) await context.cancel(task.taskKey);
+      }
+      const inFlight = open.filter((task) => task.state === 'running' || task.input?.adversarial === true).length;
+      // The verification ends its work on the state of the ledger before the dossier freezes.
+      const verification = await adversarial(true);
+      if (inFlight > 0 || verification.open || verification.admitted > 0) {
+        await progress(context, { phase: 'investigating', activeBranches: inFlight, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
+        return { action: 'wait', deadlineAt: new Date(Math.min(end, verification.wakeAt)).toISOString() };
+      }
+      await operations.stopResearch(run.id, { reason: 'sufficient' });
+      return { action: 'again' };
+    }
 
     // The speculative search starts with the planning task, and each one ends without the other (spec.md §4.2).
     await stepBranch(SPECULATIVE_BRANCH_ID, 1, () => speculativeInput(run));
 
     let plan = ledger?.plan;
+    let plannedRun = run;
     if (plan === undefined) {
       // The objective of the plan is the question of the run.
       const objective = run.request.topic;
@@ -374,7 +511,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         context,
         {
           taskType: 'research.plan',
-          tasks: tasksOfType(context, 'research.plan'),
+          tasks: tasksOfType(context, 'research.plan', (task) => !isRatingTask(task) && !isVerificationTask(task)),
           intentOf: (attempt) => ({ runId: run.id, taskType: 'research.plan', taskKey: jobTaskKey('research.plan', run.id, objective, attempt), attempt, input: { question: objective } }),
         },
         maxAttempts,
@@ -382,9 +519,12 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       if (planning.state === 'gave_up') {
         // The plan failed or it took too long. The deterministic plan needs no model, and the run keeps its assumption.
         plan = fallbackPlan({ question: run.request.topic, evidence: evidenceOf(ledger) });
-        await operations.setPlan(run.id, { plan });
+        await operations.setPlan(run.id, { plan, classification: intakeLabels(intentByFilter(run.request.topic)) });
         await operations.consolidateEvidence(run.id);
-        ledger = (await operations.loadRun(run.id)).ledger ?? null;
+        const loaded = await operations.loadRun(run.id);
+        ledger = loaded.ledger;
+        if (ledger !== null) for (const { id } of materialQuestions(ledger)) material.add(id);
+        plannedRun = loaded.run;
       } else {
         await progress(context, { phase: 'discovering', activeBranches: active, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger) });
         return { action: 'wait', deadlineAt: new Date(end).toISOString() };
@@ -396,8 +536,10 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     // The run is in research here: its status is `researching`, and no request to finalize waits. A finalize or a
     // cancel takes the lock of the run row, so it waits for this round. The next round then reads the new status and
     // admits nothing (spec.md §4.6: "admission closes at freeze").
-    const material = new Set(plan.requiredQuestions.filter((question) => question.importance >= MATERIAL_IMPORTANCE).map((question) => question.id));
-    for (const branch of plan.branches) {
+    const planBranches = initialBranchesOf(plannedRun, plan);
+    if (planBranches.length < plan.branches.length &&
+        (planBranches.length === limits.maxBranches - 1 || planBranches.length === limits.maxSearchRequests - 1)) budgetStopped = true;
+    for (const branch of planBranches) {
       const purposes = queryPurposesOf(branch);
       await stepBranch(branch.id, 1, () => {
         // The limit of search requests can cut the queries of a branch, or refuse the branch.
@@ -418,38 +560,48 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       });
     }
 
-    // The follow-up round of a branch. The analysis of the branch stated its queries after the first round.
-    const branches = [...new Set(context.tasks.filter((task) => task.taskType === 'research.branch' && task.input?.speculative !== true).map((task) => String(task.input?.branchId)))];
-    for (const branchId of branches) {
-      const rounds = context.tasks.filter((task) => task.taskType === 'research.branch' && task.input?.branchId === branchId && task.state === 'succeeded');
-      const last = rounds.reduce<StoredTask | undefined>((latest, task) => (latest === undefined || Number(task.input?.round) > Number(latest.input?.round) ? task : latest), undefined);
-      if (last === undefined || Number(last.input?.round) >= limits.maxSearchRoundsPerBranch) continue;
-      await stepBranch(branchId, Number(last.input?.round) + 1, () => {
-        const previous = branchInputOf(last);
-        // "Dispatch the next task only if it can plausibly close a material gap" (spec.md §4.6). Each question of the
-        // branch has support, or the time that a follow-up needs is not left: a new search cannot close a gap.
-        if ((previous.requiredQuestionIds ?? []).every((id) => stateOf(evidence, id) === 'covered') || now + FOLLOW_UP_TIME_MS >= end) return null;
-        const branch = plan.branches.find((item) => item.id === branchId) ?? {};
-        const stated = dispatchableFollowUps(last.result?.followUpQueries);
-        const free = freeQueries(stated, use);
-        const queries = free.slice(0, requestRoom(use, limits.maxSearchRequests));
-        if (queries.length < free.length) budgetStopped = true;
-        if (queries.length === 0) return null;
-        return { ...previous, queries, queryPurposes: queries.map((query) => queryPurposeOf(query, branch)), round: previous.round + 1 };
-      });
-    }
+    const followUps = await stepFollowUps({
+      context: plannedRun === run ? context : { ...context, run: plannedRun },
+      evidence,
+      planBranches,
+      cutoff: end,
+      scoreGaps: options.scoreGaps === true,
+      admission,
+      maxAttempts,
+      newBranches,
+      freeQueries: (queries) => freeQueries(queries, use),
+      queryRoom: () => requestRoom(use, limits.maxSearchRequests),
+      hasSlot: () => active < concurrency,
+      admit: async (input) => {
+        const before = active;
+        await stepBranch(input.branchId, input.round, () => input);
+        return active > before;
+      },
+    });
 
-    if (open) {
+    active -= followUps.cancelled;
+    // A verification that is open is research work: its verdicts change the groups and the unresolved claims.
+    const verification = await adversarial(false);
+    const until = Math.min(followUps.wakeAt, retryAt, verification.wakeAt);
+    if (active > 0 || verification.open || until < end) {
       await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: evidence.sources.length, findings: findingsOf(evidence) });
-      return { action: 'wait', deadlineAt: new Date(end).toISOString() };
+      return { action: 'wait', deadlineAt: new Date(until).toISOString() };
     }
-    // No research work is open. A limit that stopped the research keeps its reason. The other runs stop with the state
-    // of the coverage: the evidence answers each required question, or no more evidence has an expected value.
-    const current = (await operations.loadRun(run.id)).ledger;
-    const byBudget = budgetStopped || context.tasks.some((task) =>
+    // No branch work is open, and none can start. The last verification reads the state of the ledger after the last
+    // evidence: it waits for no window. An investigation that it asks for is a branch task, so the research goes on.
+    const last = await adversarial(true);
+    if (last.open || last.admitted > 0) {
+      await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: evidence.sources.length, findings: findingsOf(evidence) });
+      return { action: 'wait', deadlineAt: new Date(Math.min(end, last.wakeAt)).toISOString() };
+    }
+    // No research work is open, and none can start. A limit that stopped the research keeps its reason: a limit of work
+    // or of spend gives `budget`, and work that cannot end before the cutoff gives `deadline`. The other runs stop
+    // because more evidence has a low expected value. The dossier is not adequate here: the round above stops a run
+    // with adequate coverage.
+    const byBudget = budgetStopped || followUps.budgetStopped || context.tasks.some((task) =>
       task.error?.code === 'budget' || (task.taskType === 'research.branch' &&
         (task.result?.outcome === 'budget' || Number(task.result?.refusedByBudget) > 0)));
-    const reason: RunStopReason = byBudget ? 'budget' : current !== null && coverageAdequate(current) ? 'sufficient' : 'low_expected_value';
+    const reason: RunStopReason = byBudget ? 'budget' : followUps.timeStopped || timeStopped ? 'deadline' : 'low_expected_value';
     await operations.stopResearch(run.id, { reason });
     return { action: 'again' };
   };
@@ -460,12 +612,16 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     if (ledger?.dossier == null) {
       // The research ended. No task starts after the freeze, and the dossier is the stable snapshot for the report.
       await cancelResearch(context, true);
+      if (ledger?.plan === undefined && (run.stopReason === 'deadline' || run.stopReason === 'budget')) {
+        await operations.setPlan(run.id, { plan: fallbackPlan({ question: run.request.topic, evidence: evidenceOf(ledger) }) });
+      }
       await operations.freezeDossier(run.id, { stopReason: dossierReason(run.stopReason) });
       await progress(context, { phase: 'checking', activeBranches: 0, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger ?? null) });
       return { action: 'again' };
     }
-    // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6).
-    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: TERMINAL_REASONS.noEvidence };
+    // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6). The run keeps the stop
+    // reason of its research, so a limit that stopped the research stays the cause that the snapshot states.
+    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: noEvidenceReasonOf(run.stopReason) };
     if (draft === null) {
       const deadline = synthesisDeadlineOf(run, synthesisStartedAt);
       const tasks = tasksOfType(context, 'research.synthesize');
@@ -509,18 +665,30 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     const { run, operations } = context;
     const { ledger, draft, report, synthesisStartedAt } = await operations.loadRun(run.id);
     if (draft === null || ledger === null) return { action: 'fail', reason: 'The run is in verification and has no draft of the report.' };
-    if (report !== null && report.version >= draft.version) {
-      // `report.completed` went out when the report was stored. The terminal event follows it, and both agree.
-      const terminal = terminalOf(run, draft, report, ledger);
+    const stored = report !== null && report.version >= draft.version ? report : null;
+    /** Ends the run with the report of its draft. `report.completed` went out when the report was stored, and the terminal event agrees with it. */
+    const finish = async (final: ReportArtifact): Promise<RoundDecision> => {
+      const terminal = terminalOf(run, draft, final, ledger);
       await operations.advanceRun(run.id, terminal.reason === undefined ? { to: terminal.status } : { to: terminal.status, reason: terminal.reason });
       return { action: 'finish' };
-    }
+    };
+    // A writer stores the report of its draft with the draft. When the worker checks the claims, the run waits for that
+    // pass: the report of a complete draft is `verified` after the citation checks alone.
+    const checked = draft.verification?.status === 'finished' && draft.verification.claims !== undefined;
+    if (stored !== null && (checked || options.checkClaims !== true)) return finish(stored);
     const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
     if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
     const checking = await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
-    return checking.state === 'gave_up'
-      ? { action: 'fail', reason: TERMINAL_REASONS.notVerified }
-      : { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
+    // The record of the verification ended with no result of the pass of the claims, and the report of the draft exists.
+    // A process without the screening made the citation checks of the report domain only. That report is final, and
+    // the run does not wait for a pass that cannot come.
+    if (checking.state === 'ended' && stored !== null) return finish(stored);
+    if (checking.state !== 'gave_up') return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
+    // The record of the task states the refusal of the budget: its error is not one that a new attempt repairs. A
+    // limit stopped the checks, so the run fails with the stop reason of that limit. Each other cause is no limit.
+    return checking.task.error?.code === 'budget'
+      ? { action: 'fail', reason: TERMINAL_REASONS.verifyBudget, stopReason: 'budget' }
+      : { action: 'fail', reason: TERMINAL_REASONS.notVerified };
   };
 
   return {

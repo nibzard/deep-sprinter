@@ -4,12 +4,24 @@ import type { ResearchEvent, ResearchRun } from './research-contract';
 import { applyReportArtifact, phaseOf, researchReducer, stateFromSnapshot } from './research-state';
 import type { ResearchState } from './research-state';
 
+/** What the client knows of its connection to the API. */
+export interface StreamConnection {
+  /** False after `UNAVAILABLE_AFTER` failed reads in a row. The client goes on and tries again. */
+  available: boolean;
+  /** The time of the first failed read of the row. The view has no news of the run since then. */
+  failedAt: number | null;
+}
+
 export interface StreamSubscriptionOptions {
   runId: string;
   onState: (state: ResearchState) => void;
+  onConnection?: (connection: StreamConnection) => void;
   signal?: AbortSignal;
   reconnectDelayMs?: number;
 }
+
+/** The client reports that the API is unavailable after this number of failed reads in a row. */
+export const UNAVAILABLE_AFTER = 3;
 
 /** The most events that one page of `GET /v1/research-runs/:id/events` has. */
 const EVENT_PAGE = 100;
@@ -87,13 +99,39 @@ async function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function retryRead<T>(read: () => Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+/** Counts the failed reads in a row. It reports when the API is unavailable and again when the API answers. */
+function connectionReport(onConnection: StreamSubscriptionOptions['onConnection']) {
+  let failures = 0;
+  let failedAt = 0;
+  let unavailable = false;
+  return {
+    answered(): void {
+      // An answer ends the row: a later outage counts from its own first failure.
+      failures = 0;
+      if (!unavailable) return;
+      unavailable = false;
+      onConnection?.({ available: true, failedAt: null });
+    },
+    failed(): void {
+      failures += 1;
+      if (failures === 1) failedAt = Date.now();
+      if (failures < UNAVAILABLE_AFTER || unavailable) return;
+      unavailable = true;
+      onConnection?.({ available: false, failedAt });
+    },
+  };
+}
+
+async function retryRead<T>(read: () => Promise<T>, ms: number, signal?: AbortSignal, report?: ReturnType<typeof connectionReport>): Promise<T> {
   for (;;) {
     signal?.throwIfAborted();
     try {
-      return await read();
+      const value = await read();
+      report?.answered();
+      return value;
     } catch (error) {
       if (!retryable(error)) throw error;
+      report?.failed();
       await wait(ms, signal);
     }
   }
@@ -153,10 +191,11 @@ async function restoreRun(client: ResearchClient, snapshot: ResearchRun, signal?
 }
 
 export async function subscribeToResearchRun(client: ResearchClient, options: StreamSubscriptionOptions): Promise<ResearchState> {
-  const { runId, onState, signal, reconnectDelayMs = 500 } = options;
-  const readSnapshot = (): Promise<ResearchRun> => retryRead(() => client.getRun(runId, signal), reconnectDelayMs, signal);
+  const { runId, onState, onConnection, signal, reconnectDelayMs = 500 } = options;
+  const report = connectionReport(onConnection);
+  const readSnapshot = (): Promise<ResearchRun> => retryRead(() => client.getRun(runId, signal), reconnectDelayMs, signal, report);
   const restore = (snapshot: ResearchRun): Promise<ResearchState> =>
-    retryRead(() => restoreRun(client, snapshot, signal), reconnectDelayMs, signal);
+    retryRead(() => restoreRun(client, snapshot, signal), reconnectDelayMs, signal, report);
 
   let snapshot = await readSnapshot();
   let state = await restore(snapshot);
@@ -171,6 +210,7 @@ export async function subscribeToResearchRun(client: ResearchClient, options: St
     let gap = false;
     try {
       const response = await client.openRunStream(runId, cursor, signal);
+      report.answered();
       for await (const event of streamEvents(response, runId, signal)) {
         if (event.id <= state.lastEventId) continue;
         if (event.id !== state.lastEventId + 1) {
@@ -182,6 +222,9 @@ export async function subscribeToResearchRun(client: ResearchClient, options: St
           break;
         }
         state = await applyEvent(client, state, event, signal);
+        // Only the snapshot has the coverage of the run. A page that follows the run has the snapshot of its start, so
+        // it reads the snapshot when a partial report ends the run. Its banner then states the same cause as after a reload.
+        if (event.type === 'run.terminal' && event.payload.status === 'partial') state = { ...state, coverage: (await readSnapshot()).coverage };
         signal?.throwIfAborted();
         onState(state);
         if (event.type === 'run.terminal') return state;
@@ -189,6 +232,7 @@ export async function subscribeToResearchRun(client: ResearchClient, options: St
     } catch (error) {
       if (error instanceof ResearchApiError && error.status === 410) expired = true;
       else if (!retryable(error)) throw error;
+      else report.failed();
     }
 
     // The API answered and the view has no reason to wait: the replay of a gap starts at once.

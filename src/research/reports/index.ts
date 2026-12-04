@@ -1,4 +1,17 @@
 export { REPORT_HEADINGS, buildReportArtifact, coverageLimitationsFor } from './artifact';
+export {
+  HEDGE_CONTRADICTED,
+  HEDGE_UNSUPPORTED,
+  STATEMENTS_PER_REQUEST,
+  afterEscalation,
+  afterScreening,
+  extractStatements,
+  patchClaims,
+  passageOf,
+  type LocatedStatement,
+  type Screening,
+  type StatementLine,
+} from './claims';
 export { checkCitations, checkUrls, withoutTrailingPunctuation, type CitationCheck, type UrlCheck } from './citations';
 export { draftFromChunks, reassembleDraft } from './drafts';
 export {
@@ -14,6 +27,8 @@ export {
 export { reportSections, type ReportSection } from './markdown';
 export * from './types';
 export {
+  blockingClaims,
+  changedConclusions,
   citationVerification,
   reportLabels,
   reportRevised,

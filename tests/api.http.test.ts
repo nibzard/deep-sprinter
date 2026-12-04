@@ -21,7 +21,9 @@ import {
   type ApiResearchRunReport,
   type ApiSourceList,
 } from '../src/api/responses';
+import { runUsageOf } from '../src/persistence/run-usage';
 import { migrate, PostgresRunStore } from '../src/persistence/index';
+import { InMemoryProviderAttemptLedger } from '../src/providers/attempt-ledger';
 import { RESEARCH_MODE_PRESETS, type ResearchPlan } from '../src/research/runs/index';
 import {
   ADMISSION_ERRORS,
@@ -31,13 +33,17 @@ import {
   InMemoryRunStore,
   ServiceError,
   createResearchService,
+  type CreateRunInput,
   type DeploymentConfiguration,
-  type ListEventsInput,
+  type ListRunsInput,
   type RecordEvidenceInput,
   type ResearchOperations,
   type ResearchService,
   type RunEvent,
   type RunEventPayload,
+  type RunPhase,
+  type RunSnapshot,
+  type RunUsageReader,
   type ServiceErrorCode,
 } from '../src/service/index';
 import { parseContract } from '../src/service/validation/errors';
@@ -155,11 +161,14 @@ interface Rig {
 
 let keys = 0;
 
-function rig(configuration: DeploymentConfiguration = CONFIGURATION): Rig {
+function rig(
+  configuration: DeploymentConfiguration = CONFIGURATION,
+  options: { usage?: RunUsageReader } = {},
+): Rig {
   let now = Date.parse(AT);
   let count = 0;
   const clock = (): string => new Date(now).toISOString();
-  const store = InMemoryRunStore.open({ now: clock });
+  const store = InMemoryRunStore.open({ now: clock, ...(options.usage === undefined ? {} : { usage: options.usage }) });
   const service = createResearchService({
     store,
     configuration,
@@ -292,8 +301,6 @@ function publicForm({ seq, runId, createdAt, type, ...members }: RunEvent): ApiR
 const eventCount = (r: Rig, runId: string): Promise<number> =>
   r.service.listEvents(CALLER, runId, { limit: 100 }).then((events) => events.length);
 
-const pageReads = (r: Rig): number => r.calls.filter(({ method }) => method === 'listEvents').length;
-
 describe('the /v1 HTTP endpoints on the research service', () => {
   describe('the capabilities', () => {
     test('come from the service of the deployment, and pass their schema', async () => {
@@ -342,15 +349,23 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         params: { topic: TOPIC, depth: 'quick', optimizeFor: 'balanced', harness: snapshot.harness },
         createdAt: AT,
         updatedAt: AT,
+        // A run that waits for its research has no deadline, no stage after `queued`, no plan and no provider call.
+        deadlineAt: null,
         stopReason: null,
         eventWatermark: 0,
         findings: [],
         stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
         limits: snapshot.limits,
+        timings: { queued: 0 },
+        coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
+        usage: {
+          inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+          reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+        },
         links: linksOf(run.id),
       });
-      // Four members are optional in the document until the service returns their data. The adapter sends none of them.
-      expect(Object.keys(run).filter((member) => ['coverage', 'deadlineAt', 'timings', 'usage'].includes(member))).toEqual([]);
+      // Each member of the run is a required member of the document: the answer lacks none and has no other one.
+      expect(Object.keys(run).sort()).toEqual([...document.components.schemas.ResearchRun.required].sort());
     });
 
     test('applies the defaults of the request, removes the whitespace of the topic, and gives the service the trimmed key', async () => {
@@ -421,6 +436,34 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         },
       ]);
       expect((await r.service.listRuns(CALLER)).runs.map(({ id }) => id)).toEqual([first.id]);
+    });
+
+    test('a new run whose snapshot the contract refuses gives 500 internal_error, and the store keeps no run and no key', async () => {
+      // The cause is a ceiling of the deployment above the range of the integers of the contract: the admission accepts
+      // the limit, and the schema of the snapshot refuses it. The service validates the snapshot before the commit, so
+      // the refusal leaves no run that can spend.
+      const r = rig({ ...CONFIGURATION, ceilings: { fast: { maxWallClockMs: 2 ** 53 } } });
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const refused = await r.create(BODY, { 'Idempotency-Key': KEY });
+        expect([refused.status, await problem(refused)]).toEqual([
+          500,
+          { type: `${PROBLEM_TYPE}/internal_error`, title: 'Internal Error', status: 500, detail: 'Unexpected error', instance: RUNS_PATH },
+        ]);
+        expect(logged.mock.calls).toEqual([['API request failed', expect.any(ServiceError)]]);
+        // No run exists after the refusal: the list of the API is empty.
+        expect(await listPage(r)).toEqual({ data: [], nextCursor: null });
+        // The key made no run. A deployment with valid ceilings makes a new run with that key on the same store.
+        const healthy = createResearchService({
+          store: r.store,
+          configuration: CONFIGURATION,
+          identity: { newRunId: () => 'run_healthy', now: () => AT },
+        });
+        const made = await healthy.createRun(CALLER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+        expect([made.id, made.status]).toEqual(['run_healthy', 'queued']);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     test('an unavailable report writer mode gives 400 harness_unavailable that names the harness that runs here', async () => {
@@ -679,7 +722,7 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         null,
         linksOf(id),
       ]);
-      // The run has no `run.phase` event and no `run.stats` event, so it has no phase and each count is zero.
+      // The snapshot has no phase and counts of zero: the run has no `run.phase` event and no `run.stats` event.
       expect([run.phase, run.stats]).toEqual([null, { activeBranches: 0, sourcesExamined: 0, findings: 0 }]);
     });
 
@@ -700,79 +743,55 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       expect([run.status, run.phase, run.stats]).toEqual(['running', 'investigating', { activeBranches: 7, sourcesExamined: 8, findings: 9 }]);
     });
 
-    test('an event that came after the snapshot does not show: the stats stay those of the watermark', async () => {
+    test('an event that came after the snapshot does not show: the phase and the stats stay those of the watermark', async () => {
       const r = rig();
       const { id, path } = await newRun(r);
       await researched(r, id);
-      await r.service.publishEvents(id, [stats(4, 5, 6)]);
+      await r.service.publishEvents(id, [phase('discovering'), stats(4, 5, 6)]);
       const watermark = (await r.service.getRun(CALLER, id)).eventWatermark;
 
-      // A worker writes an event between the read of the snapshot and the read of the events.
+      // A worker writes two events after the service read the snapshot and before the adapter built the answer.
       const api = apiWith(r, {
-        listEvents: async (ownerId: string, runId: string, input: ListEventsInput) => {
-          await r.service.publishEvents(runId, [stats(90, 91, 92)]);
-          return r.service.listEvents(ownerId, runId, input);
+        getRun: async (ownerId: string, runId: string) => {
+          const snapshot = await r.service.getRun(ownerId, runId);
+          await r.service.publishEvents(runId, [phase('writing'), stats(90, 91, 92)]);
+          return snapshot;
         },
       });
       const run = await runOf(await api(new Request(`${ORIGIN}${path}`)));
-      expect([run.eventWatermark, run.stats]).toEqual([watermark, { activeBranches: 4, sourcesExamined: 5, findings: 6 }]);
-      // A read that comes later sees the later event.
-      expect((await runOf(await r.call('GET', path))).stats).toEqual({ activeBranches: 90, sourcesExamined: 91, findings: 92 });
+      expect([run.eventWatermark, run.phase, run.stats]).toEqual([watermark, 'discovering', { activeBranches: 4, sourcesExamined: 5, findings: 6 }]);
+      // A read that comes later sees the later events.
+      const later = await runOf(await r.call('GET', path));
+      expect([later.eventWatermark, later.phase, later.stats]).toEqual([watermark + 2, 'writing', { activeBranches: 90, sourcesExamined: 91, findings: 92 }]);
     });
 
-    test('the read walks back from the watermark one page at a time, and stops when it has the phase and the stats', async () => {
+    test('one read of a run makes one call of the service and no call of the events, also when the last phase and stats are far behind the watermark', async () => {
       const r = rig();
-      // A run without events reads no page.
-      const queued = await newRun(r);
-      await r.call('GET', queued.path);
-      expect(pageReads(r)).toBe(0);
+      const { id, path } = await newRun(r);
+      await researched(r, id);
+      // 250 events came after the last `run.phase` event and the last `run.stats` event.
+      await r.service.publishEvents(id, [phase('writing'), stats(7, 8, 9), ...fillers(250)]);
+      r.calls.length = 0;
 
-      // The stats and the phase are 151 and 150 events before the end: the read needs two pages.
-      const near = await newRun(r);
-      await researched(r, near.id);
-      await r.service.publishEvents(near.id, [stats(1, 2, 3), phase('checking'), ...fillers(150)]);
-      const first = await runOf(await r.call('GET', near.path));
-      expect([first.phase, first.stats, pageReads(r)]).toEqual(['checking', { activeBranches: 1, sourcesExamined: 2, findings: 3 }, 2]);
+      const run = await runOf(await r.call('GET', path));
+      expect([run.phase, run.stats]).toEqual(['writing', { activeBranches: 7, sourcesExamined: 8, findings: 9 }]);
+      expect(r.calls).toEqual([{ method: 'getRun', args: [CALLER, id] }]);
+    });
 
-      // The stats are 250 events before the end: the read needs three pages.
-      const far = await newRun(r);
-      await researched(r, far.id);
-      await r.service.publishEvents(far.id, [stats(7, 8, 9), ...fillers(249), phase('writing')]);
-      const second = await runOf(await r.call('GET', far.path));
-      expect([second.phase, second.stats, pageReads(r)]).toEqual(['writing', { activeBranches: 7, sourcesExamined: 8, findings: 9 }, 5]);
+    test('one page of the list makes one call of the service and no call of the events of a run', async () => {
+      const r = rig();
+      for (let index = 0; index < 3; index += 1) {
+        const { id } = await newRun(r);
+        await researched(r, id);
+        await r.service.publishEvents(id, [phase('checking'), stats(1, 2, 3), ...fillers(250)]);
+      }
+      r.calls.length = 0;
 
-      // The stats are in the last page and the phase is in the page before it. The read continues after it has the stats.
-      const late = await newRun(r);
-      await researched(r, late.id);
-      await r.service.publishEvents(late.id, [phase('discovering'), ...fillers(150), stats(4, 5, 6)]);
-      const third = await runOf(await r.call('GET', late.path));
-      expect([third.phase, third.stats, pageReads(r)]).toEqual(['discovering', { activeBranches: 4, sourcesExamined: 5, findings: 6 }, 7]);
-
-      // A run that ended has no phase to find: the read stops after the page of its stats.
-      const ended = await newRun(r);
-      await researched(r, ended.id);
-      await r.service.publishEvents(ended.id, [...fillers(120), stats(7, 8, 9)]);
-      await r.service.cancelRun(CALLER, ended.id);
-      const fourth = await runOf(await r.call('GET', ended.path));
-      expect([fourth.status, fourth.phase, fourth.stats, pageReads(r)]).toEqual([
-        'cancelled',
-        null,
-        { activeBranches: 7, sourcesExamined: 8, findings: 9 },
-        8,
-      ]);
-
-      // The newest stats are the first event of the first page. The read takes them, and not the older ones.
-      const edge = await newRun(r);
-      await researched(r, edge.id);
-      await r.service.publishEvents(edge.id, [stats(1, 2, 3), ...fillers(3), stats(7, 8, 9), phase('checking'), ...fillers(98)]);
-      const fifth = await runOf(await r.call('GET', edge.path));
-      expect([fifth.phase, fifth.stats, pageReads(r)]).toEqual(['checking', { activeBranches: 7, sourcesExamined: 8, findings: 9 }, 9]);
-
-      // A run with one event: the page starts at the first event of the run.
-      const single = await newRun(r);
-      await r.service.publishEvents(single.id, [stats(5, 6, 7)]);
-      const sixth = await runOf(await r.call('GET', single.path));
-      expect([sixth.stats, pageReads(r)]).toEqual([{ activeBranches: 5, sourcesExamined: 6, findings: 7 }, 10]);
+      const page = await listPage(r);
+      expect(page.data.map(({ phase, stats }) => [phase, stats])).toEqual(
+        page.data.map(() => ['checking', { activeBranches: 1, sourcesExamined: 2, findings: 3 }]),
+      );
+      expect(r.calls).toEqual([{ method: 'listRuns', args: [CALLER, { limit: 20 }] }]);
     });
 
     test('a run that ended has no phase and keeps the stats of its last run.stats event', async () => {
@@ -842,6 +861,115 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       await r.service.advanceRun(id, { to: 'completed' });
       const ended = await runOf(await r.call('GET', path));
       expect([ended.status, ended.phase, ended.stopReason]).toEqual(['completed', null, 'low_expected_value']);
+    });
+  });
+
+  describe('the budget data of a run', () => {
+    /** The members of an answer of a run that come from the snapshot of the service. */
+    const dataOf = ({
+      deadlineAt, limits, timings, coverage, usage, stats, phase,
+    }: Pick<RunSnapshot, 'deadlineAt' | 'limits' | 'timings' | 'coverage' | 'usage' | 'stats'> & { phase?: RunPhase | null }) => ({
+      deadlineAt, limits, timings, coverage, usage, stats, phase: phase ?? null,
+    });
+
+    test('GET /v1/capabilities and create, get, list and cancel return the values of the service', async () => {
+      const attempts = new InMemoryProviderAttemptLedger();
+      const r = rig(CONFIGURATION, { usage: { summarize: async (id) => runUsageOf(await attempts.summarize(id)) } });
+      // Each snapshot that the service gave for an answer of a run, in the order of the answers.
+      const given: RunSnapshot[] = [];
+      const recorded = (snapshot: RunSnapshot): RunSnapshot => {
+        given.push(snapshot);
+        return snapshot;
+      };
+      const ofTheService = await r.service.getCapabilities();
+      const api = createApiHandler({
+        apiKey: null,
+        environment: 'test',
+        // The capabilities of the handler differ from those of the service. The answer is those of the service.
+        capabilities: { ...ofTheService, limits: { ...ofTheService.limits, fast: { ...ofTheService.limits.fast, maxCostUsd: 0.5 } } },
+        service: patched(r.service, {
+          createRun: async (ownerId: string, input: CreateRunInput) => recorded(await r.service.createRun(ownerId, input)),
+          getRun: async (ownerId: string, runId: string) => recorded(await r.service.getRun(ownerId, runId)),
+          listRuns: async (ownerId: string, input?: ListRunsInput) => {
+            const page = await r.service.listRuns(ownerId, input);
+            page.runs.forEach(recorded);
+            return page;
+          },
+          cancelRun: async (ownerId: string, runId: string) => recorded(await r.service.cancelRun(ownerId, runId)),
+        }),
+      });
+      const get = (target: string): Promise<Response> => api(new Request(`${ORIGIN}${target}`));
+      const post = (target: string, body?: string): Promise<Response> =>
+        api(new Request(`${ORIGIN}${target}`, { method: 'POST', ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': KEY }, body }) }));
+
+      // 1. Create. The answer is the run that waits for its research.
+      const created = await runOf(await post(RUNS_PATH, JSON.stringify(BODY)));
+      // The run waits 5 seconds, researches for 2 seconds, and gets a plan, the evidence of one branch task and one consolidation.
+      r.tick(5_000);
+      await r.service.advanceRun(created.id, { to: 'researching' });
+      r.tick(2_000);
+      await researched(r, created.id);
+      // One provider call ended and stated its tokens and its charge. One call is in flight.
+      const call = (reservationId: string) =>
+        attempts.startAttempt({
+          runId: created.id, taskId: 'task', traceId: 'trace', reservationId, provider: 'fixture', model: 'model',
+          operation: 'plan', startedAtMs: 1, deadlineMs: 100, timeoutMs: 99,
+          reservation: { costMicroUsd: 500, requests: 1 },
+        });
+      const done = await call('done');
+      await attempts.finishAttempt(done.id, { status: 'succeeded', endedAtMs: 2, charge: { kind: 'reported', costMicroUsd: 400 }, usage: { inputTokens: 7, outputTokens: 3 } });
+      await call('in flight');
+      r.tick(3_000);
+
+      // 2 and 3. Read and list.
+      const read = await runOf(await get(created.links.self));
+      const listed = parseContract(ResearchRunListSchema, await json(await get(RUNS_PATH)));
+      // 4. Cancel, four seconds later.
+      r.tick(4_000);
+      const cancelled = await runOf(await post(`${created.links.self}/actions/cancel`));
+      const capabilities = await json(await get('/v1/capabilities'));
+
+      // The capabilities are those of the service, and not those of the handler.
+      expect(capabilities).toEqual(ofTheService);
+      // Each answer of a run states the data of the snapshot that the service gave for it.
+      expect([given.map(({ status }) => status)]).toEqual([['queued', 'researching', 'researching', 'cancelled']]);
+      const [atCreate, atRead, atList, atCancel] = given;
+      expect([dataOf(created), dataOf(read), listed.data.map(dataOf), dataOf(cancelled)]).toEqual([
+        dataOf(atCreate), dataOf(atRead), [dataOf(atList)], dataOf(atCancel),
+      ]);
+
+      // The data is that of the run and not a constant: the answers of the read and of the list state the deadline of
+      // the run, its two stage times, its plan, its source and its two provider calls.
+      const { fast } = RESEARCH_MODE_PRESETS;
+      expect(dataOf(created)).toEqual({
+        deadlineAt: null,
+        limits: { maxCostUsd: fast.maxCostUsd, maxWallClockMs: fast.maxWallClockMs, researchDeadlineMs: fast.evidenceDeadlineMs, maxBranches: fast.maxBranches, maxSearchRequests: fast.maxSearchRequests },
+        timings: { queued: 0 },
+        coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
+        usage: {
+          inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+          reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0, sources: 0, models: {},
+        },
+        stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+        phase: null,
+      });
+      const ofResearch = {
+        deadlineAt: new Date(Date.parse(created.createdAt) + created.limits.maxWallClockMs).toISOString(),
+        limits: created.limits,
+        timings: { queued: 5_000, researching: 5_000 },
+        coverage: { requiredQuestions: 1, covered: 0, partial: 0, missing: 1 },
+        usage: {
+          inputTokens: 7, outputTokens: 3, cacheReadTokens: 0,
+          // The known charge (`estimatedCostUsd`) holds the reported charge. The call in flight is a pending reservation.
+          reportedCostUsd: 0.0004, estimatedCostUsd: 0.0004, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0005, sources: 1,
+          models: { model: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0 } },
+        },
+        stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
+        phase: null,
+      };
+      expect([dataOf(read), listed.data.map(dataOf)]).toEqual([ofResearch, [ofResearch]]);
+      // The cancel ends the research 9 seconds after the creation. The deadline and the charges stay.
+      expect(dataOf(cancelled)).toEqual({ ...ofResearch, timings: { queued: 5_000, researching: 9_000 } });
     });
   });
 
@@ -1391,6 +1519,8 @@ describe('the /v1 HTTP endpoints on the research service', () => {
       const cases: [method: string, result: unknown, call: (api: Api) => Promise<Response>, instance: string, path: string, reason: string][] = [
         ['createRun', { ...snapshot, eventWatermark: -1 }, create, RUNS_PATH, 'eventWatermark', 'too_small'],
         ['getRun', { ...snapshot, status: 'paused' }, get(path), path, 'status', 'invalid_value'],
+        // A snapshot without its usage is no run of the document: the adapter sends no run without it.
+        ['getRun', Object.fromEntries(Object.entries(snapshot).filter(([member]) => member !== 'usage')), get(path), path, 'usage', 'invalid_type'],
         // The adapter checks the cursor before the string hides its members.
         ['listRuns', { runs: [snapshot], nextCursor: { createdAt: AT, id: 7 } }, get(RUNS_PATH), RUNS_PATH, 'nextCursor.id', 'invalid_type'],
         // The schema of a public source has no `contentRef`, and it still refuses an unsafe URI scheme.
@@ -1494,8 +1624,6 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         ['finalizeRun', CALLER, id],
         ['getReport', CALLER, id],
         ['cancelRun', CALLER, id],
-        // The run that the cancel answers needs the phase and the stats of its events.
-        ['listEvents', CALLER, id],
         ['deleteRun', CALLER, id],
         ['listRuns', CALLER, { limit: 20 }],
       ]);

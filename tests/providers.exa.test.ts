@@ -33,8 +33,9 @@ import { errorTextOf } from '../src/providers/exa/http';
 
 // The Exa search adapter, the complementary provider of spec.md §4.4. No test reaches a network, and no file under
 // fixtures/exa comes from a call to the live API: no key of Exa was available on 2026-11-29. Each file takes its
-// text from the public documentation of Exa of that day, and its `source` states which parts are an example of a
-// page and which parts are synthetic. The validation of the contract on the live API is the work of T038.
+// text from the public documentation of Exa, and its `source` states the day of that documentation and which parts
+// are an example of a page and which parts are synthetic. The validation of the contract on the live API is the work
+// of T038.
 
 const RUN_ID = 'run_exa_test';
 /** A clock that does not move: 2026-11-28T21:30:00.000Z. */
@@ -47,7 +48,7 @@ const FIXTURES_DIR = join(import.meta.dir, 'fixtures', 'exa');
 const ENDPOINT = 'https://api.exa.ai/search';
 const REQUEST_HEADERS = { 'x-api-key': API_KEY, 'content-type': 'application/json', accept: 'application/json' };
 const QUERY = 'recent techniques for improving retrieval in RAG systems';
-const START = 'Built on 2026-11-29 from the public documentation of Exa, and not from a call to the live API';
+const START = /^Built on \d{4}-\d{2}-\d{2} from the public documentation of Exa, and not from a call to the live API/;
 // The identifier of a request that no page of the documentation states.
 const SYNTHETIC_ID = '5e2f0d5c9a1b4e8f9a3c6d7e8f0a1b2c';
 const HISTORY_URL = 'https://www.iana.org/domains/example';
@@ -135,13 +136,15 @@ type Fixture = z.output<typeof FixtureSchema>;
 type Recorded = Extract<Fixture['response'], { kind: 'answer' }>;
 
 // The files under fixtures/exa, in the order of `fixtureNames()`. For each operation: a success, an empty result, a
-// timeout, a 429 and a 5xx.
+// timeout, a 429 and a 5xx. `search-refused-results` is a success with a relative link and a snippet without
+// visible text.
 const FILES = [
   'search-400',
   'search-401',
   'search-429',
   'search-503',
   'search-empty',
+  'search-refused-results',
   'search-success',
   'search-timeout',
   'search-without-highlights',
@@ -509,9 +512,9 @@ describe('the Exa search adapter', () => {
     const BAD_KEYS: readonly [string, string][] = [
       ['no text', ''],
       ['a blank text', '   '],
-      ['a line break', 'key\nother'],
+      ['a line break', 'before-line-end\nafter-line-end'],
       ['a tab', 'key\tother'],
-      ['a space', 'key other'],
+      ['a space', 'before-space after-space'],
       ['a space at the start', ' key-0123456789abcdef'],
       ['a space at the end', 'key-0123456789abcdef '],
       ['a control character', 'key\u0000other'],
@@ -521,6 +524,8 @@ describe('the Exa search adapter', () => {
     for (const [defect, apiKey] of BAD_KEYS) {
       test(`the adapter refuses a key with ${defect}`, () => {
         const error = thrownBy(() => setup({ apiKey }));
+        // The adapter names its option. The worker checks the key of the deployment before it makes the adapter, and
+        // its error names the variable of the deployment (`tests/worker.test.ts`).
         expect([defect, classOf(error), error.provider, error.operation]).toEqual([
           defect,
           ['adapter_error', false, false, 'options.apiKey'],
@@ -676,7 +681,7 @@ describe('the Exa search adapter', () => {
       expect(fixtureNames()).toEqual([...FILES]);
       for (const name of FILES) {
         const fixture = fixtureOf(name);
-        expect([name, fixture.source.startsWith(START)]).toEqual([name, true]);
+        expect([name, START.test(fixture.source)]).toEqual([name, true]);
         // A request states the form of the API of the documentation: a query, a type and a request for the
         // highlights. It states no objective.
         const body = parseContract(
@@ -704,11 +709,20 @@ describe('the Exa search adapter', () => {
   });
 
   describe('search', () => {
-    test('the adapter has the port search only: the extraction of a known link stays on the adapter of Parallel', () => {
+    test('the adapter exposes search and refusal counts', () => {
       const { provider } = setup();
-      expect(Object.keys(provider).sort()).toEqual(['lastHeaders', 'ledger', 'provider', 'search']);
+      expect(Object.keys(provider).sort()).toEqual(['lastHeaders', 'ledger', 'provider', 'search', 'searchWithCounts']);
       expect(provider.provider).toBe('exa');
       expect(Object.isFrozen(provider)).toBe(true);
+    });
+
+    test('Exa counts a refused link and a blank highlight', async () => {
+      const { provider } = setup({ steps: [recorded('search-refused-results'), recorded('search-refused-results')] });
+      const request = searchCallOf('search-refused-results');
+      const outcome = await provider.searchWithCounts(request, context());
+      expect(outcome.refused).toBe(2);
+      expect(outcome.results.map(({ url }) => url)).toEqual(['https://www.postgresql.org/docs/current/logical-replication.html']);
+      expect(await provider.search(request, context({ reservationId: 'reservation_2' }))).toEqual(outcome.results);
     });
 
     test('a search sends the request of the documentation and gives the highlights of each result as excerpts', async () => {

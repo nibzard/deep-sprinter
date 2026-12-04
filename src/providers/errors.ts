@@ -131,6 +131,11 @@ export class ProviderError extends Error {
     return RETRYABLE_CODES.has(this.code);
   }
 
+  /** `true` when the budget of the run refused the call before it left the process. The ledger of the attempts wraps that refusal. */
+  get budgetRefused(): boolean {
+    return this.code === 'ledger_unavailable' && this.cause instanceof ProviderError && this.cause.detail === 'run_budget';
+  }
+
   /** A copy of the error that names the attempt of the call. */
   withAttempt(attemptId: Id): ProviderError {
     return new ProviderError(this.code, {

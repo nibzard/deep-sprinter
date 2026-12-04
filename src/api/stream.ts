@@ -1,5 +1,5 @@
 import { isTerminalStatus } from '../research/runs/index';
-import type { RunEvent, RunSnapshot } from '../service/index';
+import { ServiceError, type RunEvent, type RunSnapshot } from '../service/index';
 import { EVENT_PAGE, publicEvent } from './responses';
 
 /** The times of a stream, in milliseconds. */
@@ -161,7 +161,10 @@ export function eventStream(
       } catch (error) {
         // The stream ends without an error on the wire. The client reconnects from the `id` of its last event.
         if (!signal.aborted) {
-          console.error('Event stream ended by an error', error);
+          // The API read the run before the stream opened, so a read that refuses with `not_found` comes after a
+          // delete of the run. That end is the result of the delete and no error: one line at the level `info`.
+          if (error instanceof ServiceError && error.code === 'not_found') console.info(`Event stream ended: the run "${opening.id}" does not exist.`);
+          else console.error('Event stream ended by an error', error);
           controller.close();
         }
       }

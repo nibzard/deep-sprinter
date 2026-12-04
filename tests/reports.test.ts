@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { ResearchDossier, SourceSnapshot } from '../src/research/evidence/index';
+import { citationIndexFor, type ResearchDossier, type SourceSnapshot } from '../src/research/evidence/index';
 import { RUN_STOP_REASONS } from '../src/research/runs/index';
 import {
   COVERAGE_LIMITATIONS,
@@ -136,7 +136,7 @@ const PARTIAL_BANNER =
 const NOT_WRITTEN = '_Not written. Report writing stopped before this part of the report._';
 const CUT = '*[Report writing was interrupted here. The text above is not complete.]*';
 const INTERRUPTED_LIMITATION = 'Report writing was interrupted, so the text of the report is not complete.';
-const BUDGET_LIMITATION = 'Research stopped at the spend limit of the run, so the evidence covers less than the question asks.';
+const BUDGET_LIMITATION = 'Research reached a limit on work or spend, so the evidence covers less than the question asks.';
 const DEADLINE_LIMITATION = 'Research stopped at the time limit for evidence collection, so the evidence covers less than the question asks.';
 const RESEARCH_DATE = ['## Research date', '', '2026-11-28 (UTC). The research ended at 2026-11-28T03:00:00.000Z.'].join('\n');
 const LIMITATIONS: Record<CoverageLimitation, string> = {
@@ -710,6 +710,7 @@ describe('fallback reports: acceptance 4', () => {
     requiredQuestionIds: [...requiredQuestionIds],
     branchIds: [],
     evidenceIds: [],
+    contradictionGroupIds: [],
     ...patch,
   });
   const PRICE = 'What is the price per *token*?';
@@ -719,6 +720,10 @@ describe('fallback reports: acceptance 4', () => {
   const A_LINE = '- Provider A costs $0.10 per 1M tokens. (\\*batch\\* mode; as of 2026-11) [S2]';
   const B_LINE = '- Provider B costs $0.08 per 1M tokens. [S1] [S2]';
   const FOUNDED_LINE = '- Provider A was \\*founded\\* in 2019. [S1]';
+  const sources = [
+    snapshot('src_b', 'Provider B pricing', 'https://b.example.com/pricing'),
+    snapshot('src_a', 'Provider A _pricing_ [2026]', 'https://a.example.com/pricing'),
+  ];
   const dossier = (patch: Partial<ResearchDossier> = {}): ResearchDossier => ({
     runId: RUN,
     version: 1,
@@ -765,13 +770,16 @@ describe('fallback reports: acceptance 4', () => {
       // A claim that answers no required question.
       { claimId: 'c_founded', passageId: 'p_b', relation: 'supports' },
     ],
-    sources: [snapshot('src_b', 'Provider B pricing', 'https://b.example.com/pricing'), snapshot('src_a', 'Provider A _pricing_ [2026]', 'https://a.example.com/pricing')],
+    sources,
+    contradictionGroups: [],
     unresolved: [{ description: 'The 2027 price list is not public.', importance: 1 }],
     coverage: [
       { requiredQuestionId: 'q_price', state: 'covered' },
       { requiredQuestionId: 'q_limits', state: 'partial' },
       { requiredQuestionId: 'q_region', state: 'missing' },
     ],
+    citations: citationIndexFor(sources),
+    verdicts: [],
     stopReason: 'budget',
     ...patch,
   });
@@ -1842,7 +1850,7 @@ describe('module boundary', () => {
   );
 
   test('the report domain has the expected files', () => {
-    expect(files.sort()).toEqual(['artifact.ts', 'citations.ts', 'drafts.ts', 'fallback.ts', 'index.ts', 'markdown.ts', 'types.ts', 'verification.ts']);
+    expect(files.sort()).toEqual(['artifact.ts', 'citations.ts', 'claims.ts', 'drafts.ts', 'fallback.ts', 'index.ts', 'markdown.ts', 'types.ts', 'verification.ts']);
     expect(imports.length).toBeGreaterThanOrEqual(12);
   });
 

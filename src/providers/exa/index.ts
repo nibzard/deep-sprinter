@@ -1,10 +1,9 @@
 import { safeParseContract } from '../../service/validation/errors';
-import { text } from '../../service/validation/primitives';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
 import { ProviderError, type ProviderCallSite } from '../errors';
-import { headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
-import type { CallContext, SearchProvider, SearchRequest, SearchResult } from '../index';
+import { ApiKeySchema, headerValuesOf, httpFailureCode, retryAfterMsOf, withoutSecret } from '../http';
+import type { CallContext, SearchOutcome, SearchProvider, SearchRequest, SearchResult } from '../index';
 import { parseSearchRequest } from '../requests';
 import type { ReservationAmounts } from '../usage';
 import {
@@ -60,6 +59,10 @@ export interface ExaOptions {
  * The adapter has no `extract`: the full content of a known link stays on the adapter of Parallel.
  */
 export interface ExaSearchProvider extends SearchProvider {
+  /**
+   * The search with the number of results of the answer that the adapter refused. `search` gives its `results` only.
+   */
+  searchWithCounts(request: SearchRequest, context: CallContext): Promise<SearchOutcome>;
   readonly provider: 'exa';
   readonly ledger: ProviderAttemptLedger;
   /**
@@ -72,9 +75,6 @@ export interface ExaSearchProvider extends SearchProvider {
 const SEARCH_SITE = { provider: 'exa', operation: 'search' } as const satisfies ProviderCallSite;
 const CONFIGURE_SITE = { provider: 'exa', operation: 'configure' } as const satisfies ProviderCallSite;
 const KEY_HEADER = 'x-api-key';
-// The key is the value of a header: visible ASCII only. The client refuses another character, and it removes a
-// space at an end, which would change the key.
-const API_KEY = text(4_096).refine((value) => /^[\x21-\x7e]+$/.test(value), 'a value of visible ASCII characters');
 
 /**
  * The messages of an error and of the errors that it names as their cause. The caller of the ledger keeps only the
@@ -128,7 +128,7 @@ function statusError(
  * adapter does not retry. The scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createExaSearchProvider(options: ExaOptions): ExaSearchProvider {
-  const key = safeParseContract(API_KEY, options.apiKey);
+  const key = safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
@@ -220,7 +220,10 @@ export function createExaSearchProvider(options: ExaOptions): ExaSearchProvider 
     provider: 'exa',
     ledger,
 
-    async search(request, context): Promise<SearchResult[]> {
+    search: async (request, context): Promise<SearchResult[]> =>
+      (await provider.searchWithCounts(request, context)).results,
+
+    async searchWithCounts(request: SearchRequest, context: CallContext): Promise<SearchOutcome> {
       const { query, typeName, maxResults, reservation, timeoutMs } = planOf(request);
       return caller(context, { ...SEARCH_SITE, model: typeName, reservation, timeoutMs }, async (signal) => {
         const text = await post(searchBodyOf(query, typeName, maxResults), signal);

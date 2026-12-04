@@ -14,34 +14,45 @@ import {
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
+  FIXTURE_DECISION_CALIBRATION,
   FIXTURE_MODE_LABEL,
   FixtureModeRefusedError,
+  InMemoryProviderAttemptLedger,
   MEASURED_CEREBRAS_CONFIGURATION,
+  MEASURED_JEV_CALIBRATION,
+  MEASURED_JEV_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
   canonicalizeUrl,
   createRetrievalPolicy,
   excerptSnapshotOf,
+  jevCalibrationOf,
   normalizeQuery,
   uniqueQueries,
   writeReport,
   type AttemptStart,
   type CallContext,
   type CerebrasResearchModel,
+  type DecisionFallback,
   type ExtractionInput,
+  type FallbackNeed,
   type ParallelSearchProvider,
   type ProviderAttemptLedger,
   type ProviderOperation,
+  type RetrievalRequest,
   type SearchProvider,
   type SearchRequest,
   type SearchResult,
 } from '../src/providers/index';
+import { admitRun } from '../src/research/runs/index';
+import { ApiStartError, deploymentConfiguration, startApi } from '../src/api/index';
 import { researchEndOf } from '../src/worker/research-loop';
 import { createSequentialRunLoop } from '../src/worker/sequential-loop';
 import {
   InMemoryRunStore,
   ServiceError,
   createResearchService,
+  identityOf,
   type CreateRunInput,
   type DeploymentConfiguration,
   type ResearchOperations,
@@ -54,6 +65,7 @@ import {
   type TaskIntent,
   type TaskOutcome,
 } from '../src/service/index';
+import type { DecisionProvider, TextModel } from '../src/providers/index';
 import {
   COORDINATOR_QUEUE,
   WORKER_ENVIRONMENT,
@@ -71,6 +83,7 @@ import {
   WorkerStartError,
   type CoordinatorDependencies,
   type Reconciliation,
+  type RunCalibration,
   type WorkerHandle,
   type WorkerLog,
   type WorkerOptions,
@@ -104,7 +117,7 @@ const PREFIX = resourcePrefix();
 const TEST_KEY = 'test-key-of-the-worker-test-0000';
 const JOB_QUEUES: readonly WorkerTaskType[] = ['research.plan', 'research.branch', 'research.synthesize', 'research.verify'];
 /** The settings that a child of a test never gets from the environment of the test. */
-const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
+const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'TYPESAFE_API_KEY', 'DECISION_PROVIDER', 'DECISION_MODEL', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
 
 const DEPLOYMENT: DeploymentConfiguration = {
   writerModes: ['default'],
@@ -284,6 +297,8 @@ async function startInProcess(options: Omit<WorkerOptions, 'databaseUrl'> = {}):
     settings: { reconcileIntervalMs: 250, poolSize: 10 },
     workerName: `test-${++count}`,
     ...options,
+    // The live mode needs the key of the decision provider. A test of a missing key states `undefined`.
+    providers: { decisionApiKey: TEST_KEY, ...options.providers },
     databaseUrl: database.url,
     log: options.log ?? captured.log,
   });
@@ -514,7 +529,7 @@ function callContext(runId: string, now: () => number = Date.now): CallContext {
 }
 
 /** A client that answers each request with one status. It keeps what each request sent, without the body of an answer. */
-function stubFetch(status: number): { fetch: typeof fetch; seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] } {
+function stubFetch(reply: number | (() => Response)): { fetch: typeof fetch; seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] } {
   const seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] = [];
   const stub = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(init?.headers);
@@ -526,14 +541,65 @@ function stubFetch(status: number): { fetch: typeof fetch; seen: { url: string; 
       key: headers.get('x-api-key'),
       model,
     });
-    return new Response('The provider is not available.', { status });
+    return typeof reply === 'number' ? new Response('The provider is not available.', { status: reply }) : reply();
   };
   // The option has the type of the client of the runtime. The stub has its call signature.
   return { fetch: stub as unknown as typeof fetch, seen };
 }
 
+/** A pair of a claim and a passage: the passage states another number than the claim. */
+const JEV_PAIR = { claim: 'The limit is 300 requests per minute.', passage: 'The service accepts 600 requests per minute on the paid tier.' };
+
+/** The answer of Jev to a question `relation` of a choice among three relations: the passage contradicts the claim at 0.8. */
+function jevReply(model: string = MEASURED_JEV_CALIBRATION.version): Response {
+  return Response.json({
+    model,
+    answers: { relation: { type: 'choice', choice: 'contradicts', probabilities: { supports: 0.1, contradicts: 0.8, insufficient: 0.1 } } },
+    usage: { input_tokens: 1_000, output_tokens: 100 },
+  });
+}
+
+/**
+ * A client that answers the search of each search provider with its recorded answer. The search of Parallel ends
+ * `firstMs` after its start, or when its call ends. `seen` names the provider of each request, in their order.
+ */
+function slowParallelFetch(firstMs: number): { fetch: typeof fetch; seen: string[] } {
+  const answerOf = (provider: 'parallel' | 'exa'): Response => {
+    const { response } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', provider, 'search-success.json'), 'utf8')) as {
+      response: { status: number; headers: Record<string, string>; body: unknown };
+    };
+    return new Response(JSON.stringify(response.body), { status: response.status, headers: response.headers });
+  };
+  const seen: string[] = [];
+  const stub = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const provider = url.includes('exa.ai') ? 'exa' : 'parallel';
+    seen.push(provider);
+    if (provider === 'exa') return answerOf('exa');
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, firstMs);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    if (init?.signal?.aborted) throw new DOMException('The call ended.', 'AbortError');
+    return answerOf('parallel');
+  };
+  return { fetch: stub as unknown as typeof fetch, seen };
+}
+
 /** The ledger of attempts of the database, as one worker process gets it. */
 const ledgerOf = (): ProviderAttemptLedger => PostgresStore.open(admin).providerAttempts;
+
+/** The decision provider that the providers of a process make for a run of one calibration. */
+function decisionsFor(providers: WorkerProviders, configuration: RunCalibration): DecisionProvider {
+  const make = providers.decisionsFor;
+  if (make === undefined) throw new Error('The providers of this process make no decision provider for a calibration.');
+  // The live mode gives a `DecisionFallback`, which has the three methods of `DecisionProvider`. The fixture mode gives
+  // the provider of its fixture adapters.
+  return make(configuration) as DecisionProvider;
+}
+
+/** The input of a run of a test of the decision provider. Each call has its own idempotency key, so that admission makes a new run. */
+const requestOf = (): CreateRunInput => ({ topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: randomUUID() });
 
 /** The ledger of attempts of the database with the budget of each run, as the pools of the worker process get it. */
 const budgetedLedgerOf = (): ProviderAttemptLedger => PostgresStore.open(admin).providerAttempts.budgeted(Date.now);
@@ -829,6 +895,9 @@ describe('the keys and the settings of the worker pools', () => {
       branchConcurrency: 'WORKER_BRANCH_CONCURRENCY',
       researchModel: 'RESEARCH_MODEL',
       researchProvider: 'RESEARCH_PROVIDER',
+      decisionProvider: 'DECISION_PROVIDER',
+      decisionModel: 'DECISION_MODEL',
+      decisionApiKey: 'TYPESAFE_API_KEY',
     });
   });
 });
@@ -865,6 +934,331 @@ describe('the composition root of the worker process', () => {
     }
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
+
+  test('the fixture mode seals the calibration of its fixture decision provider, and that provider answers each run', async () => {
+    const network = stubFetch(503);
+    const worker = await startInProcess({ queues: [], providers: { fetch: network.fetch } });
+    // The policy of the fixture mode names its decision provider in the calibration that it seals into a run.
+    expect(worker.providers.writerPolicy.calibration).toEqual(FIXTURE_DECISION_CALIBRATION);
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    await worker.operations.advanceRun(created.id, { to: 'researching' });
+    const run = await runOf(created.id);
+    expect(run.configuration.calibration).toEqual(FIXTURE_DECISION_CALIBRATION);
+    // The fixture decision provider implements `DecisionProvider` only. It has no fallback, and it has the ledger and
+    // the clock of the process.
+    const decisions = decisionsFor(worker.providers, run.configuration);
+    expect(worker.providers.decisions).toBe(decisions);
+    expect(Object.keys(decisions).sort()).toEqual(['classify', 'judge', 'score']);
+    expect(await decisions.judge({ claim: TOPIC, passage: TOPIC }, callContext(run.id))).toEqual({ label: 'supports', score: 1 });
+    expect((await attemptsOf(run.id)).map((row) => `${row.provider}:${row.operation}:${row.status}`)).toEqual(['fixture:judge:succeeded']);
+    // The fixture adapters stand in for the hosted adapters. A run of another calibration, for example a run that the
+    // API sealed with the calibration of Jev, gets the same provider.
+    expect(decisionsFor(worker.providers, { calibration: deploymentConfiguration({}).calibration })).toBe(decisions);
+    // The fixture mode makes no request to a hosted provider.
+    expect(network.seen).toEqual([]);
+    await worker.operations.cancelRun(OWNER, run.id);
+
+    // A text model that the caller gives writes the reports. The policy of that process seals the same calibration.
+    const model: TextModel = { provider: 'test', model: 'writer-1', async *streamText(): AsyncGenerator<string, void, void> {} };
+    const withWriter = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: model } });
+    expect(withWriter.writerPolicy).toEqual({ writerModes: ['default'], research: { provider: 'test', model: 'writer-1' }, frontier: null, calibration: FIXTURE_DECISION_CALIBRATION });
+  }, DATABASE);
+
+  test('Jev uses the measured configuration and the clock and ledger of the worker', async () => {
+    const network = stubFetch(() => jevReply());
+    const clock = (): number => Date.now() + 60_000;
+    const worker = await startInProcess({ mode: 'live', queues: [], now: clock, providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    // The budget of a run admits a call of a decision provider when the run is in research.
+    await worker.operations.advanceRun(created.id, { to: 'researching' });
+    const run = await runOf(created.id);
+    // The policy of the process seals the calibration of the measured model into the run.
+    expect(run.configuration.calibration).toEqual(MEASURED_JEV_CALIBRATION);
+    const decisions = decisionsFor(worker.providers, run.configuration);
+    expect(worker.providers.decisions).toBe(decisions);
+    const context = callContext(run.id, clock);
+    // The response names the version of the calibration, so its threshold applies and the judgment is certain.
+    expect(await decisions.judge(JEV_PAIR, context)).toEqual({ label: 'contradicts', score: 0.8 });
+    expect(network.seen).toEqual([{ url: MEASURED_JEV_CONFIGURATION.endpoint, model: MEASURED_JEV_CONFIGURATION.model, authorization: `Bearer ${TEST_KEY}`, key: null }]);
+    const attempts = await ledgerOf().listAttempts(run.id);
+    expect(attempts).toMatchObject([
+      { provider: 'jev', operation: 'judge', status: 'succeeded', reservationId: context.reservationId, timeoutMs: MEASURED_JEV_CONFIGURATION.timeouts.answerMs, charge: { costMicroUsd: 42 } },
+    ]);
+    expect(attempts[0].startedAtMs).toBeGreaterThan(clock() - 5_000);
+    expect(attempts[0].startedAtMs).toBeLessThanOrEqual(clock());
+    // The key is in no line of the log of the process.
+    expect(textOf(worker)).not.toContain(TEST_KEY);
+    await worker.operations.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('Jev makes one provider for each sealed calibration, and it refuses a calibration that is not valid', async () => {
+    const ledger = new InMemoryProviderAttemptLedger();
+    const network = stubFetch(() => jevReply());
+    const thresholds = { claim_relation: 0.95, intent: 0.7 };
+    const policy = { ...DEPLOYMENT, research: { provider: 'cerebras', model: MEASURED_CEREBRAS_CONFIGURATION.model }, calibration: { ...MEASURED_JEV_CALIBRATION, thresholds } };
+    // An empty `DECISION_PROVIDER` selects `jev`.
+    const providers = makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, decisionProvider: '', researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, writerPolicy: policy, fetch: network.fetch });
+    const admit = (id: string, configuration = policy): ResearchRun => {
+      const admitted = admitRun(OWNER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' } }, configuration, { id, createdAt: new Date().toISOString() });
+      if (!admitted.success) throw new Error('The admission refused the run.');
+      return admitted.run;
+    };
+    const first = admit('first');
+    // Admission seals a copy of the calibration. Another order of the keys of the thresholds is the same calibration.
+    const same = admit('same', { ...policy, calibration: { ...policy.calibration, thresholds: { intent: 0.7, claim_relation: 0.95 } } });
+    thresholds.claim_relation = 0.7;
+    const distinct = admit('distinct');
+    const decisions = decisionsFor(providers, first.configuration);
+    expect(providers.decisions).toBe(decisions);
+    expect(decisionsFor(providers, same.configuration)).toBe(decisions);
+    const other = decisionsFor(providers, distinct.configuration);
+    expect(other).not.toBe(decisions);
+    // Each provider keeps the calibration of its runs: the thresholds of the first do not apply to the other.
+    expect(await decisions.judge(JEV_PAIR, callContext(first.id))).toEqual({ label: 'contradicts', score: 0.8, uncertain: true });
+    expect(await other.judge(JEV_PAIR, callContext(distinct.id))).toEqual({ label: 'contradicts', score: 0.8 });
+    // The adapter validates a sealed calibration: `providerId` is `jev`, `modelId` is the model of the request, and
+    // each threshold is from 0 to 1. It sends nothing for a calibration that it refuses.
+    for (const [patch, detail] of [
+      [{ providerId: 'other' }, 'options.calibration'],
+      [{ modelId: 'another-model' }, 'options.calibration.modelId'],
+      [{ thresholds: { claim_relation: 1.01 } }, 'options.calibration'],
+    ] as const) {
+      const error = await errorOf<ProviderError>(() => decisionsFor(providers, { calibration: { ...first.configuration.calibration, ...patch } }));
+      expect(error).toMatchObject({ code: 'adapter_error', provider: 'jev', operation: 'configure', detail, sent: false });
+    }
+    expect(network.seen).toHaveLength(2);
+  }, DATABASE);
+
+  test('Jev uses the deployment configuration and reads the key and the selected model from the environment', async () => {
+    const model = 'deployment-jev';
+    const network = stubFetch(() => jevReply(model));
+    const jevConfiguration = {
+      endpoint: 'https://jev.example.test/v1/systemone',
+      model: 'jev-from-configuration',
+      prices: { effectiveDate: '2026-11-30', tokens: { input: 1_000_000, output: 2_000_000 } },
+      timeouts: { answerMs: 1_234 },
+      context: { requestTokens: 900, questionTokens: 850 },
+    };
+    // The process reads the three variables of the environment at its start.
+    const env = process.env;
+    let starting: Promise<WorkerHandle>;
+    try {
+      process.env = { DECISION_PROVIDER: 'jev', DECISION_MODEL: model, TYPESAFE_API_KEY: TEST_KEY };
+      starting = startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: undefined, jevConfiguration, fetch: network.fetch } });
+    } finally {
+      process.env = env;
+    }
+    const worker = await starting;
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    // The budget of a run admits a call of a decision provider when the run is in research.
+    await worker.operations.advanceRun(created.id, { to: 'researching' });
+    const run = await runOf(created.id);
+    // `DECISION_MODEL` replaces the model of the configuration. No one knows the version that answers that name, so
+    // the calibration states no threshold and each judgment is uncertain.
+    expect(run.configuration.calibration).toEqual({ providerId: 'jev', modelId: model, version: model, thresholds: {} });
+    const decisions = decisionsFor(worker.providers, run.configuration);
+    expect(await decisions.judge(JEV_PAIR, callContext(run.id))).toEqual({ label: 'contradicts', score: 0.8, uncertain: true });
+    // The context of the configuration applies: a request above it is a defect that the adapter states before it sends.
+    const overContext = await errorOf<ProviderError>(() => decisions.judge({ ...JEV_PAIR, passage: 'word '.repeat(1_000) }, callContext(run.id)));
+    expect(overContext).toMatchObject({ code: 'invalid_input', detail: 'request.state', sent: false });
+    expect(network.seen).toEqual([{ url: jevConfiguration.endpoint, model, authorization: `Bearer ${TEST_KEY}`, key: null }]);
+    // The timeout and the prices come from the configuration.
+    expect(await ledgerOf().listAttempts(run.id)).toMatchObject([{ provider: 'jev', timeoutMs: 1_234, charge: { costMicroUsd: 1_200 } }]);
+    await worker.operations.cancelRun(OWNER, run.id);
+
+    // A configuration that is not valid stops the start before the process opens a queue, and it sends nothing.
+    const invalid = await errorOf<ProviderError>(() =>
+      startInProcess({
+        mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, jevConfiguration: { ...jevConfiguration, prices: { ...jevConfiguration.prices, effectiveDate: 'invalid' } }, fetch: network.fetch },
+      }),
+    );
+    expect(invalid).toMatchObject({ code: 'adapter_error', provider: 'jev', operation: 'configure', detail: 'options.configuration', sent: false });
+    expect(network.seen).toHaveLength(1);
+  }, DATABASE);
+
+  test('the Jev fallback uses the research model of the worker only when the hook gives a reservation', async () => {
+    const seen: string[] = [];
+    const researchAnswer = Response.json({
+      model: MEASURED_CEREBRAS_CONFIGURATION.model,
+      choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ relation: 'contradicts', confidence: 0.81 }) }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 400, completion_tokens: 120 },
+    });
+    // Jev is not available. Each other request goes to the research model of Cerebras.
+    const fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seen.push(url);
+      return url === MEASURED_JEV_CONFIGURATION.endpoint ? new Response('The provider is not available.', { status: 503 }) : researchAnswer;
+    }) as typeof globalThis.fetch;
+    const needs: FallbackNeed[] = [];
+    const reservation = randomUUID();
+    const clock = (): number => Date.now() + 60_000;
+    const keys = { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY };
+    // The hook of the caller admits one call of the fallback, and then no more.
+    const { operations, providers } = await startInProcess({
+      mode: 'live', queues: [], now: clock, providers: { ...keys, fetch, reserveDecisionFallback: (need): string | undefined => {
+        needs.push(need);
+        return needs.length === 1 ? reservation : undefined;
+      } },
+    });
+    const created = await operations.createRun(OWNER, requestOf());
+    // The budget of a run admits a call of a decision provider when the run is in research. The research loop calls
+    // the provider in that stage.
+    await operations.advanceRun(created.id, { to: 'researching' });
+    const run = await runOf(created.id);
+    const decisions = decisionsFor(providers, run.configuration) as DecisionFallback;
+    const context = callContext(run.id, clock);
+    // The decision provider failed. No rule can judge the pair, so the fallback asks the research model with the
+    // reservation of the hook.
+    expect(await decisions.judgeClaim(JEV_PAIR, context)).toMatchObject({ source: 'research_model', model: MEASURED_CEREBRAS_CONFIGURATION.model, relation: { label: 'contradicts' } });
+    const denied = callContext(context.runId, clock);
+    // The hook admitted no second call. The fallback made no call, and the judgment is skipped.
+    expect(await decisions.judgeClaim(JEV_PAIR, denied)).toMatchObject({ source: 'skipped', relation: { label: 'insufficient' } });
+    expect(needs).toMatchObject([{ context, decisionType: 'claim_relation' }, { context: denied, decisionType: 'claim_relation' }]);
+    expect(decisions.fallbacks(context.runId)).toMatchObject([
+      { researchCalls: [{ accounted: true, attempts: [{ provider: 'cerebras', reservationId: reservation }] }] },
+      { refused: { budget: 1 }, researchCalls: [] },
+    ]);
+    expect(seen).toEqual([MEASURED_JEV_CONFIGURATION.endpoint, MEASURED_CEREBRAS_CONFIGURATION.endpoint, MEASURED_JEV_CONFIGURATION.endpoint]);
+    await operations.cancelRun(OWNER, run.id);
+
+    // Without the hook, the budget of the process admits no call. The fallback uses its rules only: a passage that
+    // contains the claim supports it, and each other pair has no judgment.
+    const withoutHook = makeProviders({ mode: 'live', environment: 'test', ledger: new InMemoryProviderAttemptLedger(), now: clock, ...keys, fetch });
+    const rules = decisionsFor(withoutHook, withoutHook.writerPolicy) as DecisionFallback;
+    const contained = { claim: 'The tower has 42 floors.', passage: 'The tower has 42 floors.' };
+    expect(await rules.judge(contained, callContext('rules-only', clock))).toMatchObject({ label: 'supports', uncertain: true });
+    expect(await rules.judge(JEV_PAIR, callContext('rules-only', clock))).toMatchObject({ label: 'insufficient', uncertain: true });
+    expect(rules.usageOf('rules-only')).toMatchObject({ researchCalls: 0, researchCallsRefusedBy: { budget: 1 } });
+    expect(seen).toHaveLength(5);
+  }, DATABASE);
+
+  test('the job adapter gives a task the decision provider of the calibration of its run', async () => {
+    // The research model answers with the plan that T018 recorded. Jev is not available, so the fallback of each
+    // provider classifies the intake with its rule.
+    const recorded = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'cerebras', 'live-plan.json'), 'utf8')) as {
+      response: { status: number; headers: Record<string, string>; body: unknown };
+    };
+    const fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return url === MEASURED_JEV_CONFIGURATION.endpoint ? new Response('The provider is not available.', { status: 503 }) : new Response(String(recorded.response.body), { status: recorded.response.status, headers: recorded.response.headers });
+    }) as typeof globalThis.fetch;
+    const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch } });
+    const handler = createJobHandler('research.plan', { operations: worker.operations, providers: worker.providers, settings: WORKER_SETTINGS, log: captureLog().log, now: Date.now });
+    const planOf = async (run: ResearchRun): Promise<TaskOutcome> => handler(await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic }), fakeContext().ctx);
+    const own = await worker.operations.createRun(OWNER, requestOf());
+    await worker.operations.advanceRun(own.id, { to: 'researching' });
+    // A run of another deployment sealed other thresholds. The service of that policy admits it.
+    const other = createResearchService({ store, configuration: { ...worker.providers.writerPolicy, calibration: { ...MEASURED_JEV_CALIBRATION, thresholds: { ...MEASURED_JEV_CALIBRATION.thresholds, claim_relation: 0.9 } } } });
+    const created = await other.createRun(OWNER, requestOf());
+    await worker.operations.advanceRun(created.id, { to: 'researching' });
+    const foreign = await runOf(created.id);
+    expect((await planOf(await runOf(own.id))).ok).toBe(true);
+    expect((await planOf(foreign)).ok).toBe(true);
+    const calls = async (runId: string): Promise<string[]> => (await attemptsOf(runId)).map((row) => `${row.provider}:${row.operation}:${row.status}`).sort();
+    expect(await calls(own.id)).toEqual(['cerebras:plan:succeeded', 'jev:classify:failed']);
+    expect(await calls(foreign.id)).toEqual(['cerebras:plan:succeeded', 'jev:classify:failed']);
+    const policyDecisions = worker.providers.decisions as DecisionFallback;
+    const otherDecisions = decisionsFor(worker.providers, foreign.configuration) as DecisionFallback;
+    expect(otherDecisions).not.toBe(policyDecisions);
+    // Each provider of a calibration made the decision of the run of its calibration, and none of the other run.
+    expect([policyDecisions.fallbacks(own.id).map((record) => record.operation), policyDecisions.fallbacks(foreign.id)]).toEqual([['classifyIntent'], []]);
+    expect([otherDecisions.fallbacks(foreign.id).map((record) => record.operation), otherDecisions.fallbacks(own.id)]).toEqual([['classifyIntent'], []]);
+
+    // A run whose calibration the adapter refuses gets no decision provider. The task fails with the error of the
+    // adapter, which names the member, and it makes no call.
+    const refused = createResearchService({ store, configuration: { ...worker.providers.writerPolicy, calibration: { providerId: 'cerebras', modelId: MEASURED_CEREBRAS_CONFIGURATION.model, version: '1', thresholds: {} } } });
+    const sealed = await refused.createRun(OWNER, requestOf());
+    await worker.operations.advanceRun(sealed.id, { to: 'researching' });
+    const outcome = await planOf(await runOf(sealed.id));
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'adapter_error', provider: 'jev', operation: 'configure', path: 'options.calibration', sent: false, retryable: false } });
+    expect(await attemptsOf(sealed.id)).toEqual([]);
+    for (const id of [own.id, foreign.id, sealed.id]) await worker.operations.cancelRun(OWNER, id);
+  }, DATABASE);
+
+  test('a run that the API admits in the live mode gets the decision provider of the worker without an error of the adapter', async () => {
+    const network = stubFetch(() => jevReply());
+    // The API process reads the deployment and seals its configuration into each new run.
+    const api = await startApi({ databaseUrl: database.url, variables: {}, port: 0, log: captureLog().log });
+    try {
+      // The worker process of the same deployment reads the same variables.
+      const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch } });
+      expect(worker.providers.writerPolicy.calibration).toEqual(api.configuration.calibration);
+      const answer = await fetch(`${api.server.url.origin}/v1/research-runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' } }),
+      });
+      expect(answer.status).toBe(202);
+      const { id } = (await answer.json()) as { id: string };
+      const run = await runOf(id);
+      expect(run.configuration.calibration).toEqual(MEASURED_JEV_CALIBRATION);
+      await worker.operations.advanceRun(id, { to: 'researching' });
+      // One rule made the calibration of the API and the calibration of the worker: the run has the provider of the policy.
+      const decisions = decisionsFor(worker.providers, run.configuration);
+      expect(worker.providers.decisions).toBe(decisions);
+      expect(await decisions.judge(JEV_PAIR, callContext(id))).toEqual({ label: 'contradicts', score: 0.8 });
+      expect((await attemptsOf(id)).map((row) => `${row.provider}:${row.operation}:${row.status}`)).toEqual(['jev:judge:succeeded']);
+      await worker.operations.cancelRun('default', id);
+
+      // `DECISION_MODEL` selects another model. The API and the worker make the same calibration for it, and the
+      // placeholder of `.env.example` and an empty value select the model of the measured configuration.
+      const selected = 'jev-of-the-deployment';
+      expect(deploymentConfiguration({ DECISION_MODEL: selected }).calibration).toEqual({ providerId: 'jev', modelId: selected, version: selected, thresholds: {} });
+      expect([deploymentConfiguration({ DECISION_MODEL: 'jev-latest' }).calibration, deploymentConfiguration({ DECISION_MODEL: '<deployment-selected-model-id>' }).calibration, deploymentConfiguration({ DECISION_MODEL: ' ' }).calibration]).toEqual([
+        MEASURED_JEV_CALIBRATION,
+        MEASURED_JEV_CALIBRATION,
+        MEASURED_JEV_CALIBRATION,
+      ]);
+      const withModel = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionModel: selected } });
+      expect(withModel.providers.writerPolicy.calibration).toEqual(jevCalibrationOf(selected));
+      expect(withModel.providers.decisions).toBe(decisionsFor(withModel.providers, { calibration: deploymentConfiguration({ DECISION_MODEL: selected }).calibration }));
+
+      // A decision provider that no adapter knows stops the API as it stops the worker, and the message names the value.
+      for (const name of ['structured-decisions', 'unknown-decisions']) {
+        const error = await errorOf(() => startApi({ databaseUrl: database.url, variables: { DECISION_PROVIDER: name }, port: 0, log: captureLog().log }));
+        expect(error).toBeInstanceOf(ApiStartError);
+        expect((error as Error).message).toBe(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" only.`);
+      }
+    } finally {
+      await api.close();
+    }
+  }, DATABASE);
+
+  test('invalid decision settings stop the worker before it opens a queue', async () => {
+    const network = stubFetch(503);
+    const pool = spyOn(WorkerPools, 'open');
+    try {
+      // The key of the decision provider has the rule of the other keys: the error names the variable and no value.
+      for (const decisionApiKey of ['', 'bad key']) {
+        const error = await errorOf<ProviderError>(() => startInProcess({ mode: 'live', providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey, fetch: network.fetch } }));
+        expect(error).toMatchObject({ code: 'adapter_error', provider: 'jev', operation: 'configure', detail: 'TYPESAFE_API_KEY', sent: false });
+        expect(error.message).not.toContain('bad key');
+      }
+      // `structured-decisions` is the local adapter that T066 makes. The worker makes `jev` only.
+      for (const mode of ['live', 'fixture'] as const) {
+        const error = await errorOf<ProviderError>(() => startInProcess({ mode, providers: { decisionProvider: 'structured-decisions', fetch: network.fetch } }));
+        expect(error).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'DECISION_PROVIDER', sent: false });
+        expect(error.message).toBe('DECISION_PROVIDER is "structured-decisions". The worker makes only "jev".');
+      }
+      expect(pool).not.toHaveBeenCalled();
+      expect(network.seen).toEqual([]);
+    } finally {
+      pool.mockRestore();
+    }
+  });
+
+  test('the entry reports a missing TypeSafe key and a decision provider that it does not make', async () => {
+    const base = { DATABASE_URL: database.url, PROVIDER_MODE: 'live', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: TEST_KEY };
+    const missing = await runEntry(base);
+    expect(missing.status).toBe(1);
+    expect(missing.output).toContain('The worker did not start. ProviderError: TYPESAFE_API_KEY is not set. The live mode of the worker needs the key of the jev provider.');
+    for (const [mode, name] of [['live', 'structured-decisions'], ['fixture', 'unknown-decisions']] as const) {
+      const result = await runEntry({ ...base, TYPESAFE_API_KEY: TEST_KEY, PROVIDER_MODE: mode, DECISION_PROVIDER: name });
+      expect(result.status).toBe(1);
+      expect(result.output).toContain(`The worker did not start. ProviderError: DECISION_PROVIDER is "${name}"`);
+    }
+    expect(`${missing.output}`).not.toContain(TEST_KEY);
+  }, SLOW);
 
   test('a local corpus replaces the search adapter of the fixture mode and gets the same ledger and the same clock', async () => {
     const OFFSET = 3 * 24 * 3_600_000;
@@ -941,17 +1335,21 @@ describe('the composition root of the worker process', () => {
 
   test('the live mode without a key does not start: the error names the variable of the key and shows no key', async () => {
     const ledger = ledgerOf();
-    for (const missing of ['researchApiKey', 'searchApiKey'] as const) {
+    // [the option of the key, the variable of the deployment, the provider]
+    for (const [missing, variable, provider] of [
+      ['researchApiKey', 'CEREBRAS_API_KEY', 'cerebras'],
+      ['searchApiKey', 'PARALLEL_API_KEY', 'parallel'],
+      ['decisionApiKey', 'TYPESAFE_API_KEY', 'jev'],
+    ] as const) {
       for (const value of ['', undefined]) {
         const refused = await errorOf<ProviderError>(() =>
-          makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, [missing]: value }),
+          makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, [missing]: value }),
         );
         // A person who starts the worker reads which variable of the deployment to set.
-        const variable = missing === 'researchApiKey' ? 'CEREBRAS_API_KEY' : 'PARALLEL_API_KEY';
         expect(refused).toBeInstanceOf(ProviderError);
         expect(refused).toMatchObject({
           code: 'adapter_error',
-          provider: missing === 'researchApiKey' ? 'cerebras' : 'parallel',
+          provider,
           operation: 'configure',
           detail: variable,
           sent: false,
@@ -961,9 +1359,71 @@ describe('the composition root of the worker process', () => {
       }
     }
     // A research provider that the worker does not make refuses the start before any adapter is made.
-    const other = await errorOf<ProviderError>(() => makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, researchProvider: 'other' }));
+    const other = await errorOf<ProviderError>(() => makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, researchProvider: 'other', decisionApiKey: TEST_KEY }));
     expect(other).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'RESEARCH_PROVIDER', sent: false });
     expect(other.message).not.toContain(TEST_KEY);
+  }, DATABASE);
+
+  test('the live mode with a malformed key does not start: the error names the variable of the key and shows no key', async () => {
+    const ledger = ledgerOf();
+    // [the option of the key, the variable of the deployment, the provider]
+    const KEYS: readonly [string, string, string][] = [
+      ['researchApiKey', 'CEREBRAS_API_KEY', 'cerebras'],
+      ['searchApiKey', 'PARALLEL_API_KEY', 'parallel'],
+      ['exaApiKey', 'EXA_API_KEY', 'exa'],
+      ['decisionApiKey', 'TYPESAFE_API_KEY', 'jev'],
+    ];
+    // [the defect, the value, the pieces of the value that no message states]. A blank value has no piece to look for.
+    const DEFECTS: readonly [string, string, readonly string[]][] = [
+      ['a space', 'fake-prefix fake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a line end', 'fake-prefix\nfake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a space at the end', 'fake-prefix ', ['fake-prefix']],
+      ['a blank text', ' \t ', []],
+      ['a control character', 'fake-prefix\u0000fake-suffix', ['fake-prefix', 'fake-suffix']],
+      ['a character that is not ASCII', 'fake-préfix', ['fake-pr', 'fix']],
+      ['more than 4,096 characters', 'k'.repeat(4_097), ['kkkkkkkk']],
+    ];
+    for (const [option, variable, provider] of KEYS) {
+      for (const [defect, value, pieces] of DEFECTS) {
+        const refused = await errorOf<ProviderError>(() =>
+          makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, exaApiKey: TEST_KEY, decisionApiKey: TEST_KEY, [option]: value }),
+        );
+        // A person who starts the worker reads which variable of the deployment to correct.
+        expect([defect, variable, refused.code, refused.provider, refused.operation, refused.detail, refused.sent]).toEqual([
+          defect,
+          variable,
+          'adapter_error',
+          provider,
+          'configure',
+          variable,
+          false,
+        ]);
+        // The message is the same sentence for each value. It names the variable and states the rule.
+        const sentence = `${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`;
+        expect([defect, variable, refused.message === sentence]).toEqual([defect, variable, true]);
+        for (const piece of pieces) expect([defect, variable, refused.message.includes(piece)]).toEqual([defect, variable, false]);
+      }
+    }
+    // The rule of the worker is that of the adapters. A key of exactly 4,096 visible ASCII characters starts each
+    // adapter, and each adapter sends its key unchanged.
+    const long = { researchApiKey: 'c'.repeat(4_096), searchApiKey: 'p'.repeat(4_096), exaApiKey: 'e'.repeat(4_096), decisionApiKey: 'j'.repeat(4_096) };
+    const network = stubFetch(503);
+    const accepted = makeProviders({ mode: 'live', environment: 'test', ledger, now: Date.now, ...long, fetch: network.fetch });
+    expect(accepted.retrieval.complementary?.name).toBe('exa');
+    const run = await newRun();
+    await service.advanceRun(run.id, { to: 'researching' });
+    await errorOf(() => accepted.research.plan(TOPIC, callContext(run.id)));
+    // A semantic query goes to Exa first. Its failure makes the policy switch to Parallel.
+    await errorOf(() => accepted.retrieval.retrieve({ query: TOPIC, purpose: 'semantic' }, callContext(run.id)));
+    // The decision provider failed, so its fallback answered with a rule. The adapter sent the key unchanged.
+    await accepted.decisionsFor?.(accepted.writerPolicy).judge?.(JEV_PAIR, callContext(run.id));
+    expect(network.seen.map((seen) => [seen.url, seen.authorization, seen.key])).toEqual([
+      [MEASURED_CEREBRAS_CONFIGURATION.endpoint, `Bearer ${long.researchApiKey}`, null],
+      ['https://api.exa.ai/search', null, long.exaApiKey],
+      ['https://api.parallel.ai/v1/search', null, long.searchApiKey],
+      [MEASURED_JEV_CONFIGURATION.endpoint, `Bearer ${long.decisionApiKey}`, null],
+    ]);
+    await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
   test('the live mode makes the research model of Cerebras and the search adapter of Parallel with the clock and the ledger of the process', async () => {
@@ -1082,6 +1542,34 @@ describe('the composition root of the worker process', () => {
       ['https://api.parallel.ai/v1/search'],
     ]);
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a critical gap hedges on Exa only with EXA_API_KEY: without the key, one search reaches the network', async () => {
+    const GAP = 'Which fare applies on Sunday?';
+    // The search of Parallel ends after 1,500 ms. The hedge starts after 20 ms, so a policy with two providers hedges.
+    for (const withExa of [false, true]) {
+      const network = slowParallelFetch(1_500);
+      const run = await newRun();
+      await service.advanceRun(run.id, { to: 'researching' });
+      const retrievalConfiguration = structuredClone(withExa ? DOCUMENTED_RETRIEVAL_CONFIGURATION : ONE_PROVIDER_RETRIEVAL_CONFIGURATION);
+      (retrievalConfiguration.limits as { hedgeDelayMs: number }).hedgeDelayMs = 20;
+      const worker = await startInProcess({
+        mode: 'live',
+        queues: [],
+        providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, ...(withExa ? { exaApiKey: TEST_KEY } : {}), retrievalConfiguration, fetch: network.fetch },
+      });
+      const outcome = await worker.providers.retrieval.retrieve({ query: TOPIC, mode: 'deep', gap: GAP, critical: true }, callContext(run.id));
+      // The live mode makes no adapter of Exa without `EXA_API_KEY`. The hedge has no provider to call, and the first
+      // answer wins. With the key, the hedge goes to Exa and its answer ends the search of Parallel.
+      expect(network.seen).toEqual(withExa ? ['parallel', 'exa'] : ['parallel']);
+      expect(outcome.attempts.map(({ provider, kind, outcome: state }) => ({ provider, kind, state }))).toEqual(withExa
+        ? [{ provider: 'exa', kind: 'hedge', state: 'succeeded' }, { provider: 'parallel', kind: 'first', state: 'cancelled' }]
+        : [{ provider: 'parallel', kind: 'first', state: 'succeeded' }]);
+      expect(outcome.results).toHaveLength(withExa ? 2 : 10);
+      // The ledger has one attempt for each call that reached a provider, in the order of their start.
+      expect((await attemptsOf(run.id)).map((row) => row.provider)).toEqual(withExa ? ['parallel', 'exa'] : ['parallel']);
+      await service.cancelRun(OWNER, run.id);
+    }
   }, DATABASE);
 
   test('the configuration of Exa that the caller gives reaches its adapter: one that is not valid stops the start', async () => {
@@ -1222,8 +1710,9 @@ describe('the composition root of the worker process', () => {
 
   test('a worker process with a live adapter puts the failure of a provider in the outcome of the task', async () => {
     const network = stubFetch(500);
-    const run = await newRun();
-    const providers = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: network.fetch });
+    const providers = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch: network.fetch });
+    // The run has the policy of the live process. Its calibration is one that the Jev adapter of the process accepts.
+    const run = await runOf((await createResearchService({ store, configuration: providers.writerPolicy }).createRun(OWNER, requestOf())).id);
     await service.advanceRun(run.id, { to: 'researching' });
     const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
     const { handler, log } = jobHandler('research.plan', providers);
@@ -1261,6 +1750,32 @@ describe('the composition root of the worker process', () => {
     expect(inProduction.output).toContain('The worker did not start. FixtureModeRefusedError: The fixture mode is not permitted in the environment "production"');
   }, SLOW);
 
+  for (const [variable, provider] of [
+    ['CEREBRAS_API_KEY', 'cerebras'],
+    ['PARALLEL_API_KEY', 'parallel'],
+    ['EXA_API_KEY', 'exa'],
+    ['TYPESAFE_API_KEY', 'jev'],
+  ] as const) {
+    test.each([
+      ['a space', 'fake-prefix fake-suffix'],
+      ['a line end', 'fake-prefix\nfake-suffix'],
+    ])(`the worker start names ${variable} for a key with %s without exposing its value`, async (_label, key) => {
+      const result = await runEntry({
+        DATABASE_URL: database.url,
+        PROVIDER_MODE: 'live',
+        CEREBRAS_API_KEY: variable === 'CEREBRAS_API_KEY' ? key : TEST_KEY,
+        PARALLEL_API_KEY: variable === 'PARALLEL_API_KEY' ? key : TEST_KEY,
+        EXA_API_KEY: variable === 'EXA_API_KEY' ? key : TEST_KEY,
+        TYPESAFE_API_KEY: variable === 'TYPESAFE_API_KEY' ? key : TEST_KEY,
+      });
+      expect(result.status).toBe(1);
+      // The output is one line. It names the variable, states the rule and has no part of the value.
+      expect(result.output.trim()).toBe(
+        `The worker did not start. ProviderError: ${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`,
+      );
+    }, SLOW);
+  }
+
   test('the main entry starts the worker in the mode of the deployment and writes the label of the fixture mode', async () => {
     const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'fixture', WORKER_QUEUES: '', WORKER_BRANCH_CONCURRENCY: '3' });
     await until(() => (child.output().includes('The worker started in the fixture mode.') ? true : undefined), 20_000, 'the start of the entry');
@@ -1283,7 +1798,7 @@ describe('the composition root of the worker process', () => {
 
   test('the main entry reads EXA_API_KEY from the environment and names the search adapters of the live mode', async () => {
     // The process has no run to serve, so it calls no provider. The keys are the keys of the test.
-    const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'live', WORKER_QUEUES: '', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: TEST_KEY, EXA_API_KEY: TEST_KEY });
+    const child = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'live', WORKER_QUEUES: '', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: TEST_KEY, EXA_API_KEY: TEST_KEY, TYPESAFE_API_KEY: TEST_KEY });
     await until(() => (child.output().includes('The worker started in the live mode.') ? true : undefined), 20_000, 'the start of the entry');
     expect(child.output()).toContain('The worker started in the live mode. Search adapters: parallel, exa.');
     expect(child.output()).not.toContain(TEST_KEY);
@@ -1295,12 +1810,16 @@ describe('the composition root of the worker process', () => {
     expect(example).toMatch(/^RESEARCH_PROVIDER=cerebras$/m);
     expect(example).toMatch(/^RESEARCH_MODEL=qwen-3\.8-27b$/m);
     expect(example).toMatch(/^CEREBRAS_API_KEY=$/m);
+    // The worker reads the decision provider and its key. `DECISION_MODEL` is optional, so its line stays a comment.
+    expect(example).toMatch(/^DECISION_PROVIDER=jev$/m);
+    expect(example).toMatch(/^# DECISION_MODEL=<deployment-selected-model-id>$/m);
+    expect(example).toMatch(/^TYPESAFE_API_KEY=$/m);
     expect(example).toContain('FIXTURE MODE');
     // The key of Exa is optional, and the example states what the worker does without it.
     expect(example).toMatch(/^EXA_API_KEY=$/m);
     expect(example).toContain('Without `EXA_API_KEY`');
     // The example has no key.
-    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY)=\S+/m);
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY)=\S+/m);
   });
 });
 
@@ -1416,7 +1935,7 @@ describe('the completion signal in the store', () => {
     expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
     // The port of the service has no member for the cursor of the coordinator.
     for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
-    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'update']);
+    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'sealIntake', 'update']);
     // `head` gives the run alone: no member of the port gives the cursor or the epoch.
     expect(Object.keys((await store.runs.head(run.id)) ?? {})).toEqual(['run']);
     await service.cancelRun(OWNER, run.id);
@@ -2865,6 +3384,31 @@ describe('the job adapter', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  test('the branch job sums hosted search refusals in its stored result', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const queries = ['logical replication limits', 'logical replication setup'];
+    const work = { branchId: branch.id, objective: branch.objective, queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    const { response } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'parallel', 'search-refused-results.json'), 'utf8')) as { response: { body: unknown } };
+    const requests: string[] = [];
+    const fetch = (async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(init?.body as string) as { search_queries: string[] };
+      requests.push(...body.search_queries);
+      return Response.json(response.body);
+    }) as typeof globalThis.fetch;
+    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch });
+    const { handler } = jobHandler('research.branch', { ...providers, retrieval: live.retrieval });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(requests.sort()).toEqual(queries);
+    expect(outcome).toMatchObject({ ok: true, result: { outcome: 'applied', skipped: 4 } });
+    expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { skipped: 4 } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('a crash after the commit of the batch leaves the record open, and the next delivery finds the batch and does no work again', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
@@ -3565,33 +4109,34 @@ describe('the evidence batch with a text that the store cannot keep', () => {
     // The model read no passage with such a text, and it got no source of such a passage.
     const input = given as ExtractionInput;
     const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
-    expect(read).toHaveLength(found - 2);
-    expect(input.sources).toHaveLength(found - 2);
+    expect(read).toHaveLength(found - 1);
+    expect(input.sources).toHaveLength(found - 1);
     expect(read.every((passage) => !hasUnstorableText(passage.text))).toBe(true);
     expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
-    for (const refused of [poisonedResult(character), titledResult(character)]) {
-      expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
-    }
-    // The outcome of the task names each refused value with its location and its code: the capture with such a content,
-    // the source with such a title, the two passages that need them, and the claim of the model with such a text.
+    expect(input.sources.some((source) => source.canonicalUrl === poisonedResult(character).url)).toBe(false);
+    const titled = titledResult(character);
+    const snapshot = input.sources.find((source) => source.canonicalUrl === titled.url);
+    expect(snapshot?.title).toBe(new URL(titled.url).host);
+    expect(read.find((passage) => passage.sourceId === snapshot?.id)?.text).toBe(titled.snippet);
+    // The outcome names the refused capture, its passage and the claim with unstorable text.
     const rejected = result.rejected as { path: string; code: string }[];
     const place = Number(/sources\[(\d+)\]\.content/.exec(rejected[0]?.path ?? '')?.[1]);
     expect(rejected).toEqual([
       { path: `sources[${place}].content`, code: 'invalid_value' },
-      { path: `sources[${place + 1}].snapshot.title`, code: 'invalid_value' },
       { path: `passages[${place}]`, code: 'unknown_source' },
-      { path: `passages[${place + 1}]`, code: 'unknown_source' },
       { path: `candidates[${accepted.candidates}].text`, code: 'invalid_value' },
     ]);
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, accepted: { sources: found - 2, passages: found - 2 }, followUpQueries: ['golden gate toll 2027'], notes: '' });
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, accepted: { sources: found - 1, passages: found - 1 }, followUpQueries: ['golden gate toll 2027'], notes: '' });
     expect([...new Set(spy.writes())]).toEqual(['recordEvidence']);
     const { ledger } = await service.loadRun(run.id);
     expect(ledger?.batchIds.at(-1)).toBe(params.taskKey);
     expect(spy.writes()).toHaveLength(ledger?.batchIds.length ?? 0);
     for (const batch of ledger?.batchIds ?? []) expect(batch === params.taskKey || /^:q\d+$/.test(batch.slice(params.taskKey.length))).toBe(true);
-    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 2, found - 2, accepted.candidates]);
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 1, accepted.candidates]);
+    expect(ledger?.sources.find((source) => source.id === snapshot?.id)?.title).toBe(new URL(titled.url).host);
+    expect(ledger?.passages.find((passage) => passage.sourceId === snapshot?.id)?.text).toBe(titled.snippet);
     // The store has the capture of each source but the one with such a content, and no text with the character.
-    expect(await captureCount(run.id)).toBe(found - 2);
+    expect(await captureCount(run.id)).toBe(found - 1);
     const stored = await store.tasks.get(run.id, params.taskKey);
     expect(stored).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
     // No text of the stored result and of the stored ledger has the character.
@@ -4264,12 +4809,12 @@ describe('the shared pools of the worker', () => {
     // The one wake event of the run names the task of the coordinator: `endTask` publishes that signal in the round
     // that fails the run.
     expect((await wakeEventsOf(run.id)).map((event) => event.payload)).toEqual([{ taskKey: coordinatorTaskKey(run.id, 1) }]);
-    // The dossier has no meaningful evidence, so the run fails before the coordinator admits a task of synthesis, and
-    // the reason is a text for a user.
+    // The deadline stopped the research before it had evidence. The dossier has no meaningful evidence, so the run
+    // fails before the coordinator admits a task of synthesis. The reason states the limit that stopped the research.
     expect((await eventsOf(run.id)).at(-1)).toMatchObject({
       type: 'run.terminal',
       status: 'failed',
-      reason: 'The research found no meaningful evidence, so there is no report.',
+      reason: 'The time limit of the research ended before it found meaningful evidence, so there is no report.',
     });
     expect(tasks.find((task) => task.taskType === 'research.synthesize')).toBeUndefined();
   }, SLOW);
@@ -4584,3 +5129,83 @@ describe('the shared pools of the worker', () => {
     expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'cancelled' });
   }, SLOW);
 });
+
+test('the branch job sends a deep gap and hedges only with two adapters', async () => {
+  const startsAt = Date.UTC(2024, 0, 1);
+  let nowMs = startsAt;
+  const now = () => nowMs;
+  const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: new InMemoryProviderAttemptLedger(), now });
+  for (const [withExa, gap] of [[true, 'Which fare applies on Sunday?'], [false, 'Which fare applies on a holiday?'], [false, undefined]] as const) {
+    const created = await createResearchService({ store, configuration: DEPLOYMENT, identity: identityOf(now) }).createRun(OWNER, {
+      topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: `hedge-test-${++keys}`,
+    });
+    const run = await runOf(created.id);
+    await service.advanceRun(run.id, { to: 'researching' });
+    const recorded: { provider: string; at: number; request: SearchRequest }[] = [];
+    let releaseFirst!: () => void;
+    let releaseHedge!: () => void;
+    const firstStarted = Promise.withResolvers<void>();
+    const timerStarted = Promise.withResolvers<void>();
+    const waits: number[] = [];
+    const primary = {
+      name: 'parallel' as const,
+      search: { search: (request: SearchRequest, { signal }: CallContext) => {
+        recorded.push({ provider: 'parallel', at: now(), request });
+        return new Promise<SearchResult[]>((resolve, reject) => {
+          releaseFirst = () => resolve([]);
+          signal.addEventListener('abort', () => reject(new ProviderError('cancelled', {
+            provider: 'parallel', operation: 'search', message: 'The other search answered first.',
+          })), { once: true });
+          firstStarted.resolve();
+        });
+      } },
+    };
+    const complement = {
+      name: 'exa' as const,
+      search: { search: async (request: SearchRequest) => {
+        recorded.push({ provider: 'exa', at: now(), request });
+        return [];
+      } },
+    };
+    const retrieval = createRetrievalPolicy({
+      default: primary,
+      ...(withExa ? { complementary: complement } : {}),
+      configuration: withExa ? DOCUMENTED_RETRIEVAL_CONFIGURATION : ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+      reserve: () => randomUUID(), now,
+      sleep: (ms) => new Promise<void>((resolve) => {
+        waits.push(ms);
+        releaseHedge = resolve;
+        timerStarted.resolve();
+      }),
+    });
+    const requests: RetrievalRequest[] = [];
+    const providers = { ...base, retrieval: { ...retrieval, retrieve: (request: RetrievalRequest, context: CallContext) => {
+      requests.push(request);
+      return retrieval.retrieve(request, context);
+    } } };
+    const gapInput = gap === undefined ? {} : { gap, critical: true };
+    const mode = gap === undefined ? 'fast' : 'deep';
+    const input = { branchId: 'b-fare', objective: 'Find the fare', queries: ['train fare'], requiredQuestionIds: ['rq-fare'], ...gapInput, round: 2 };
+    const task = await admitJob(run, 'research.branch', input, input);
+    const { handler } = jobHandler('research.branch', providers, { now });
+    const began = now();
+    const outcome = handler(task, fakeContext().ctx);
+    await firstStarted.promise;
+    expect(requests).toEqual([{ query: 'train fare', purpose: 'broad', ...(gap === undefined ? {} : { ...gapInput, mode }) }]);
+    if (withExa) await timerStarted.promise;
+    expect(waits).toEqual(withExa ? [2_000] : []);
+    nowMs += 1_999;
+    expect(recorded).toEqual([{ provider: 'parallel', at: began, request: { query: 'train fare', mode } }]);
+    nowMs += 1;
+    if (withExa) releaseHedge();
+    else releaseFirst();
+    expect(await outcome).toMatchObject({
+      ok: true, result: { retrieval: withExa
+        ? [{ provider: 'exa', kind: 'hedge', outcome: 'succeeded' }, { provider: 'parallel', kind: 'first', outcome: 'cancelled' }]
+        : [{ provider: 'parallel', kind: 'first', outcome: 'succeeded' }] },
+    });
+    if (withExa) expect(recorded[1]).toEqual({ provider: 'exa', at: began + 2_000, request: { query: 'train fare', mode } });
+    else expect(recorded).toHaveLength(1);
+    await service.cancelRun(OWNER, run.id);
+  }
+}, DATABASE);

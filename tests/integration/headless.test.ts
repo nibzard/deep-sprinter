@@ -102,7 +102,7 @@ afterAll(async () => {
 }, 180_000);
 
 describe('the command of the quickstart for the worker', () => {
-  test('does not start in the live mode without the two keys of the providers', async () => {
+  test('does not start in the live mode without the three keys of the providers', async () => {
     // The quickstart copies `.env.example` to `.env`, and Bun gives that file to the entry.
     const example = exampleEnvironment();
     expect(example.PROVIDER_MODE).toBe('live');
@@ -117,6 +117,13 @@ describe('the command of the quickstart for the worker', () => {
     children.push(oneKey);
     expect(await ended(oneKey, 60_000)).toBe(1);
     expect(oneKey.stderr()).toBe('The worker did not start. ProviderError: PARALLEL_API_KEY is not set. The live mode of the worker needs the key of the parallel provider.\n');
+
+    // Two keys do not start the worker: the live mode also makes the decision adapter of Jev (T109). The error names
+    // the variable of the third key and no value of a key.
+    const twoKeys = spawnEntry('worker-two-keys', WORKER_ENTRY, db.database.url, { ...example, CEREBRAS_API_KEY: 'a-test-key-that-no-output-must-name', PARALLEL_API_KEY: 'another-test-key-that-no-output-must-name' });
+    children.push(twoKeys);
+    expect(await ended(twoKeys, 60_000)).toBe(1);
+    expect(twoKeys.stderr()).toBe('The worker did not start. ProviderError: TYPESAFE_API_KEY is not set. The live mode of the worker needs the key of the jev provider.\n');
   }, 150_000);
 
   test('starts in the fixture mode without a key, writes the label of that mode, and makes the five queues', async () => {
@@ -136,12 +143,13 @@ describe('the command of the quickstart for the worker', () => {
     expect(child.status()).toBe(0);
   }, 150_000);
 
-  test('starts in the live mode with the two keys of the example, names the search adapter of Parallel, and shows no key', async () => {
-    // The reader of the quickstart copies `.env.example` to `.env` and sets the two keys. The example has no key of
+  test('starts in the live mode with the three keys of the example, names the search adapter of Parallel, and shows no key', async () => {
+    // The reader of the quickstart copies `.env.example` to `.env` and sets the three keys. The example has no key of
     // Exa, so Parallel is the only search adapter. The process has no run to serve, so it calls no provider.
     const cerebras = 'live-test-key-of-cerebras-0001';
     const parallel = 'live-test-key-of-parallel-0001';
-    expect(await startWorker('worker-live-with-keys', { ...exampleEnvironment(), CEREBRAS_API_KEY: cerebras, PARALLEL_API_KEY: parallel })).toBe('live');
+    const typesafe = 'live-test-key-of-typesafe-0001';
+    expect(await startWorker('worker-live-with-keys', { ...exampleEnvironment(), CEREBRAS_API_KEY: cerebras, PARALLEL_API_KEY: parallel, TYPESAFE_API_KEY: typesafe })).toBe('live');
     const child = children.at(-1) as Child;
     const line = child.stdout().split('\n').find((text) => text.includes('"message":"The worker started in the live mode.'));
     expect(JSON.parse(line as string)).toMatchObject({
@@ -153,6 +161,7 @@ describe('the command of the quickstart for the worker', () => {
     const output = child.stdout() + child.stderr();
     expect(output).not.toContain(cerebras);
     expect(output).not.toContain(parallel);
+    expect(output).not.toContain(typesafe);
     expect(child.stderr()).toBe('');
     await child.stop();
     expect(child.status()).toBe(0);
@@ -215,8 +224,12 @@ describe('the headless workflow: the API, one worker and no web client', () => {
     const created = await client.create(requestOf('deep'), { idempotencyKey: newIdempotencyKey() });
     expect(created.status).toBe(202);
     expect(created.body.limits).toMatchObject({ maxCostUsd: 1.5, maxWallClockMs: 120_000, researchDeadlineMs: 20_000 });
-    expect(created.body.deadlineAt).not.toBe(null);
-  }, 30_000);
+    // The document states `deadlineAt` as `null` before the run starts. The run starts after the answer of its
+    // creation, and the end of its time limit is then its date of creation plus the wall clock of the preset.
+    expect([created.body.status, created.body.deadlineAt]).toEqual(['queued', null]);
+    const finished = await client.awaitStatus(created.body.id, TERMINAL, RUN_MS);
+    expect(finished.deadlineAt).toBe(new Date(Date.parse(finished.createdAt) + 120_000).toISOString());
+  }, 60_000);
 
   test('creates a run with a key of idempotency: once for each key, and not without the key', async () => {
     const key = newIdempotencyKey();

@@ -138,22 +138,33 @@ export const duplicateRequest = (input: { first: string; second: string }): { st
 });
 
 // T004 measured the question of importance with these levels.
-const IMPORTANCE: JevQuestion = {
+const IMPORTANCE = {
   type: 'score',
   instructions: 'How important is closing `state.gap` for a complete answer to `state.question`?',
   criteria: GAP_IMPORTANCE_LEVELS,
-};
-const NOVELTY: JevQuestion = {
+} as const satisfies JevQuestion;
+const NOVELTY = {
   type: 'score',
   instructions: 'How much new information does closing `state.gap` add to what `state.covered` states?',
   criteria: GAP_NOVELTY_LEVELS,
-};
+} as const satisfies JevQuestion;
 
 /** The state and the questions of the rating of a gap: its importance and its expected novelty. */
 export const gapRequest = (input: { question: string; covered: string; gap: string }): { state: Record<string, unknown>; questions: JevQuestionEntry[] } => ({
   state: { question: input.question, covered: input.covered, gap: input.gap },
   questions: [entry('importance', 'gap_importance', IMPORTANCE), entry('novelty', 'expected_novelty', NOVELTY)],
 });
+
+export function gapBatchRequest(inputs: readonly { question: string; covered: string; gap: string }[]) {
+  const questions = inputs.flatMap((_, index) => {
+    const path = `state.gaps[${index}]`;
+    return [
+      entry(`gap_${index}_importance`, 'gap_importance', { ...IMPORTANCE, instructions: IMPORTANCE.instructions.replaceAll('state.', `${path}.`) }),
+      entry(`gap_${index}_novelty`, 'expected_novelty', { ...NOVELTY, instructions: NOVELTY.instructions.replaceAll('state.', `${path}.`) }),
+    ];
+  });
+  return { state: { gaps: inputs }, questions };
+}
 
 /** The state and the questions of the screening of an answer: its relevance and its correctness. */
 export const screenRequest = (input: { question: string; answer: string; evidence: string }): { state: Record<string, unknown>; questions: JevQuestionEntry[] } => ({

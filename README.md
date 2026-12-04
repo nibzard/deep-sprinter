@@ -20,7 +20,7 @@ src/
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract, architecture boundary & integration tests
-scripts/           # Verify command of a tree (verify.sh) and the check of the install of production (production-install.sh)
+scripts/           # Verify command of a tree (verify.sh), the check of the install of production (production-install.sh) and the command that starts the three processes (dev.sh)
 ```
 
 ## Quickstart
@@ -103,7 +103,10 @@ The API reads its key from `DEEP_SPRINTER_API_KEY`:
 
 `bun run dev:worker` reads `PROVIDER_MODE`:
 
-- `PROVIDER_MODE=live` is the value in `.env.example`. In the live mode, the worker makes the Cerebras adapter and the Parallel adapter. The worker does not start without `CEREBRAS_API_KEY` and `PARALLEL_API_KEY`. Without the first key, it prints `The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider.` and it ends with the status 1. With the two keys, the worker starts, and its start-up log line is `The worker started in the live mode. Search adapters: parallel.`
+- `PROVIDER_MODE=live` is the value in `.env.example`. In the live mode, the worker makes the Cerebras adapter, the Parallel adapter and the Jev decision adapter. The worker does not start without `CEREBRAS_API_KEY`, `PARALLEL_API_KEY` and `TYPESAFE_API_KEY`. Without the first key, it prints `The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider.` and it ends with the status 1. With the three keys, the worker starts, and its start-up log line is `The worker started in the live mode. Search adapters: parallel.`
+- `DECISION_PROVIDER` selects the adapter of the decisions. The worker and the API read it. `jev` is the hosted adapter, and this build makes no other adapter: a different value stops the worker and the API at their start, and the message names the value.
+- `DECISION_MODEL` is optional. Without it, the adapter requests `jev-latest`. The API seals the model into the calibration of each new run, and the worker makes one Jev decision provider for each calibration of its runs. The placeholder `<deployment-selected-model-id>` and an empty value select no model.
+- When Jev does not answer, or when a judgment is not certain, the worker can ask the research model of the run. Each call of that fallback needs a reservation of the budget. In this build, the worker makes no reservation, so the fallback uses its rules only. T049 (round m3) adds the reservations.
 - `PROVIDER_MODE=fixture` starts the worker without a key. Use this mode for development and tests only. The worker refuses `fixture` when `NODE_ENV` is `production`. The start-up log line of the worker has this label: `FIXTURE MODE: stored test fixtures, not live providers`.
 - The first start of a worker on a database makes the five queues of Absurd. `bun run db:migrate` must run before it.
 
@@ -126,6 +129,24 @@ A run that a client creates starts at once: the API puts the first task of the r
 
 A proxy or a load balancer in front of the API must not buffer `text/event-stream`. `X-Accel-Buffering: no` is the switch of nginx, and the API sends this header with each stream. The proxy must also have a timeout of inactivity above 5 seconds, because the API sends a heartbeat after 5 seconds without an event.
 
+### Limit variables of a run
+
+The build of Milestone 1 enforces three limit variables for each mode, `fast` and `deep`. `<MODE>` is `FAST` or `DEEP` in the name of a variable:
+
+- `RESEARCH_<MODE>_MAX_COST_USD` is the most that one run spends, in dollars.
+- `RESEARCH_<MODE>_WALL_CLOCK_MS` is the time of one run, from its creation, in milliseconds.
+- `RESEARCH_<MODE>_EVIDENCE_DEADLINE_MS` is the latest time at which the research of a run stops, in milliseconds from its creation.
+
+The values in `.env.example` are the values of the presets. The six variables work in this way:
+
+1. The API reads them at its start, from its environment. Set them in the environment of the API. The worker reads none of them, because each run has its limits in its configuration.
+2. A cost is digits, with an optional decimal part. A duration is digits only. Each must be above 0. A different value stops the API at its start, and the message names the variable. An empty variable or a missing variable leaves the value of the preset.
+3. `GET /v1/capabilities` publishes the limits in `limits.fast` and `limits.deep`.
+4. The API seals the limits into each new run. A request can lower a limit with `harness.maxCostUsd`, `harness.maxWallClockMs` or `harness.researchDeadlineMs`. A request cannot raise a limit above the value of the deployment.
+5. The worker enforces the limits of the run. The budget refuses a provider call that needs more spend than the run has left. The research stops at its deadline. A run with no final report at the end of its wall clock fails with the stop reason `deadline`.
+
+The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_BASE_URL` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it. The worker and the API read `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment.
+
 ### Start the API, the worker and the web client
 
 Start the API and the worker as in the section above. Then start the web client in a third terminal:
@@ -136,6 +157,26 @@ DEEP_SPRINTER_API_URL=http://127.0.0.1:3001 DEEP_SPRINTER_API_KEY=<key> bun run 
 ```
 
 Open `http://127.0.0.1:3000` in a browser. The web client sends the requests of its pages to the API through its route `/api/v1`. `DEEP_SPRINTER_API_URL` is the address of the API, and `http://127.0.0.1:3001` is the default. When the API has a key, set the same key in `DEEP_SPRINTER_API_KEY`: the web client sends the key to the API. The browser needs no key. Set the two variables in the command of the web client. The web client reads no variable from the `.env` file of the root directory.
+
+### Start the three processes with one command
+
+`bun run dev` starts the API, a worker in the fixture mode and the web client in one terminal. The API needs `DATABASE_URL` and the migrations of step 5 of the quickstart. The worker uses the stored fixtures, thus the command needs no key of a provider.
+
+```bash
+bun run dev
+```
+
+The command selects a free port of the loopback interface for the API and a second free port for the web client, then prints the two addresses. The web client sends its requests to `http://127.0.0.1:<port of the API>`. When you set `HOST` to another address, set `DEEP_SPRINTER_API_URL` to the address where the web client reaches the API. The command reads the key of the API as the API reads it: the environment first, then the `.env` file of the root directory. It gives the same key to the web client.
+
+Press Ctrl+C to stop the three processes. When one process ends, the command stops the other two and ends with the status 1. To stop one process alone, for example the API, start the three processes in three terminals as the two sections above describe.
+
+Set `PORT` to select the port of the API. An empty value or `0` selects a free port. Set `WEB_PORT` to select the port of the web client.
+
+`bun run dev:api-worker` starts only the API and a worker in the fixture mode. It starts no web client:
+
+```bash
+bun run dev:api-worker
+```
 
 ### The database of the tests
 
@@ -156,7 +197,7 @@ The integration tests prove these points:
 - A request to finalize on one run stops its research, and the run writes its report. A request to cancel on another run ends that run.
 - Each response and each event agrees with the OpenAPI document that the API publishes on `/v1/openapi.json`.
 - The stream stays open when a run has no event: the client receives one heartbeat in each interval of 5 seconds.
-- The worker starts in the live mode only with its two keys, and it starts in the fixture mode without a key.
+- The worker starts in the live mode only with its three keys, and it starts in the fixture mode without a key.
 - A deployment that copies `.env.example` as `.env` offers no writer mode `sota`.
 - An install of the packages of production alone runs the migration, the worker and the API (`scripts/production-install.sh`).
 
@@ -194,7 +235,7 @@ bun run --cwd web typecheck
 bun run --cwd web test
 ```
 
-The root commands `bun run typecheck` and `bun run test` run the two web commands after the root checks. Use `bun run test`, because `bun test` starts the Bun test runner and does not run the `test` script of the root package. To run the web client with the API and a worker, see [Start the API, the worker and the web client](#start-the-api-the-worker-and-the-web-client).
+The root commands `bun run typecheck` and `bun run test` run the two web commands after the root checks. Use `bun run test`, because `bun test` starts the Bun test runner and does not run the `test` script of the root package. To run the web client with the API and a worker, see [Start the three processes with one command](#start-the-three-processes-with-one-command).
 
 ## Licensing & Attribution Notice
 

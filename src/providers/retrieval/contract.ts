@@ -230,6 +230,7 @@ export function retrievedResultsOf(group: RetrievedGroup): { readonly results: R
         title: result.title,
         snippet: result.snippet,
         ...(result.publishedAt === undefined ? {} : { publishedAt: result.publishedAt }),
+        ...(result.independenceGroup === undefined ? {} : { independenceGroup: result.independenceGroup }),
         provider: group.provider,
         retrievedAt: group.retrievedAt,
         rank,
@@ -307,7 +308,12 @@ export interface RetrievalAttempt {
 export interface RetrievalOutcome {
   /** The results of the answer that won, after `mergeResults`. */
   readonly results: readonly RetrievedResult[];
-  /** The results that the contract refuses as sources: a refused link, or a snippet without visible text. */
+  /**
+   * The results of the search that gave no source: a link that is not a source, or a snippet without visible text.
+   * It has the count of the adapter of the call that won and the count of the results that the adapter returned and
+   * that `retrievedResultsOf` refuses. The two have no common result. A call that failed gives no count, and a hedge
+   * that was still in flight gives none, because its results are dropped.
+   */
   readonly refused: number;
   /** The results that repeat a source in the answer that won. */
   readonly duplicates: number;

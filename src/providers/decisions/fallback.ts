@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { JudgmentSource } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
 import { usageTotalsOf, type ProviderAttempt, type ProviderAttemptLedger, type UsageTotals } from '../attempt-ledger';
@@ -34,7 +35,7 @@ import {
   type CitationCheck,
   type ClaimRelation,
   type DecisionType,
-  type JudgmentSource,
+  type GapInput,
   type ResearchDecisions,
 } from './types';
 
@@ -547,6 +548,17 @@ export function withDecisionFallback(options: DecisionFallbackOptions): Decision
         async () => ({ value: skippedGap(), coverage: { skipped: 2 } }),
       );
     },
+
+    ...(primary.scoreGaps === undefined ? {} : {
+      scoreGaps(inputs: readonly GapInput[], context: CallContext) {
+        const call = callOf(context, 'gap_importance', 'scoreGaps');
+        return covered(
+          call,
+          () => primary.scoreGaps!(inputs, context),
+          async () => ({ value: inputs.map(skippedGap), coverage: { skipped: inputs.length * 2 } }),
+        );
+      },
+    }),
 
     screenAnswer(input, context) {
       const call = callOf(context, 'answer_relevance', 'screenAnswer');
