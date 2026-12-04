@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
@@ -11,6 +11,8 @@ import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { RunCapabilitiesSchema } from '../src/service/validation/schemas';
 import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { registerCleanup, resourcePrefix, sh } from '../spikes/absurd-coordinator/testing/resources';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch, scratchPrefix } from '../spikes/absurd-coordinator/testing/scratch';
 
 /** `dev:api` runs this file with `bun run`. */
 const ENTRY_POINT = resolve(import.meta.dir, '../src/api/index.ts');
@@ -26,6 +28,8 @@ const REFUSAL_LIMIT = 60_000;
  */
 const INHERITED = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER'];
 const REFUSED = 'The API did not start. ';
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 
 interface Configuration {
   name: string;
@@ -77,8 +81,8 @@ function environmentOf(variables: Record<string, string>): Record<string, string
   return { ...inherited, DATABASE_URL: database.url, ...variables };
 }
 
-/** The name of each temporary directory of a process of the entry point. */
-const PROCESS_DIRECTORY = `${realpathSync(tmpdir())}/deep-sprinter-api-`;
+/** The start of the name of each temporary directory of a process of the entry point. */
+const PROCESS_DIRECTORY = `${realpathSync(tmpdir())}/${scratchPrefix('api')}`;
 
 /**
  * Registers the stop of the processes of the entry point that a test leaves when it ends at its time limit. Looper
@@ -97,8 +101,8 @@ done
 }
 
 /** Starts the entry point. Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of the test. */
-function spawnEntry(variables: Record<string, string>) {
-  const directory = mkdtempSync(join(tmpdir(), 'deep-sprinter-api-'));
+async function spawnEntry(variables: Record<string, string>) {
+  const directory = await createScratch('api');
   const child = Bun.spawn({
     cmd: ['bun', 'run', ENTRY_POINT],
     cwd: directory,
@@ -120,7 +124,7 @@ function spawnEntry(variables: Record<string, string>) {
 
 /** Starts the entry point and waits for its start-up line. A port of 0 puts the socket on a free port. */
 async function startApi(variables: Record<string, string>, port = 0): Promise<RunningApi> {
-  const record = spawnEntry({ ...variables, PORT: String(port) });
+  const record = await spawnEntry({ ...variables, PORT: String(port) });
   const deadline = Date.now() + REFUSAL_LIMIT;
   for (;;) {
     const match = STARTUP_LINE.exec(record.stdout.join(''));
@@ -137,7 +141,7 @@ async function startApi(variables: Record<string, string>, port = 0): Promise<Ru
 
 /** Runs the entry point once and gives how it ended. A process that runs after the limit fails the test. */
 async function runEntry(variables: Record<string, string>): Promise<{ status: number; stdout: string; stderr: string }> {
-  const record = spawnEntry(variables);
+  const record = await spawnEntry(variables);
   const status = await Promise.race([record.child.exited, Bun.sleep(REFUSAL_LIMIT).then(() => 'timeout' as const)]);
   if (status === 'timeout') {
     record.child.kill(9);
@@ -183,7 +187,7 @@ afterAll(async () => {
   for (const { child, directory } of processes) {
     child.kill();
     await child.exited;
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratch(directory);
   }
   // The held socket closes after the API processes. Then no other run of the test gets the port of the held socket while an API has it.
   held?.stop(true);
@@ -346,4 +350,26 @@ describe('the listen address of the API', () => {
       heldByTest.stop(true);
     }
   }, REFUSAL_LIMIT);
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('bun test --bail leaves no scratch directory of the file', async () => {
+    // The hook afterAll of this file removes the directories, and `bun test --bail` runs no hook afterAll.
+    const run = await interruptedScratch({ shape: 'hook', ends: 'bail', labels: ['api'] });
+    expect(run.output).toContain('Bailed out after 1 failure');
+    expect(run.made).toHaveLength(1);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// The other hooks afterAll of this file removed their directories before this one runs.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });

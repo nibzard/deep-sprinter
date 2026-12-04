@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { interruptedScratch } from "../../spikes/absurd-coordinator/testing/scratch-check";
+import { createScratch, leftScratch, removeScratch } from "../../spikes/absurd-coordinator/testing/scratch";
 import { CerebrasClient, type ChatBody } from "./lib/cerebras";
 import { lockData, lockPath } from "./lib/data";
 import { BudgetGuard, TokenBucket, costUsd, emptyUsage, reservationParts } from "./lib/limits";
@@ -38,6 +40,8 @@ import { EXTRACTION_SCHEMA, JEV_SHAPES, ROLES, extractionBody } from "./lib/work
 const started: { stop: () => void }[] = [];
 /** Each control probe runs three times at the start, in the middle and at the end of the capability phase. */
 const CONTROL_REQUESTS = CONTROLS.length * 3 * 3;
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 const track = <T extends { stop: () => void }>(fake: T): T => {
   started.push(fake);
   return fake;
@@ -778,7 +782,7 @@ describe("command line end to end against offline copies", () => {
   test("run and report produce the data file and the report", async () => {
     const fake = track(startFakeCerebras({ chunkDelayMs: 4, bucketCapacity: 150_000, refillMs: 0 }));
     const jev = track(startFakeTypesafe({ delayMs: 15 }));
-    const folder = mkdtempSync(join(tmpdir(), "deep-sprinter-spike-"));
+    const folder = await createScratch("spike");
     const data = `${folder}/data.json`;
     const reportFile = `${folder}/report.md`;
     const env = {
@@ -861,13 +865,13 @@ describe("command line end to end against offline copies", () => {
     expect(second.stderr).toContain(`STOPPED: another run (process ${process.pid}) writes this data file`);
     expect((await Bun.file(data).json() as RunDataLike).runs).toHaveLength(2);
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      await removeScratch(folder);
     }
   }, 60_000);
 
   test("a missing credential, a rejected credential and a missing model block the run", async () => {
     const fake = track(startFakeCerebras({ models: ["gpt-oss-120b"] }));
-    const folder = mkdtempSync(join(tmpdir(), "deep-sprinter-spike-"));
+    const folder = await createScratch("spike");
     try {
     const args = ["--phases", "capabilities", "--data", `${folder}/data.json`];
     const missing = await cli(["run", ...args], { CEREBRAS_API_KEY: "", TYPESAFE_API_KEY: "" });
@@ -881,7 +885,7 @@ describe("command line end to end against offline copies", () => {
     expect(absent.stdout + absent.stderr).toContain("does not list the model qwen-3.8-27b");
     expect(await Bun.file(`${folder}/data.json`).exists()).toBe(false);
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      await removeScratch(folder);
     }
   }, 60_000);
 });
@@ -898,3 +902,25 @@ interface RunDataLike {
   firstResponse: { headers: Record<string, string> } | null;
   environment: { network: { roundTripMs: number[] } | null };
 }
+
+describe("the scratch directories of this file", () => {
+  test("the file makes each scratch directory with createScratch", () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, "utf8")).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test("a test that ends at its limit leaves no scratch directory of the file", async () => {
+    // The block finally of the test removes the directory. Bun exits at the limit of a test, before that block runs.
+    const run = await interruptedScratch({ shape: "body", ends: "limit", labels: ["spike"] });
+    expect(run.output).toContain("this test timed out after");
+    expect(run.made).toHaveLength(1);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// Each test of this file removes its scratch directory before it ends.
+afterAll(() => {
+  expect(leftScratch(), "A scratch directory of a test of this file is still there.").toEqual([]);
+});
