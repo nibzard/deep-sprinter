@@ -120,7 +120,7 @@ The throwaway cluster tests cover these cases.
 - When the postmaster ignores its fast shutdown, the supervisor ends each process of the cluster after `STOP_MS` and removes its directory. One process of the fake cluster is in a session of its own, as each child process of a postmaster of PostgreSQL is, and the path of the cluster has a symbolic link.
 - When the postmaster stops on its fast shutdown and a process of its group stays, the supervisor ends that process and removes its directory. That stop does not wait for `STOP_MS`.
 - The supervisor starts before `initdb`, and it ends when `initdb` fails.
-- When the supervisor gets SIGTERM before the helper sends the start of the postmaster, the supervisor exits with the status 1 and removes nothing. The helper reports a cluster that does not start, and it removes the directory.
+- When the supervisor gets SIGTERM before the helper sends the start of the postmaster, the supervisor exits with the status 1 and removes nothing. The helper reports a cluster that does not start, and it removes the directory. The fake `initdb` sends the signal only when the supervisor catches SIGTERM, because a process of Bun gets its handlers after its first statements. The test fails when no handler came in `HANDLER_WAIT_MS`.
 - When `initdb` fails, the helper removes its directory. The error has the reason.
 - When the directory of the cluster has the marker of another operation and `initdb` fails, the helper keeps that directory.
 - When the postmaster stops at its start, the helper removes its directory. The error has the last lines of the log of the postmaster.
@@ -128,7 +128,7 @@ The throwaway cluster tests cover these cases.
 - When the postmaster is not ready in time, the helper stops each process of the cluster and removes its directory. The error has the last lines of the log of the postmaster.
 - With the default wait, a cluster that never accepts a connection gives its error when that wait passed. The test makes the clock of `Date.now` run 80 times as fast, so the wait takes one second.
 
-The first six tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last ten tests use fake `initdb` and `postgres` programs, so they need no binaries. The test of the postmaster that ignores its fast shutdown waits `STOP_MS`. The time limit of the wait for the first connection is `READY_MS` (see the section "Private database"). The option `readyTimeoutMs` of `createPrivateDatabase` changes that limit for a test, for the server and for the cluster.
+The first six tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last ten tests use fake `initdb` and `postgres` programs, so they need no binaries. The test of the postmaster that ignores its fast shutdown waits `STOP_MS`. The test of a stop before the start of the postmaster waits `HANDLER_WAIT_MS` only when the supervisor catches no SIGTERM. The time limit of the wait for the first connection is `READY_MS` (see the section "Private database"). The option `readyTimeoutMs` of `createPrivateDatabase` changes that limit for a test, for the server and for the cluster.
 
 The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
 
