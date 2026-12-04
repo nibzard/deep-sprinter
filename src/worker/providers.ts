@@ -25,6 +25,7 @@ import {
   type CerebrasConfiguration,
   type DecisionFallback,
   type ExaConfiguration,
+  type GenericPlanNotice,
   type JevConfiguration,
   type ParallelConfiguration,
   type PolicyProvider,
@@ -165,6 +166,11 @@ export interface WorkerProviderOptions {
   readonly judge?: WorkerProviders['judge'];
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
+  /**
+   * A call when the fixture adapters make the plan of a question that their set does not hold (fixture mode). The
+   * worker gives the function that writes the line of its log. Without it, the adapters change nothing.
+   */
+  readonly onGenericPlan?: GenericPlanNotice;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
   readonly corpus?: readonly unknown[];
   readonly fetch?: typeof fetch;
@@ -246,7 +252,13 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   if (mode === 'fixture') {
     // The fixture mode answers with stored test data. The adapter refuses the environment `production` by itself.
     if (process.env.NODE_ENV === 'production') throw new FixtureModeRefusedError('production');
-    const fixture = createFixtureProviders({ environment: options.environment, ...(options.fixtures === undefined ? {} : { fixtures: options.fixtures }), ledger, now });
+    const fixture = createFixtureProviders({
+      environment: options.environment,
+      ...(options.fixtures === undefined ? {} : { fixtures: options.fixtures }),
+      ledger,
+      now,
+      ...(options.onGenericPlan === undefined ? {} : { onGenericPlan: options.onGenericPlan }),
+    });
     // A local corpus replaces the search adapter of the fixture set. It gets the same ledger and the same clock.
     const corpus = options.corpus === undefined ? null : createLocalCorpusSearchProvider({ documents: options.corpus, ledger, now });
     // The fixture mode has no text model. Its reports are the fallback report of the report domain. A text model that

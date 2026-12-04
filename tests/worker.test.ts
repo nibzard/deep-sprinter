@@ -112,6 +112,10 @@ const OWNER = 'owner_worker';
 const TOPIC = 'How do fast inference providers change the economics of deep research?';
 /** A question whose plan gives no answer until the time limit of the call ends. */
 const STALL_QUESTION = 'How long does a stalled plan wait in the worker process?';
+/** A question that the default fixture set does not hold. */
+const UNSTORED_QUESTION = 'What is the weight limit of the Alder Road bridge?';
+/** The cause that the line of the worker states for a question that the fixture set does not hold. */
+const NO_STORED_ANSWER = 'The fixture set has no stored answer for the question of this run.';
 const PREFIX = resourcePrefix();
 /** A key of a test. It is not the key of a provider. */
 const TEST_KEY = 'test-key-of-the-worker-test-0000';
@@ -1312,6 +1316,30 @@ describe('the composition root of the worker process', () => {
     const started = textOf(worker).split('\n').find((line) => line.includes('The worker started in the fixture mode.'));
     expect(started).toContain(`The worker started in the fixture mode. ${FIXTURE_MODE_LABEL}`);
   }, DATABASE);
+
+  test('in the fixture mode, the worker writes one line when it makes the plan of a question that the fixture set does not hold', async () => {
+    const worker = await startInProcess();
+    // A run of a stored question of the set ends with the other run. It gives no line.
+    const stored = await newRun();
+    const unstored = await newRun({ topic: UNSTORED_QUESTION });
+    const [unknown] = await Promise.all([waitTerminal(unstored.id), waitTerminal(stored.id)]);
+    // The answers of the API do not change. The set stores no claim for the question, so the run has no meaningful
+    // evidence and it fails (spec.md §7.3).
+    expect(unknown).toMatchObject({ status: 'failed', stopReason: 'low_expected_value' });
+    expect((await eventsOf(unknown.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The research found no meaningful evidence, so there is no report.' });
+
+    // The worker wrote one line when it made the plan. It is a warning that names the run and the task of the plan.
+    const lines = textOf(worker).split('\n').filter((line) => line.includes(NO_STORED_ANSWER));
+    expect(lines).toHaveLength(1);
+    const plan = (await tasksOf(unknown.id)).find((task) => task.taskType === 'research.plan');
+    const line = JSON.parse(lines[0] as string) as Record<string, unknown>;
+    // The line states the cause in its first sentence. It has no other field, and no line of the log states the
+    // question: the log of the worker keeps prompts out (spec.md §12.1). The log of the console adds the time `at`.
+    expect(Object.keys(line).sort()).toEqual(['level', 'message', 'runId', 'taskKey']);
+    expect(line).toMatchObject({ level: 'warn', runId: unknown.id, taskKey: plan?.taskKey });
+    expect(line['message']).toMatch(/^The fixture set has no stored answer for the question of this run\. /);
+    expect(textOf(worker)).not.toContain(UNSTORED_QUESTION);
+  }, SLOW);
 
   test('the adapters of a process reserve each search in the ledger that enforces the budget of the run', async () => {
     const worker = await startInProcess({ queues: [] });

@@ -142,7 +142,16 @@ export interface FixtureProvidersOptions {
   readonly ledger?: ProviderAttemptLedger;
   /** The clock in UTC milliseconds. Without it, the clock stays at `FIXTURE_TIME_MS`. */
   readonly now?: () => number;
+  /**
+   * A call of this function when the research model makes the plan of a question that the fixture set does not hold.
+   * It names the run and the task of the call. The model answers with its general plan, and the set stores no claim
+   * for that question. A worker of the fixture mode writes a line in its log for each call.
+   */
+  readonly onGenericPlan?: GenericPlanNotice;
 }
+
+/** What tells the process that the research model made the plan of a question that the fixture set does not hold. */
+export type GenericPlanNotice = (call: { readonly runId: string; readonly taskId: string }) => void;
 
 /** The search adapter of the fixture mode. Its `extract` is always there, because the fixture set has the content of each document. */
 export interface FixtureSearchProvider extends SearchProvider {
@@ -292,6 +301,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
   const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
   const now = options.now ?? ((): number => FIXTURE_TIME_MS);
   const caller = createProviderCaller({ ledger, now });
+  const onGenericPlan = options.onGenericPlan;
   const storedKey = (...parts: string[]): string => parts.map(matchKey).join(KEY_SEPARATOR);
 
   const search: FixtureSearchProvider = {
@@ -341,11 +351,13 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
 
   const research: ResearchModel = {
     async plan(question, context): Promise<ResearchPlan> {
-      createCallContext(context, PLAN_SITE);
+      const callContext = createCallContext(context, PLAN_SITE);
       const text = parseQuestion(question, PLAN_SITE);
       return caller(context, { ...PLAN_SITE, request: question, reservation: RESERVATIONS.plan }, async (signal) => {
         const entry = set.casesByQuestion.get(matchKey(text));
         if (entry?.stall === true) return stalled<ResearchPlan>(signal, PLAN_SITE);
+        // The set has no case for the question, so this call makes the general plan.
+        if (entry === undefined) onGenericPlan?.({ runId: callContext.runId, taskId: callContext.taskId });
         return modelAnswer(entry?.plan ?? genericPlan(text), countWords(text), FIXTURE_PRICES.research);
       });
     },

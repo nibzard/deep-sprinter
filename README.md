@@ -135,11 +135,26 @@ PROVIDER_MODE=fixture bun run dev:worker
 
 # A client of the API: it sends the key in the header
 curl -H "Authorization: Bearer <key>" http://127.0.0.1:<port>/v1/capabilities
+
+# A run of a question of the fixture set. Each request that creates a run needs its own `Idempotency-Key`
+curl -H "Authorization: Bearer <key>" -H "Content-Type: application/json" -H "Idempotency-Key: <key of the request>" \
+  -d '{"topic":"How popular is Python?","harness":{"type":"massively_parallel"}}' \
+  http://127.0.0.1:<port>/v1/research-runs
 ```
 
 `GET /v1/capabilities` names the writer modes of the deployment. The API offers the mode `sota` only when the deployment has a frontier writer. With `.env.example` as `.env`, the response has `sotaAvailable false` and `writerModes ["default"]`, and a request with `reportWriterMode "sota"` gets `400 harness_unavailable` with the modes that are available. To offer `sota`, set `FRONTIER_MODEL` to a model and set the key of `FRONTIER_PROVIDER`.
 
 A run that a client creates starts at once: the API puts the first task of the run in the queue of the coordinator, and the worker starts the research in less than a second.
+
+The last request creates a run. The body states the harness `massively_parallel`. A body with no `harness` gets `400 harness_unavailable` in this build. `depth` is optional, and its default is `quick`.
+
+In the fixture mode, the default fixture set has stored answers for three questions. A run takes its question from `topic` in the body of the request:
+
+- `How do fast inference providers change the economics of deep research?` is the answerable question. The run ends with the status `partial` and a report.
+- `How popular is Python?` is the ambiguous question. The run ends with the status `partial` and a report.
+- `What will Qwen inference cost in 2030?` is the question with insufficient evidence. The run ends with the status `failed` and the stop reason `low_expected_value`.
+
+In the fixture mode, another question ends with the status `failed` and the stop reason `low_expected_value`. To see this end, change only `topic` in the request. The last event of the run gives the reason `The research found no meaningful evidence, so there is no report.` The worker makes a general plan for that question, and the fixture set holds no claim for it. When the worker makes that plan, it writes one line in its log, in the second terminal. The line is a warning. It states that the fixture set has no stored answer for the question of the run. The line names the run and the task of the plan. It does not state the question.
 
 A proxy or a load balancer in front of the API must not buffer `text/event-stream`. `X-Accel-Buffering: no` is the switch of nginx, and the API sends this header with each stream. The proxy must also have a timeout of inactivity above 5 seconds, because the API sends a heartbeat after 5 seconds without an event.
 

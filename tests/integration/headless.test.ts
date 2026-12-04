@@ -6,6 +6,8 @@
  * document that the API publishes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { FIXTURE_MODE_LABEL } from '../../src/providers/index';
 import { WORKER_TASK_TYPES } from '../../src/worker/keys';
 import { Client, newIdempotencyKey, type Answer } from './support/client';
@@ -18,9 +20,11 @@ import {
   ended,
   exampleEnvironment,
   openDatabase,
+  ROOT,
   SETUP_MS,
   spawnEntry,
   started,
+  until,
   WORKER_ENTRY,
   workerStarted,
 } from './support/processes';
@@ -28,6 +32,10 @@ import { RawStream } from './support/stream';
 
 const SUFFIX = 'integration_headless';
 const TOPIC = 'How do fast inference providers change the economics of deep research?';
+/** A question that the default fixture set does not hold. */
+const UNSTORED_TOPIC = 'What is the weight limit of the Alder Road bridge?';
+/** The cause that the worker states in the line of its log for that question. */
+const NO_STORED_ANSWER = 'The fixture set has no stored answer for the question of this run.';
 const KEY = 'headless-test-key-0001';
 const TERMINAL = ['completed', 'partial', 'failed', 'cancelled'];
 const UNAUTHORIZED = 'https://durable-researcher.local/problems/unauthorized';
@@ -50,6 +58,17 @@ function lastOf<T>(values: readonly T[]): T {
   const last = values.at(-1);
   if (last === undefined) throw new Error('The list is empty, and the test needs its last item.');
   return last;
+}
+
+/** The body of the request of `README.md` that creates a run of a question of the fixture set, as the reader copies it. */
+function readmeCreateBody(): Record<string, unknown> {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const heading = readme.indexOf('### Start the API and the worker without the web client');
+  const section = readme.slice(heading, readme.indexOf('\n### ', heading + 1));
+  // The body is the argument of `-d` in the request of the code block of the section.
+  const body = /-d '(\{[^'\n]+\})'[^`]*http:\/\/127\.0\.0\.1:<port>\/v1\/research-runs/.exec(section)?.[1];
+  if (body === undefined) throw new Error('The section of README.md on the stored fixtures states no request that creates a run.');
+  return JSON.parse(body) as Record<string, unknown>;
 }
 
 let db: Database;
@@ -171,6 +190,8 @@ describe('the command of the quickstart for the worker', () => {
 describe('the headless workflow: the API, one worker and no web client', () => {
   let api: Api;
   let client: Client;
+  /** The worker of the deployment. Its error output holds the line of a question that the fixture set does not hold. */
+  let worker: Child;
   /** The run that the client follows from its creation to its report. */
   let followed: string;
 
@@ -178,6 +199,7 @@ describe('the headless workflow: the API, one worker and no web client', () => {
     api = await startApi('api', { DEEP_SPRINTER_API_KEY: KEY });
     client = new Client(api.origin, api.contract, KEY);
     expect(await startWorker('worker', { PROVIDER_MODE: 'fixture' })).toBe('fixture');
+    worker = children.at(-1) as Child;
   }, 180_000);
 
   afterAll(async () => {
@@ -352,6 +374,56 @@ describe('the headless workflow: the API, one worker and no web client', () => {
     expect(Array.isArray(sources.body.data)).toBe(true);
     expect(sources.body.data.length).toBeGreaterThan(0);
   }, 30_000);
+
+  test('the request of README.md creates a run of a question that the fixture set stores', async () => {
+    // The reader of the section on the stored fixtures copies the request. Its body states the harness and no depth.
+    const documented = readmeCreateBody();
+    expect([typeof documented.topic, documented.harness]).toEqual(['string', { type: 'massively_parallel' }]);
+    const created = await client.create(documented, { idempotencyKey: newIdempotencyKey() });
+    expect([created.status, created.body.status, created.body.topic]).toEqual([202, 'queued', documented.topic]);
+    // `depth` is optional, and the API seals the default into the run.
+    expect(created.body.params.depth).toBe('quick');
+    const ended = await client.awaitStatus(created.body.id, TERMINAL, RUN_MS);
+    expect([ended.status, ended.stopReason]).toEqual(['partial', 'sufficient']);
+    const report = await client.call('GET', `${runPath(created.body.id)}/report`);
+    expect([report.status, typeof report.body.report]).toEqual([200, 'string']);
+    // A stored question gives no line about a missing answer.
+    expect(worker.stderr()).not.toContain(NO_STORED_ANSWER);
+
+    // A body with no `harness` selects a harness that this build cannot run.
+    const noHarness = await client.create({ topic: documented.topic }, { idempotencyKey: newIdempotencyKey() });
+    expect([noHarness.status, noHarness.body.type]).toEqual([400, HARNESS_UNAVAILABLE]);
+  }, RUN_MS + 60_000);
+
+  test('ends a run of another question with a failure, and the worker writes one line about it', async () => {
+    // The reader changes only `topic` in the request of README.md. The fixture set holds no claim for that question,
+    // so the research finds no meaningful evidence and the run fails (spec.md §7.3). Each answer of the API is the
+    // answer of a run that finds no evidence.
+    const created = await client.create({ ...readmeCreateBody(), topic: UNSTORED_TOPIC }, { idempotencyKey: newIdempotencyKey() });
+    expect([created.status, created.body.topic, created.body.status]).toEqual([202, UNSTORED_TOPIC, 'queued']);
+    const stream = await openStream(api, created.body.id);
+    await stream.waitFor((candidate) => candidate.closed, RUN_MS, 'the end of the run');
+    const events = stream.frames().map((frame) => frame.event);
+    for (const event of events) api.contract.event(event);
+    expect(lastOf(events)).toMatchObject({ type: 'run.terminal', payload: { status: 'failed', reason: 'The research found no meaningful evidence, so there is no report.' } });
+    const run = await client.call('GET', runPath(created.body.id));
+    expect([run.body.status, run.body.stopReason]).toEqual(['failed', 'low_expected_value']);
+    const report = await client.call('GET', `${runPath(created.body.id)}/report`);
+    expect(report.body).toMatchObject({ id: created.body.id, status: 'failed', report: null, verificationStatus: null });
+
+    // The worker wrote one line when it made the plan of the run. It is a warning on the error output of the process,
+    // it names the run, and it states the cause. No output of the worker states the question (spec.md §12.1).
+    await until((): true | undefined => (worker.stderr().includes(NO_STORED_ANSWER) ? true : undefined), 30_000, 'the line of the worker on the missing stored answer');
+    const lines = worker.stderr().split('\n').filter((line) => line.includes(NO_STORED_ANSWER));
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] as string)).toMatchObject({
+      level: 'warn',
+      message: expect.stringMatching(/^The fixture set has no stored answer for the question of this run\. /),
+      runId: created.body.id,
+      taskKey: expect.any(String),
+    });
+    expect(worker.stdout() + worker.stderr()).not.toContain(UNSTORED_TOPIC);
+  }, RUN_MS + 60_000);
 
   test('finalizes another run while it researches: the research stops by the request, and a second request changes nothing', async () => {
     // A run of the fixture providers can stop its research by itself in 400 milliseconds. The test starts runs until

@@ -21,6 +21,13 @@ export { firstCoordinatorTaskOf, reconcile, type Reconciliation } from './reconc
 export { TaskQueue, WorkerPools, type TaskHandlerOf, type TaskParameters, type TaskSpawner } from './pools';
 export { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, type WorkerLog, type WorkerSettings } from './settings';
 
+/**
+ * The line of the log of the worker in the fixture mode when it makes the plan of a question that the fixture set
+ * does not hold. The set holds no claim for that question, so the research of the run finds no meaningful evidence.
+ */
+const UNSTORED_ANSWER_LINE =
+  'The fixture set has no stored answer for the question of this run. The worker makes a general plan for it, and the set holds no claim for that question.';
+
 /** The worker cannot start: a deployment setting is missing or wrong. The message names the setting. */
 export class WorkerStartError extends Error {
   readonly code = 'worker_start_refused';
@@ -50,7 +57,7 @@ export interface WorkerOptions {
   /** The name of the process in Absurd. The default is the name of the host and the number of the process. */
   readonly workerName?: string;
   /** The keys and the configurations of the providers. Without them: the environment of the process. */
-  readonly providers?: Omit<WorkerProviderOptions, 'mode' | 'environment' | 'ledger' | 'now'>;
+  readonly providers?: Omit<WorkerProviderOptions, 'mode' | 'environment' | 'ledger' | 'now' | 'onGenericPlan'>;
 }
 
 /** A worker process that runs: its pools, its providers, the operations that its handlers call and the use cases of its clients. */
@@ -167,6 +174,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       environment,
       ledger: PostgresStore.open(pool).providerAttempts.budgeted(now),
       now,
+      // The line names the run and the task, and it states no question: the log of the worker writes no prompt.
+      onGenericPlan: ({ runId, taskId }) => log.warn(UNSTORED_ANSWER_LINE, { runId, taskKey: taskId }),
       ...(researchApiKey === undefined ? {} : { researchApiKey }),
       ...(searchApiKey === undefined ? {} : { searchApiKey }),
       ...(exaApiKey === undefined ? {} : { exaApiKey }),

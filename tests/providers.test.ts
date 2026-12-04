@@ -47,6 +47,7 @@ import {
   type DecisionProvider,
   type FixtureCaseInput,
   type FixtureProviders,
+  type FixtureProvidersOptions,
   type FixtureSetInput,
   type LocalCorpusSearchProvider,
   type ProviderAnswer,
@@ -1498,7 +1499,7 @@ describe('provider adapters', () => {
     const RETRIEVED_AT = '2026-11-27T12:00:00.000Z';
     const COST_MODEL_URL = 'https://fixture.example.org/cost-model';
 
-    function fixture(options: { ledger?: ProviderAttemptLedger; fixtures?: unknown; now?: () => number } = {}): FixtureProviders {
+    function fixture(options: FixtureProvidersOptions = {}): FixtureProviders {
       return createFixtureProviders({ environment: ENVIRONMENT, ...options });
     }
 
@@ -1596,6 +1597,26 @@ describe('provider adapters', () => {
       // A set answers `questionOf` for each kind of spec.md §13.4.
       const providers = fixture();
       expect(['answerable', 'ambiguous', 'insufficient_evidence'].map((kind) => providers.questionOf(kind as FixtureCaseInput['kind']))).toEqual(set.cases.map((entry) => entry.question));
+    });
+
+    test('the section of README.md on the stored fixtures names the three questions of the default fixture set and the end of a run of another question', () => {
+      const readme = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8').split('\n');
+      const heading = readme.indexOf('### Start the API and the worker without the web client');
+      expect(heading).toBeGreaterThan(0);
+      const section = readme.slice(heading, readme.indexOf('\n### ', heading)).join('\n');
+      const providers = fixture();
+      // The section states the count, and the reader can copy each question. A change of a question of the set changes
+      // the section.
+      expect(section).toContain('stored answers for three questions');
+      for (const kind of ['answerable', 'ambiguous', 'insufficient_evidence'] as const) {
+        expect(section).toContain(`\`${providers.questionOf(kind) as string}\``);
+      }
+      // The section states the end of a run of a question that the set does not hold, and the line of the worker.
+      expect(section).toContain('`failed`');
+      expect(section).toContain('`low_expected_value`');
+      expect(section).toContain('The research found no meaningful evidence, so there is no report.');
+      expect(section).toContain('no stored answer');
+      expect(section).toContain('one line');
     });
 
     test('the same fixture inputs give the same outputs in two adapter sets, also after time passed', async () => {
@@ -1783,6 +1804,42 @@ describe('provider adapters', () => {
       expect(analysis.notes).toContain('stores no analysis');
       expect(await providers.decisions.classify({ text: 'An unknown text.', labels: ['first', 'second'] }, context())).toEqual({ label: 'first', uncertain: true });
       expect(await providers.decisions.score({ prompt: 'p', candidate: 'c' }, context())).toEqual({ label: 'score', uncertain: true });
+    });
+
+    test('the adapters tell the process when they make the plan of a question that the fixture set does not store, and at no other call', async () => {
+      const notices: { runId: string; taskId: string }[] = [];
+      const providers = fixture({ onGenericPlan: (call) => { notices.push({ ...call }); } });
+      // One call that makes a general plan gives one notice. The notice names the run and the task of the call.
+      await providers.research.plan(UNKNOWN_QUESTION, context({ runId: 'run_unstored', taskId: 'task_plan' }));
+      expect(notices).toEqual([{ runId: 'run_unstored', taskId: 'task_plan' }]);
+      notices.length = 0;
+      // A repeated call with the same request in the same task gets the stored answer of the ledger. It makes no plan.
+      await providers.research.plan(UNKNOWN_QUESTION, context({ runId: 'run_unstored', taskId: 'task_plan' }));
+      expect(notices).toEqual([]);
+      // The same question in capital letters is another request for the ledger. It makes a plan, and the notice comes
+      // again.
+      await providers.research.plan(UNKNOWN_QUESTION.toUpperCase(), context({ taskId: 'task_other_case' }));
+      expect(notices).toEqual([{ runId: RUN_ID, taskId: 'task_other_case' }]);
+      notices.length = 0;
+      // The match key of a stored question accepts a difference of case and of whitespace. These plans are stored.
+      const answerable = providers.questionOf('answerable') as string;
+      await providers.research.plan(answerable.toUpperCase(), context());
+      await providers.research.plan(answerable.replaceAll(' ', '   '), context());
+      for (const kind of ['ambiguous', 'insufficient_evidence'] as const) {
+        await providers.research.plan(providers.questionOf(kind) as string, context());
+      }
+      // The other adapters make no plan.
+      await providers.search.search({ query: 'lantern tide gauge' }, context());
+      await providers.research.extract({ question: UNKNOWN_QUESTION, objective: 'o', sources: await contentSources(providers) }, context());
+      await providers.research.analyze({ objective: 'Find the lost lantern.', contextSummary: 's' }, context());
+      await providers.decisions.classify({ text: 'An unknown text.', labels: ['first', 'second'] }, context());
+      await providers.decisions.judge({ claim: 'A claim.', passage: 'A passage.' }, context());
+      await providers.decisions.score({ prompt: 'p', candidate: 'c' }, context());
+      expect(notices).toEqual([]);
+      // Without the function, the adapters give the same answers.
+      const plain = fixture();
+      expect(await plain.research.plan(UNKNOWN_QUESTION, context())).toEqual(await providers.research.plan(UNKNOWN_QUESTION, context()));
+      expect(plain.questionOf('answerable')).toBe(providers.questionOf('answerable'));
     });
 
     test('a question of stop words only gives the query "limitations" to the branch for counter-evidence', async () => {
