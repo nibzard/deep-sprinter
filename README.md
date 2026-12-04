@@ -17,6 +17,7 @@ src/
   persistence/     # PostgreSQL repositories, event log & migrations
   worker/          # Shared Absurd durable worker pool entry point
   api/             # Bun HTTP adapter, OpenAPI & SSE stream
+  operator/        # Operator commands: the retention policy, and the deletion of one run
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract, architecture boundary & integration tests
@@ -101,6 +102,19 @@ The API reads its key from `DEEP_SPRINTER_API_KEY`:
 - With `NODE_ENV=production`, a missing key gives `401` for each request.
 - A client sends the key in the header `Authorization: Bearer <key>`. A client must not send the key in the query string: the API answers `401`.
 
+The API and the web client proxy bound the size of each request body with `API_MAX_REQUEST_BODY_BYTES`:
+
+- The default is `1048576` bytes (1 MiB), which accepts every valid request of the contract. The highest configurable value is `16777216` bytes (16 MiB).
+- A request whose body exceeds the limit receives `413` with `Content-Type: application/problem+json` and type `https://durable-researcher.local/problems/payload_too_large`. Both the API and the web client proxy reject oversized requests before reading the full body into memory.
+- A value that is not valid stops the API at its start, and the message names the variable.
+
+Two optional variables bound what one owner of the API can do. The API reads them at its start. A value that is not valid stops the start, and the message names the variable:
+
+- `RESEARCH_OWNER_MAX_ACTIVE_RUNS` is the maximum number of active runs of one owner. A request that makes one more run receives `429 too_many_requests` with a `Retry-After` header. A request that repeats a run with the same `Idempotency-Key` is admitted.
+- `API_OWNER_RATE_LIMIT_PER_MINUTE` is the maximum number of authenticated requests of one owner in one minute. A request above the limit receives `429 too_many_requests`, and `Retry-After` states the seconds to wait.
+
+Each caller that sends the key is the same owner. See [Retention and deletion](#retention-and-deletion) for the variables that state how long a run and a captured content stay.
+
 `bun run dev:worker` reads `PROVIDER_MODE`:
 
 - `PROVIDER_MODE=live` is the value in `.env.example`. In the live mode, the worker makes the Cerebras adapter, the Parallel adapter and the Jev decision adapter. The worker does not start without `CEREBRAS_API_KEY`, `PARALLEL_API_KEY` and `TYPESAFE_API_KEY`. Without the first key, it prints `The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider.` and it ends with the status 1. With the three keys, the worker starts, and its start-up log line is `The worker started in the live mode. Search adapters: parallel.`
@@ -128,6 +142,35 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:<port>/v1/capabilities
 A run that a client creates starts at once: the API puts the first task of the run in the queue of the coordinator, and the worker starts the research in less than a second.
 
 A proxy or a load balancer in front of the API must not buffer `text/event-stream`. `X-Accel-Buffering: no` is the switch of nginx, and the API sends this header with each stream. The proxy must also have a timeout of inactivity above 5 seconds, because the API sends a heartbeat after 5 seconds without an event.
+
+### Retention and deletion
+
+A run holds these records: its events, its sources, the captured contents of its sources, its evidence, its artifacts (the report and the frozen dossier), its drafts, its tasks, and the attempts and the answers of its providers. The database removes each record of a run when the run goes.
+
+Two commands delete a run:
+
+- The owner of the run sends `DELETE /v1/research-runs/{id}` with its key. The API answers `204`. A request without the key receives `401`. The API answers `404` for a run of another owner, and it deletes nothing.
+- An operator runs `bun run ops:delete-run <run id>`. The command needs `DATABASE_URL`, and it deletes the run of each owner. It prints the identifier, the owner and the status of the run, and it exits with the status `0`. When the run does not exist, it prints `The operator command did not run. Run "<run id>" does not exist. The command deleted nothing.` and it exits with the status `1`.
+
+The retention policy of a deployment has two optional variables. Each is a number of days, and an integer above 0:
+
+- `RESEARCH_RUN_RETENTION_DAYS` is the longest age of a run that ended. A run ended when its status is `completed`, `partial`, `failed` or `cancelled`. The age of a run counts from its last change.
+- `RESEARCH_SOURCE_RETENTION_DAYS` is the longest age of a captured content of a source. Only the content goes. The source stays as a record with its address, its title and the hash of its content, and the run stays with its events, its evidence and its report.
+
+`bun run ops:retention` applies the policy one time. It reads `DATABASE_URL` and the two variables from the environment of the process. `bun run` also reads the `.env` file of the root directory, and a variable of the shell has priority.
+
+```bash
+# Apply the retention policy of the deployment: runs that ended 30 days ago, captures that are 7 days old
+RESEARCH_RUN_RETENTION_DAYS=30 RESEARCH_SOURCE_RETENTION_DAYS=7 bun run ops:retention
+```
+
+- The command prints the number of the runs and of the captured contents that it deleted, and it exits with the status `0`.
+- A run that is still active stays in each case.
+- When the deployment states no duration, the command changes nothing. It prints `The operator command did not run. The deployment states no retention duration. Set RESEARCH_RUN_RETENTION_DAYS, RESEARCH_SOURCE_RETENTION_DAYS, or both.` and it exits with the status `1`.
+- When a duration is not valid, the command changes nothing. The message names the variable, and the exit status is `1`.
+- When the database lacks a migration, the command changes nothing. The message asks for `bun run db:migrate`.
+
+The API and the worker do not delete on a schedule. Only the operator command applies the policy. Thus a deployment selects when its data goes: run `bun run ops:retention` from a scheduler, for example a job of cron or a timer of systemd. Without the two variables, a deployment keeps each run and each captured content.
 
 ### Limit variables of a run
 
@@ -180,7 +223,7 @@ bun run dev:api-worker
 
 ### The database of the tests
 
-`bun run test` also runs `tests/persistence.test.ts`, the tests of `spikes/absurd-coordinator` and the integration tests of `tests/integration`. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
+`bun run test` also runs tests that need PostgreSQL, for example `tests/persistence.test.ts`, `tests/worker.test.ts` and `tests/security.test.ts`. It runs the tests of `spikes/absurd-coordinator` and the integration tests of `tests/integration` too. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
 
 - With `TEST_DATABASE_URL`, the tests use that server. The database of step 1 serves, and your machine needs no PostgreSQL installation. The tests refuse a server on another host.
 - To use the server binaries of your machine, remove the line for `TEST_DATABASE_URL` from `.env`, or set an empty value. Without `TEST_DATABASE_URL`, the tests start a throwaway PostgreSQL cluster from these binaries, for example `/usr/lib/postgresql/16/bin`. A machine without Docker with Compose needs them. On Ubuntu, install them with `sudo apt-get install -y postgresql`. The package also starts a system cluster on port 5432. The tests do not use that cluster. Set `SPIKE_PG_BIN` when the binaries are in a different directory.

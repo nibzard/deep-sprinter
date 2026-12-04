@@ -310,6 +310,19 @@ export interface ClaimPassInput {
   taskKey: string;
 }
 
+/** Configurable retention durations for terminal runs and captured source contents (spec.md §11). */
+export interface RetentionPolicy {
+  /** Maximum age in milliseconds for terminal runs before deletion removes them with their events and artifacts. */
+  readonly runRetentionMs?: number;
+  /** Maximum age in milliseconds for raw captured source contents (`source_contents`). */
+  readonly sourceSnapshotRetentionMs?: number;
+}
+
+export interface RetentionPurgeResult {
+  readonly deletedRuns: number;
+  readonly deletedSourceContents: number;
+}
+
 /**
  * The operations of the coordinator and of the workers (spec.md §9: "Workers use application operations for task
  * completion, evidence freeze and report verification"). They have no owner, because the worker acts for the system.
@@ -357,6 +370,10 @@ export interface ResearchOperations {
   lastEvent(runId: Id, types: readonly RunEventPayload['type'][]): Promise<RunEvent | null>;
   /** The run and its ledger. The ledger is `null` before the first write. */
   loadRun(runId: Id): Promise<LoadedRun>;
+  /** Deletes any run and its associated events, sources, captures, evidence and artifacts on behalf of an authorized operator. */
+  deleteRunAsOperator(runId: Id): Promise<void>;
+  /** Applies the retention policy, deleting expired terminal runs and expired captured source contents. */
+  applyRetentionPolicy(policy?: RetentionPolicy, now?: ISODateTime): Promise<RetentionPurgeResult>;
   /**
    * Records that a worker started the task. A task that ended changes nothing, and the worker gets the stored outcome:
    * a second delivery of a task does no work again. It refuses with `not_found` when the run or the task does not exist.

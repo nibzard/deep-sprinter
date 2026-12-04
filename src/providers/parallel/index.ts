@@ -15,7 +15,7 @@ import type {
   SearchResult,
 } from '../index';
 import { parseExtractRequest, parseSearchRequest } from '../requests';
-import { canonicalizeUrl, createSourceSnapshot, isSourceUrl, isoTimeOf, pageTitleOf } from '../sources';
+import { canonicalizeUrl, createSourceSnapshot, isSourceLink, isoTimeOf, pageTitleOf } from '../sources';
 import type { ReservationAmounts } from '../usage';
 import {
   ParallelConfigurationSchema,
@@ -258,9 +258,9 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
 
   /**
    * The snapshots of the pages of an extraction answer, in the order of the provider. Three pages give no snapshot:
-   * one with a link that the contract refuses, because the caller must get no such link; one without source text; and
-   * one whose canonical link is that of an earlier page. The other pages stay, for the reasons that
-   * `searchResultsOf` states.
+   * one with a link that cannot be a source (`searchResultsOf` states the rule); one without source text; and one
+   * whose canonical link is that of an earlier page. The other pages stay, for the reasons that `searchResultsOf`
+   * states.
    */
   function snapshotsOf(
     answer: ParallelExtractAnswer,
@@ -271,7 +271,7 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
     const snapshots: SourceSnapshot[] = [];
     const captured = new Set<string>();
     answer.results.forEach((page, index) => {
-      if (!isSourceUrl(page.url)) return;
+      if (!isSourceLink(page.url)) return;
       const url = page.url;
       const content = pageContentOf(page, pageContentChars);
       if (content === undefined) return;

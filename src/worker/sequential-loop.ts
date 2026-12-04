@@ -1,4 +1,4 @@
-import type { DossierStopReason, ResearchRun, RunStopReason } from '../research/runs/index';
+import { dispatchableFollowUps, type DossierStopReason, type ResearchPlan, type ResearchRun, type RunStopReason } from '../research/runs/index';
 import type { RoundContext, RoundDecision, RunLoop, StoredTask, TaskIntent, TaskState } from '../service/index';
 import { jobTaskKey } from './keys';
 
@@ -69,9 +69,18 @@ async function stepWork(
   return latest.state === 'succeeded' ? { state: 'ended', task: latest } : { state: 'gave_up', task: latest };
 }
 
-function followUpQueriesOf(task: StoredTask): string[] {
-  const value = task.result?.followUpQueries;
-  return Array.isArray(value) ? value.filter((query): query is string => typeof query === 'string' && query !== '') : [];
+/**
+ * The follow-up queries that the analysis of the first round of a branch proposed, in the form that the coordinator
+ * dispatches. The analysis is model output that retrieved text can change, so each query passes the rules of
+ * `isSafeFollowUpQuery` with the topic of the run, the objective of the branch and the questions that it serves
+ * (spec.md §11). The research loop gives the same rules to its follow-up queries.
+ */
+function followUpQueriesOf(task: StoredTask, run: ResearchRun, plan: ResearchPlan, branch: ResearchPlan['branches'][number]): string[] {
+  return dispatchableFollowUps(task.result?.followUpQueries, {
+    topic: run.request.topic,
+    objective: branch.objective,
+    requiredQuestions: plan.requiredQuestions.filter((question) => branch.requiredQuestionIds.includes(question.id)).map((question) => question.text),
+  });
 }
 
 /** The text of the failure of a task, for the reason of a run that cannot go on. */
@@ -140,7 +149,7 @@ export function createSequentialRunLoop(options: SequentialRunLoopOptions = {}):
       }
       if (first.state === 'gave_up') continue;
       evidenced = true;
-      const followUp = followUpQueriesOf(first.task);
+      const followUp = followUpQueriesOf(first.task, run, plan, branch);
       if (followUp.length === 0) continue;
       const second = await step(
         context,

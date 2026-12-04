@@ -26,6 +26,8 @@ export type ServiceErrorCode =
   | 'conflict'
   // A value is above a limit in size that the store accepts.
   | 'too_large'
+  // The owner reached an active-run or rate limit.
+  | 'too_many_requests'
   // The store did not answer. A new attempt can succeed.
   | 'unavailable'
   // A value that the service built or read failed the validation of its contract schema. The service or the stored data has a defect.

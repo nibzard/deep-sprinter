@@ -117,21 +117,120 @@ export function dispatchablePlan(plan: ResearchPlan): ResearchPlan {
 }
 
 const SPACES = /\s+/g;
+// The patterns that refuse a generated follow-up query (spec.md §11): a scheme of a link, an operator of a search engine
+// that aims at one site, the address of this host or of the metadata service of a cloud, a mark of a block that a page
+// can forge, and a credential.
+const UNSAFE_QUERY_PATTERNS: readonly RegExp[] = Object.freeze([
+  /\b(?:https?|ftp|file|javascript|data|vbscript):/i,
+  /\b(?:site|inurl|allinurl|cache):/i,
+  /\b(?:127(?:\.\d{1,3}){3}|169\.254\.169\.254|0\.0\.0\.0|localhost)\b/i,
+  /\[::1\]/i,
+  /<<<|<<<END/i,
+  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+\S+)\b/,
+]);
+
+// The function words of English. A word of the topic, of the objective or of a question that is in this list says
+// nothing about the subject, so a query with only these words in common with them is not on the topic.
+const QUERY_STOP_WORDS: ReadonlySet<string> = new Set([
+  // The words of two letters. `ll`, `re` and `ve` are the ends of contractions, such as `we'll` and `they're`.
+  'am', 'an', 'as', 'at', 'be', 'by', 'do', 'go', 'he', 'if', 'in', 'is', 'it', 'll', 'me', 'my', 'no', 'of', 'on', 'or', 're', 'so', 'to', 'up', 'us', 've', 'we',
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'under', 'about', 'after', 'before',
+  'between', 'through', 'during', 'without', 'within', 'along', 'across', 'behind', 'beyond', 'plus', 'except',
+  'what', 'which', 'when', 'where', 'who', 'whom', 'whose', 'why', 'how', 'are', 'was', 'were', 'been', 'being',
+  'have', 'has', 'had', 'does', 'did', 'will', 'would', 'shall', 'should', 'can', 'could', 'may', 'might', 'must',
+  'not', 'but', 'all', 'any', 'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'only', 'own', 'same',
+  'than', 'too', 'very', 'just', 'also', 'now', 'then', 'there', 'here', 'their', 'them', 'they', 'its', 'our', 'your',
+]);
+
+export interface FollowUpGuardContext {
+  /** The research question of the run. */
+  readonly topic: string;
+  /** The objective of the branch proposing the follow-up queries. */
+  readonly objective?: string;
+  /** Open required questions or gaps that the branch serves. */
+  readonly requiredQuestions?: readonly string[];
+}
 
 function normalizeSpaces(query: string): string {
   return query.replaceAll(SPACES, ' ').trim();
 }
 
+// A word of a script that separates its words with spaces: two or more letters or digits. An apostrophe is not a
+// letter, so `bridge's` gives the word `bridge`.
+const WORD = /[\p{L}\p{N}]{2,}/gu;
+// A script that writes no space between its words, such as the scripts of Chinese, Japanese, Korean and Thai.
+const WITHOUT_SPACES = String.raw`[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]`;
+const RUN_WITHOUT_SPACES = new RegExp(`${WITHOUT_SPACES}+`, 'gu');
+
+/** The words of `text` that can say something about a subject. */
+function contentTokens(text: string): string[] {
+  const plain = text.toLowerCase();
+  const words: string[] = [];
+  // A script without spaces between its words gives each sequence of two characters of a run as a word.
+  for (const run of plain.match(RUN_WITHOUT_SPACES) ?? []) {
+    const points = [...run];
+    for (let index = 0; index + 1 < points.length; index += 1) words.push(points[index]! + points[index + 1]!);
+  }
+  words.push(...(plain.replace(RUN_WITHOUT_SPACES, ' ').match(WORD) ?? []));
+  return words.filter((word) => !QUERY_STOP_WORDS.has(word));
+}
+
+function sharesTopicToken(queryTokens: readonly string[], referenceTokens: ReadonlySet<string>): boolean {
+  for (const token of queryTokens) {
+    if (referenceTokens.has(token)) return true;
+    if (token.length >= 4) {
+      const prefix = token.slice(0, 4);
+      for (const ref of referenceTokens) {
+        if (ref.length >= 4 && ref.slice(0, 4) === prefix) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * The follow-up queries of an analysis in the form that the coordinator dispatches: each one is searchable, has at
- * most `SEARCH_QUERY_CHARS` code points, and the list has no repetition and at most `PLAN_CAPS.followUpQueries` items.
- * An analysis that states no list gives no query.
+ * `true` when a generated follow-up query can go to a search request (spec.md §11: a page must not make the research
+ * spend its budget on other subjects, or send a prompt to a host of an attacker).
+ *
+ * 1. The query is searchable, and it states no scheme of a link, no operator of a search engine that aims at one site,
+ *    no address of the host or of the metadata service of a cloud, no mark of a block and no credential.
+ * 2. With a `context`, the query is also on the topic. It has a word of the topic, of the objective or of one of the
+ *    questions. A word has two or more letters or digits and is not a function word of English. A word of four or more
+ *    characters is the same word when its four first characters are the same, so `tolls` has the word `toll`. A script
+ *    that writes no space between its words gives each sequence of two characters as a word. When the topic, the
+ *    objective and the questions have no word, no query is on the topic.
+ *
+ * Without a `context`, the query has no topic: the first rule stays.
  */
-export function dispatchableFollowUps(answer: unknown): string[] {
+export function isSafeFollowUpQuery(query: string, context?: FollowUpGuardContext): boolean {
+  if (!isSearchableText(query)) return false;
+  if (UNSAFE_QUERY_PATTERNS.some((pattern) => pattern.test(query))) return false;
+  if (context === undefined) return true;
+  const reference = new Set<string>([
+    ...contentTokens(context.topic),
+    ...(context.objective === undefined ? [] : contentTokens(context.objective)),
+    ...(context.requiredQuestions ?? []).flatMap(contentTokens),
+  ]);
+  // The subject has no word, so no rule can tell a query that is on the topic from one that is not.
+  if (reference.size === 0) return false;
+  const queryTokens = contentTokens(query);
+  return queryTokens.length > 0 && sharesTopicToken(queryTokens, reference);
+}
+
+/**
+ * The follow-up queries of an analysis in the form that the coordinator dispatches: each one is searchable, passes the
+ * rules of `isSafeFollowUpQuery`, has at most `SEARCH_QUERY_CHARS` code points, and the list has no repetition and at
+ * most `PLAN_CAPS.followUpQueries` items. An analysis that states no list gives no query.
+ *
+ * The analysis is model output that retrieved text can change. Each loop of the coordinator gives the `context` of the
+ * branch, or an analysis that a page changed makes the research search on another subject.
+ */
+export function dispatchableFollowUps(answer: unknown, context?: FollowUpGuardContext): string[] {
   const kept: string[] = [];
   for (const query of Array.isArray(answer) ? answer : []) {
     if (typeof query !== 'string' || !isSearchableText(query)) continue;
     const fitted = normalizeSpaces(fitQuery(normalizeSpaces(query)));
+    if (!isSafeFollowUpQuery(fitted, context)) continue;
     if (!kept.includes(fitted)) kept.push(fitted);
     if (kept.length === PLAN_CAPS.followUpQueries) break;
   }

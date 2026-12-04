@@ -743,4 +743,13 @@ export class EvidenceRepository {
     );
     return result.rows[0]?.content ?? null;
   }
+
+  /** Deletes stored source capture contents written before `cutoff`. */
+  async deleteExpiredCaptures(cutoff: string): Promise<number> {
+    const result = await this.store.query(
+      `delete from source_contents where ${OWNED} and stored_at < $2::timestamptz`,
+      [this.store.owner, cutoff],
+    );
+    return result.rowCount ?? 0;
+  }
 }

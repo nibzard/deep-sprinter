@@ -1937,7 +1937,7 @@ describe('the completion signal in the store', () => {
     expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
     // The port of the service has no member for the cursor of the coordinator.
     for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
-    expect(Object.keys(store.runs).sort()).toEqual(['create', 'delete', 'find', 'head', 'list', 'lock', 'sealIntake', 'update']);
+    expect(Object.keys(store.runs).sort()).toEqual(['countActive', 'create', 'delete', 'deleteExpired', 'find', 'head', 'list', 'lock', 'sealIntake', 'update']);
     // `head` gives the run alone: no member of the port gives the cursor or the epoch.
     expect(Object.keys((await store.runs.head(run.id)) ?? {})).toEqual(['run']);
     await service.cancelRun(OWNER, run.id);
@@ -2747,9 +2747,11 @@ describe('the sequential loop of the coordinator, the default loop before T023',
     // No task ended, so the next round admits nothing.
     expect((await roundOf(run)).tasks).toHaveLength(first.tasks.length);
 
-    // One branch asks for a second round with new queries. The other branches ended.
+    // One branch asks for a second round with new queries on the topic of the run. The other branches ended. The loop
+    // gives the follow-up queries of an analysis the rules of `isSafeFollowUpQuery` (spec.md §11), so a query of
+    // another subject gets no round. `tests/security.test.ts` states that rule for this loop.
     const branch = plan.branches[0] as ResearchPlan['branches'][number];
-    const queries = ['a query of the second round'];
+    const queries = ['fast inference providers cost per research run'];
     await endAttempt(run, firstRounds[0]!.taskKey, { ok: true, result: { followUpQueries: queries, notes: [] } });
     for (const task of firstRounds.slice(1)) await endAttempt(run, task.taskKey, { ok: true, result: { followUpQueries: [] } });
     const second = await roundOf(run);

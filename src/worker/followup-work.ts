@@ -91,8 +91,13 @@ export async function stepFollowUps(work: FollowUpWork) {
     // A follow-up of this round exists and did not fail: it is open, or it ended.
     if (next !== undefined && next.state !== 'failed') return [];
     const retry = next?.input;
+    const guardContext = {
+      topic: run.request.topic,
+      objective,
+      requiredQuestions: gaps.filter((gap) => branch.requiredQuestionIds.includes(gap.id)).map((gap) => gap.text),
+    };
     const stated = retry === null || retry === undefined
-      ? work.freeQueries(dispatchableFollowUps(last.result?.followUpQueries))
+      ? work.freeQueries(dispatchableFollowUps(last.result?.followUpQueries, guardContext))
       : Array.isArray(retry.queries) ? retry.queries as string[] : [];
     if (stated.length === 0) return [];
     return gaps.flatMap((gap) => {

@@ -321,6 +321,7 @@ const PROBLEM_OF_SERVICE_ERROR: Readonly<Record<ServiceErrorCode, ProblemCode | 
   not_found: 'not_found',
   conflict: 'conflict',
   too_large: 'bad_request',
+  too_many_requests: 'too_many_requests',
   unavailable: 'unexpected',
   internal_error: 'unexpected',
 });
@@ -341,6 +342,9 @@ export function problemOf(error: unknown): unknown {
   if (code === 'unexpected') return error;
   if (code === 'harness_unavailable') {
     return new ProblemError(code, error.message, { harness: RUNNABLE_HARNESS_TYPE, supportedHarnesses: [RUNNABLE_HARNESS_TYPE] });
+  }
+  if (code === 'too_many_requests') {
+    return new ProblemError(code, error.message, {}, { 'Retry-After': '5' });
   }
   // The document declares `path`, `issues` and `minimum` for a bad request only.
   const members: Record<string, unknown> = {};

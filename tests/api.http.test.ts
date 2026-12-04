@@ -1399,6 +1399,7 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         not_found: 'not_found',
         conflict: 'conflict',
         too_large: 'bad_request',
+        too_many_requests: 'too_many_requests',
         unavailable: 'hidden',
         internal_error: 'hidden',
       };
@@ -1412,6 +1413,7 @@ describe('the /v1 HTTP endpoints on the research service', () => {
         'report_refused',
         'run_terminal',
         'idempotency_conflict',
+        'too_many_requests',
       ]);
       expect(Object.keys(EXPECTED).sort()).toEqual([...codes].sort());
 
