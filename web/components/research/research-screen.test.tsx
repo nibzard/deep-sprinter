@@ -1,7 +1,17 @@
 import './test-dom';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
-import type { CreateResearchRunRequest, ResearchEvent, RunCapabilities, RunCoverage, Source, VerificationStatus } from '../../lib/research-contract';
+import type {
+  ApiDepth,
+  CreateResearchRunRequest,
+  ReportWriterMode,
+  ResearchEvent,
+  ResearchRunParams,
+  RunCapabilities,
+  RunCoverage,
+  Source,
+  VerificationStatus,
+} from '../../lib/research-contract';
 import { artifact, at, card, eventOf, runId, runPath, runsPath, snapshot } from '../../lib/research-test-fixtures';
 import { ResearchScreen } from './research-screen';
 
@@ -963,6 +973,97 @@ test('reloads the run, replays the draft once and reads the persisted report eve
   expect(writeText).toHaveBeenCalledWith(markdown);
   expect(fetch.mock.calls.filter(([input]) => input === `/api${runPath}/report`)).toHaveLength(1);
   expect(fetch.mock.calls.filter(([input]) => input === `/api${runsPath}`)).toHaveLength(1);
+});
+
+const bridgeToll = 'How much does the bridge toll cost?';
+
+/** The effective request of a run, as the service states it in the params of its snapshot. */
+function runParams(depth: ApiDepth, reportWriterMode?: ReportWriterMode): ResearchRunParams {
+  return { topic: bridgeToll, depth, optimizeFor: 'balanced', harness: { type: 'massively_parallel', reportWriterMode } };
+}
+
+/** The values of the two selectors of the form, and whether a user can change them: `[mode, writer, disabled]`. */
+function formValues(view: ReturnType<typeof render>): [string, string, boolean] {
+  const mode = view.getByRole('combobox', { name: 'Research mode' }) as HTMLSelectElement;
+  const writer = view.getByRole('combobox', { name: 'Report writer' }) as HTMLSelectElement;
+  return [mode.value, writer.value, mode.disabled && writer.disabled];
+}
+
+function writerOptions(view: ReturnType<typeof render>): (string | null)[] {
+  return within(view.getByRole('combobox', { name: 'Report writer' })).getAllByRole('option').map((option) => option.textContent);
+}
+
+/** A page that loads a run in research. `posts` receives each request that creates a run, and the service then states its params. */
+async function loadRun(params: ResearchRunParams, capabilitiesResponse: () => Response = () => Response.json(capabilities)) {
+  window.sessionStorage.setItem(currentRunKey, runId);
+  const first = runStream();
+  const second = runStream();
+  let current = snapshot({ status: 'running', phase: 'investigating', params });
+  const posts: CreateResearchRunRequest[] = [];
+  spyOnFetch().mockImplementation(async (input, init) => {
+    if (input === '/api/v1/capabilities') return capabilitiesResponse();
+    if (input === `/api${runPath}/stream?after=0`) return (current.status === 'running' ? first : second).response();
+    if (input === `/api${runPath}`) return Response.json(current);
+    if (input === `/api${runPath}/report`) return Response.json(artifact());
+    if (input === `/api${runsPath}` && init?.method === 'POST') {
+      const request: CreateResearchRunRequest = JSON.parse(String(init.body));
+      posts.push(request);
+      current = snapshot({ status: 'queued', phase: null, params: runParams(request.depth ?? 'quick', request.harness?.reportWriterMode) });
+      return Response.json(current, { status: 202 });
+    }
+    return Response.json({ detail: 'Unexpected test request' }, { status: 404 });
+  });
+  const view = render(<ResearchScreen />);
+  await view.findByText('Investigating');
+  return { view, first, posts };
+}
+
+test.each([
+  ['deep', 'sota'],
+  ['deep', 'default'],
+  ['quick', 'sota'],
+  ['quick', undefined],
+] as const)('restores the depth %s and the writer %s of the run in the form of a page that loads', async (depth, reportWriterMode) => {
+  const { view } = await loadRun(runParams(depth, reportWriterMode));
+  // The form is read only and states the topic, the mode and the writer of the run.
+  expect(formValues(view)).toEqual([depth, reportWriterMode ?? 'default', true]);
+  expect(view.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', bridgeToll);
+});
+
+test('keeps the depth and the writer of the restored run in the form, and sends them with a new submission', async () => {
+  const { view, first, posts } = await loadRun(runParams('deep', 'sota'));
+
+  first.emit(eventOf(1, 'run.terminal', { status: 'completed' }));
+  expect(await view.findByText('Research complete')).toBeTruthy();
+  await waitFor(() => expect(formValues(view)).toEqual(['deep', 'sota', false]));
+
+  fireEvent.input(view.getByRole('textbox', { name: 'Research question' }), { target: { value: 'How much is the toll for a truck?' } });
+  fireEvent.click(view.getByRole('button', { name: 'Start research' }));
+  await view.findByText('Waiting to start');
+  expect(posts).toEqual([{ topic: 'How much is the toll for a truck?', depth: 'deep', harness: { type: 'massively_parallel', reportWriterMode: 'sota' } }]);
+  expect(formValues(view)).toEqual(['deep', 'sota', true]);
+});
+
+test.each([
+  ['do not offer SOTA', (): Response => Response.json({ ...capabilities, writerModes: ['default'], sotaAvailable: false })],
+  ['fail to load', (): Response => { throw new TypeError('fetch failed'); }],
+] as const)('states the SOTA writer of the restored run while the capabilities %s, then offers the default writer to a new run', async (_, capabilitiesResponse) => {
+  const { view, first, posts } = await loadRun(runParams('deep', 'sota'), capabilitiesResponse);
+  // The form is read only, so it states the writer of the run although the capabilities do not offer it.
+  expect(formValues(view)).toEqual(['deep', 'sota', true]);
+  expect(writerOptions(view)).toHaveLength(2);
+  expect(writerOptions(view)[1]).toBe('SOTA');
+
+  first.emit(eventOf(1, 'run.terminal', { status: 'cancelled' }));
+  expect(await view.findByText('Research cancelled')).toBeTruthy();
+  // The form is for a new run now. It offers the writers of the capabilities only.
+  await waitFor(() => expect(formValues(view)).toEqual(['deep', 'default', false]));
+  expect(writerOptions(view)).toHaveLength(1);
+
+  fireEvent.click(view.getByRole('button', { name: 'Start research' }));
+  await view.findByText('Waiting to start');
+  expect(posts).toEqual([{ topic: bridgeToll, depth: 'deep', harness: { type: 'massively_parallel', reportWriterMode: 'default' } }]);
+  expect(formValues(view)).toEqual(['deep', 'default', true]);
 });
 
 test.each([

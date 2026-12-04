@@ -1,5 +1,7 @@
 import type {
+  ApiDepth,
   FindingCard,
+  ReportWriterMode,
   ResearchEvent,
   ResearchRun,
   ResearchRunReport,
@@ -35,6 +37,10 @@ export interface ResearchState {
   phase: ResearchViewPhase;
   runId: string | null;
   topic: string;
+  /** The depth of the run: `quick` is the mode Fast. Only the snapshot gives it. */
+  depth: ApiDepth | null;
+  /** The writer of the report of the run. Only the snapshot gives it. */
+  writer: ReportWriterMode | null;
   status: RunStatus | null;
   runPhase: RunPhase | null;
   /** The time of the event `run.started`. */
@@ -59,6 +65,8 @@ export const initialResearchState: ResearchState = {
   phase: 'idle',
   runId: null,
   topic: '',
+  depth: null,
+  writer: null,
   status: null,
   runPhase: null,
   startedAt: null,
@@ -94,6 +102,9 @@ export function stateFromSnapshot(snapshot: ResearchRun): ResearchState {
     phase: phaseOf(snapshot.status),
     runId: snapshot.id,
     topic: snapshot.topic,
+    depth: snapshot.params.depth,
+    // The service states the mode of each run. An omitted mode selects the configured research model (spec.md §8.3).
+    writer: snapshot.params.harness.reportWriterMode ?? 'default',
     status: snapshot.status,
     runPhase: snapshot.phase,
     stopReason: snapshot.stopReason,

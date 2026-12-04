@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { ResearchEvent, VerificationStatus } from './research-contract';
+import type { ResearchEvent, ResearchRunParams, VerificationStatus } from './research-contract';
 import { artifact, card, eventOf, runId, snapshot } from './research-test-fixtures';
 import { initialResearchState, researchReducer, stateFromSnapshot } from './research-state';
 import type { ResearchState, ResearchStateEvent } from './research-state';
@@ -185,7 +185,8 @@ test('moves the cursor and keeps the draft when the completion is old or its art
 test('maps snapshots and terminal events to the five view phases', () => {
   const noCoverage = { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 };
   expect(initialResearchState).toEqual({
-    phase: 'idle', runId: null, topic: '', status: null, runPhase: null, startedAt: null, endedAt: null, stopReason: null, reason: null,
+    phase: 'idle', runId: null, topic: '', depth: null, writer: null, status: null, runPhase: null, startedAt: null, endedAt: null,
+    stopReason: null, reason: null,
     lastEventId: 0, stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 }, coverage: noCoverage, findings: [], findingVersions: new Map(),
     draft: null, report: null,
   });
@@ -193,14 +194,15 @@ test('maps snapshots and terminal events to the five view phases', () => {
     expect(stateFromSnapshot(snapshot({ status })).phase).toBe('live');
   }
 
-  // The snapshot gives the topic, the public status, the phase, the counts, the coverage and why the research stopped.
+  // The snapshot gives the topic, the depth, the writer, the public status, the phase, the counts, the coverage and why the research stopped.
   const counts = { activeBranches: 2, sourcesExamined: 17, findings: 1 };
   const coverage = { requiredQuestions: 3, covered: 2, partial: 0, missing: 1 };
   const live = stateFromSnapshot(snapshot({
     topic: 'Tolls of bridges', status: 'finalizing', phase: 'writing', stats: counts, coverage, stopReason: 'deadline', eventWatermark: 7, findings: [card(1)],
   }));
   expect(live).toEqual({
-    phase: 'live', runId: runId, topic: 'Tolls of bridges', status: 'finalizing', runPhase: 'writing', startedAt: null, endedAt: null,
+    phase: 'live', runId: runId, topic: 'Tolls of bridges', depth: 'quick', writer: 'default', status: 'finalizing', runPhase: 'writing',
+    startedAt: null, endedAt: null,
     stopReason: 'deadline', reason: null, lastEventId: 7, stats: counts, coverage, findings: [card(1)], findingVersions: new Map([['finding_01', 1]]),
     draft: null, report: null,
   });
@@ -224,4 +226,22 @@ test('maps snapshots and terminal events to the five view phases', () => {
     // A cancelled run keeps its partial history. A run that ended in each other way shows no draft.
     expect(terminal.draft).toBe(status === 'cancelled' ? draft.draft : null);
   }
+});
+
+test('takes the depth and the writer of the run from the params of its snapshot, and keeps them through its events', () => {
+  const params: ResearchRunParams = {
+    topic: 'Tolls of bridges', depth: 'deep', optimizeFor: 'latency', harness: { type: 'massively_parallel', reportWriterMode: 'sota' },
+  };
+  const live = stateFromSnapshot(snapshot({ topic: params.topic, params }));
+  expect(live).toMatchObject({ topic: 'Tolls of bridges', depth: 'deep', writer: 'sota' });
+  // No event of the log gives the depth or the writer. The state keeps the ones of the snapshot.
+  const ended = researchReducer(live, { ...eventOf(1, 'run.terminal', { status: 'completed' }), createdAt: endedAt });
+  expect(ended).toMatchObject({ phase: 'report', depth: 'deep', writer: 'sota' });
+
+  const writerMode = (reportWriterMode: ResearchRunParams['harness']['reportWriterMode']): string | null =>
+    stateFromSnapshot(snapshot({ params: { ...params, harness: { type: 'massively_parallel', reportWriterMode } } })).writer;
+  // A stated mode `default` is the configured research model. An omitted mode selects it too (spec.md section 8.3).
+  expect(writerMode('default')).toBe('default');
+  expect(writerMode(undefined)).toBe('default');
+  expect(stateFromSnapshot(snapshot({ params: { ...params, depth: 'quick' } })).depth).toBe('quick');
 });
