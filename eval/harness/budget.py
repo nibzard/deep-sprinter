@@ -61,21 +61,14 @@ class Admission:
         Ends the admission. `known_usd` is the charge that the service states, and `pending_usd` is the part of its
         reservations that is in flight. Without a known charge, the whole reservation stays charged as unknown.
         """
-        if self._ended:
-            return
         if known_usd is None:
-            known, unknown = 0, self.micro_usd
+            self._budget._end(self, None, 0, self.micro_usd)
         else:
-            known, unknown = to_micro(known_usd), to_micro(pending_usd)
-        self._budget._end(self.micro_usd, known, unknown)
-        self._known_usd, self._unknown_usd, self._ended = known_usd, to_usd(unknown), True
+            self._budget._end(self, known_usd, to_micro(known_usd), to_micro(pending_usd))
 
     def release(self) -> None:
         """ Ends the admission of work that did not start. Nothing is charged. """
-        if self._ended:
-            return
-        self._budget._end(self.micro_usd, 0, 0)
-        self._known_usd, self._ended = 0.0, True
+        self._budget._end(self, 0.0, 0, 0)
 
     def spend(self) -> dict:
         """ The charge of the admission. `known_usd` is `None` when the actual charge is not known. """
@@ -100,6 +93,7 @@ class BatchBudget:
         self._known = to_micro(known_usd)
         self._unknown = to_micro(unknown_usd)
         self._reserved = to_micro(reserved_usd)
+        self._admissions: list[Admission] = []
         # A thread that waits for budget wakes when a reservation ends, or when the batch stops.
         self._condition = threading.Condition()
 
@@ -146,8 +140,10 @@ class BatchBudget:
         with self._condition:
             if amount > self._limit - self._known - self._unknown - self._reserved:
                 return None
+            admission = Admission(self, stage, label, amount)
             self._reserved += amount
-        return Admission(self, stage, label, amount)
+            self._admissions.append(admission)
+        return admission
 
     def wait_for_room(self, amount_usd: float, stopped) -> bool:
         """
@@ -171,17 +167,30 @@ class BatchBudget:
         with self._condition:
             self._condition.notify_all()
 
-    def _end(self, micro_usd: int, known: int, unknown: int) -> None:
-        """ Ends one reservation of `micro_usd`, and charges `known` and `unknown`. """
+    def _end(self, admission: Admission, known_usd: float | None, known: int, unknown: int) -> None:
+        """
+        Ends one admission and charges `known` and `unknown`. An admission ends one time: a call that comes after its
+        end changes nothing, so the budget counts each reservation one time, also when the batch abandoned it.
+        """
         with self._condition:
-            self._reserved -= micro_usd
+            if admission._ended:
+                return
+            self._reserved -= admission.micro_usd
             self._known += known
             self._unknown += unknown
+            self._admissions.remove(admission)
+            admission._known_usd, admission._unknown_usd, admission._ended = known_usd, to_usd(unknown), True
             self._condition.notify_all()
 
     def abandon_reserved(self) -> None:
-        """ Charges each reservation in flight as unknown. A batch calls this when it ends before their work states a result. """
+        """
+        Charges each reservation in flight as unknown. A batch calls this when it ends before their work states a
+        result. Each admission in flight ends here, so a task that ends later does not charge its reservation again.
+        """
         with self._condition:
+            for admission in list(self._admissions):
+                admission.settle()
+            # A reservation of the constructor has no admission.
             self._unknown += self._reserved
             self._reserved = 0
             self._condition.notify_all()

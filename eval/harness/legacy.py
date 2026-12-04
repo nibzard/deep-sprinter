@@ -328,6 +328,7 @@ def earlier_result(entry, previous: dict, output) -> dict | None:
     return {**earlier, "resumed": True, "report": batch.relative(output, report)}
 
 
+@batch.one_interrupt
 def legacy_batch(options: LegacyOptions, *, judge=None, batch_id: str | None = None) -> dict:
     """
     Runs one legacy batch and returns its summary. A resumed batch reads the record of its earlier part in the output

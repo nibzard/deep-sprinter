@@ -563,6 +563,7 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
     }
 
 
+@batch.one_interrupt
 def http_batch(options: HttpOptions, *, judge=None, client: Client | None = None, batch_id: str | None = None, clock=time.monotonic, sleep=time.sleep) -> dict:
     """
     Runs one HTTP batch and returns its summary. The output directory is new. The grading stage runs after the

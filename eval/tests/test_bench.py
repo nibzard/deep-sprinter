@@ -18,16 +18,20 @@ import unittest
 from unittest import mock
 import uuid
 
-from eval.harness import __main__ as cli, batch, grading, runner, scoring
+from eval.harness import __main__ as cli, batch, grading, runner, scoring, stored
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget
 from eval.harness.client import RUNS, ApiProblem, ApiTransportError, Client
 from eval.tests.api_stub import ApiStub, FAST, DEEP, TERMINAL
-from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of, rows_of
+from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, Reservations, dataset_of, files_agree, interrupts, interrupts_at, pool_threads, rows_of, stop_wakes
 from eval.tests.judge_stub import JudgeStub
 
 RETRIEVAL = "Parallel search with Exa as the complementary retrieval, in the test."
 WAIT_SECONDS = 10
 REPORT = "# Report of {topic}\n\nThe stub wrote this report.\n"
+CANCEL_SECONDS = 0.8
+""" The time until the stand-in answers a cancel in a test of more than one interrupt. """
+CALL_SECONDS = 0.8
+""" The time until a call of the judge ends after the batch stopped, in a test of more than one interrupt. """
 FAST_USAGE = {"known_usd": 0.0125, "unknown_usd": 0.0005, "reservation_usd": 0.35}
 
 
@@ -189,6 +193,94 @@ class HelperTests(unittest.TestCase):
         self.assertEqual([result["status"] for result in results], ["completed", "completed", "not_admitted", "not_admitted", "not_admitted"])
         self.assertEqual([(result["reason"], result["detail"], result["spend"]) for result in results[2:]], [("interrupted", batch.INTERRUPTED_DETAIL, None)] * 3)
         self.assertEqual(seen, [True, True])
+
+    def test_a_batch_gives_its_effect_to_the_first_interrupt_only(self):
+        previous = signal.getsignal(signal.SIGINT)
+        seen = []
+
+        @batch.one_interrupt
+        def stage():
+            try:
+                time.sleep(5)
+            except KeyboardInterrupt:
+                # Two interrupts come again while the stage ends its wait.
+                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGINT)
+                seen.append(signal.getsignal(signal.SIGINT))
+            time.sleep(0.05)
+            return "ended"
+
+        # The first interrupt comes from another thread.
+        threading.Timer(0.3, os.kill, args=(os.getpid(), signal.SIGINT)).start()
+        try:
+            outcome = stage()
+        except KeyboardInterrupt:
+            self.fail("An interrupt that came again ended the stage.")
+        self.assertEqual((outcome, seen), ("ended", [signal.SIG_IGN]))
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_the_handler_of_the_interrupt_is_back_after_a_batch_that_the_interrupt_ends(self):
+        previous = signal.getsignal(signal.SIGINT)
+
+        @batch.one_interrupt
+        def stage():
+            # The interrupt comes where the batch does not catch it.
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(5)
+
+        with self.assertRaises(KeyboardInterrupt):
+            stage()
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_the_earlier_handler_is_back_when_the_first_interrupt_comes_as_it_is_put_back(self):
+        previous = signal.getsignal(signal.SIGINT)
+        set_handler = signal.signal
+
+        def setting(signum, handler):
+            # A SIGINT is pending when the earlier handler is put back, and the handler of the batch is still in place.
+            if handler is previous:
+                signal.raise_signal(signum)
+            return set_handler(signum, handler)
+
+        @batch.one_interrupt
+        def stage():
+            return "ended"
+
+        @batch.one_interrupt
+        def later():
+            return signal.getsignal(signal.SIGINT)
+
+        with mock.patch.object(signal, "signal", setting):
+            with self.assertRaises(KeyboardInterrupt):
+                stage()
+        # If `SIG_IGN` stayed here, `later` would run without the rule of a batch.
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        self.assertIsNot(later(), signal.SIG_IGN)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_a_batch_in_another_thread_or_in_a_process_that_ignores_the_interrupt_keeps_the_handler(self):
+        previous = signal.getsignal(signal.SIGINT)
+        seen = []
+
+        @batch.one_interrupt
+        def stage():
+            seen.append(signal.getsignal(signal.SIGINT) is previous)
+            return "ended"
+
+        thread = threading.Thread(target=stage)
+        thread.start()
+        thread.join(5)
+        self.assertEqual(seen, [True])
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        @batch.one_interrupt
+        def ignored():
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.05)
+            return signal.getsignal(signal.SIGINT)
+
+        self.assertIs(ignored(), signal.SIG_IGN)
 
     def test_the_paths_of_the_harness_are_under_eval(self):
         # The tests are in `eval/tests/`. The default output is `eval/out/bench/`, and `.gitignore` keeps it out.
@@ -433,10 +525,11 @@ class BenchCase(unittest.TestCase):
     def dataset(self, draco, researchrubrics=(), **members):
         self.manifest, self.cache = dataset_of(self.root / "data", draco, researchrubrics, **members)
 
-    def api(self, **members) -> ApiStub:
+    def api(self, kind=ApiStub, **members) -> ApiStub:
+        """ The stand-in of the API. `kind` is its class, for a test that changes an answer of the stand-in. """
         if self.stub is not None:
             self.stub.close()
-        self.stub = ApiStub(**members)
+        self.stub = kind(**members)
         self.addCleanup(self.stub.close)
         return self.stub
 
@@ -636,6 +729,88 @@ class HttpBatchTests(BenchCase):
         self.assertUnfinished(summary, [("draco:d-0", "research", "cancelled", "interrupted"), ("draco:d-1", "research", "cancelled", "interrupted"), ("draco:d-2", "research", "not_admitted", "interrupted")])
         # No reservation is in flight, and the grading stage did not run.
         self.assertEqual((summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["reserved_usd"], summary["research"]["spend"]["tasks_without_a_result"], summary["grading"]["requested"]), (0.006, 0.004, 0.0, 0, False))
+
+    def test_a_second_and_a_third_interrupt_do_not_end_the_wait_for_the_runs_in_flight_and_the_files_agree(self):
+        # The interrupts come to the main thread 0.3 seconds apart, as strokes of Ctrl-C. The two runs in flight are
+        # still in flight at the third interrupt, because each cancel gets its answer CANCEL_SECONDS after it came.
+        self.dataset(["slow", "slow", "first question", "second question"])
+
+        class SlowCancel(ApiStub):
+            def handle(self, method, path, headers, body):
+                if method == "POST" and path.endswith("/actions/cancel"):
+                    time.sleep(CANCEL_SECONDS)
+                return super().handle(method, path, headers, body)
+
+        self.api(kind=SlowCancel, delay=0.06)
+        stated = []
+        with Reservations() as reservations:
+            for count in (1, 2, 3):
+                creates = len(self.stub.creates())
+                handlers = []
+                with interrupts(count, lambda: len(self.stub.creates()) >= creates + 2), stop_wakes(lambda: handlers.append(signal.getsignal(signal.SIGINT))):
+                    summary, results, output = self.run_batch(concurrency=2)
+                # The batch stopped at the first interrupt. The handler of the signal ignores the ones that come again.
+                self.assertTrue(handlers and set(handlers) == {signal.SIG_IGN})
+                self.assertEqual(len(self.stub.creates()), creates + 2)
+                # The batch waited for the two runs in flight, as it does after the first interrupt: each one states
+                # its charge, and the two other tasks did not start.
+                cancelled = [result for result in results if result["status"] == "cancelled"]
+                self.assertEqual(len(cancelled), 2)
+                self.assertEqual([result["spend"] for result in cancelled], [{"known_usd": 0.003, "unknown_usd": 0.002, "reservation_usd": 0.35}] * 2)
+                self.assertTrue(all(self.stub.run(result["run_id"])["status"] == "cancelled" for result in cancelled))
+                self.assertEqual([(result["status"], result["reason"], result["spend"]) for result in results if result["status"] != "cancelled"], [("not_admitted", "interrupted", None)] * 2)
+                # Each reservation ended one time, and no task of the batch is alive after the batch.
+                reservations.assert_ended()
+                self.assertEqual(pool_threads(), [])
+                stated.append(files_agree(output))
+        # The batches state the same spend, the same unfinished work and the same budget.
+        self.assertEqual(stated[1:], [stated[0], stated[0]])
+        self.assertFalse(summary["ok"])
+        # Nothing comes after the summary: the three files are the same after the time in which a result of a run
+        # that did not end would come.
+        files = {name: (output / name).read_bytes() for name in (batch.TASKS_FILE, batch.BUDGET_FILE, batch.SUMMARY_FILE)}
+        time.sleep(CANCEL_SECONDS)
+        self.assertEqual({name: (output / name).read_bytes() for name in files}, files)
+        self.assertEqual(sorted(path.name for path in output.iterdir()), [batch.BUDGET_FILE, batch.REPORTS, batch.RUN_FILE, batch.SUMMARY_FILE, batch.TASKS_FILE])
+        # The README states the rule.
+        readme = " ".join((batch.EVAL / "README.md").read_text(encoding="utf-8").split())
+        for text in (
+            "More interrupts change nothing.",
+            "After the first interrupt, the batch does not react to Ctrl-C again.",
+            "An interrupt that comes again does not end that wait, and it does not stop the three files.",
+            "The three files state the same spend and the same unfinished work.",
+            "Each reservation ends one time, and `reserved_usd` is 0 or more.",
+            "The research stage and the grading stage follow the same rule, also in `bench-legacy`.",
+            "A verdict that a judge stored is in the count of its task.",
+            "To end a batch before that wait ends, send `SIGTERM` or `kill -9`.",
+        ):
+            self.assertIn(text, readme)
+
+    def test_an_interrupt_that_comes_at_a_step_of_the_end_of_the_batch_changes_nothing(self):
+        # After the first interrupt, the batch stops, its pool waits for the runs in flight, and it writes its files.
+        # An interrupt comes at each of these steps.
+        self.dataset(["slow", "slow", "first question", "second question"])
+
+        class SlowCancel(ApiStub):
+            def handle(self, method, path, headers, body):
+                if method == "POST" and path.endswith("/actions/cancel"):
+                    time.sleep(CANCEL_SECONDS)
+                return super().handle(method, path, headers, body)
+
+        self.api(kind=SlowCancel, delay=0.06)
+        stated = []
+        with Reservations() as reservations:
+            for points in ((), ("stop", "pool", "write")):
+                creates = len(self.stub.creates())
+                with interrupts(1, lambda: len(self.stub.creates()) >= creates + 2), interrupts_at(*points) as struck:
+                    summary, results, output = self.run_batch(concurrency=2)
+                self.assertEqual(struck, list(points))
+                self.assertEqual([(result["status"], result["reason"]) for result in results], [("cancelled", "interrupted")] * 2 + [("not_admitted", "interrupted")] * 2)
+                reservations.assert_ended()
+                self.assertEqual(pool_threads(), [])
+                stated.append(files_agree(output))
+        # The batch states the same spend, the same unfinished work and the same budget.
+        self.assertEqual(stated[1], stated[0])
 
     def test_an_interrupt_in_a_task_stops_its_run_and_no_other_run_stays_in_flight(self):
         # The interrupt comes to the second task, in the thread of that task. The main thread waits then for the first
@@ -1339,6 +1514,139 @@ class GradingTests(BenchCase):
         summary = batch.summarize(json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8")), graded, budget)
         self.assertEqual((summary["grading"]["incomplete"], summary["grading"]["incomplete_reasons"], summary["grading"]["spend_usd"], summary["budget"]["reserved_usd"], summary["ok"]), (3, {"interrupted": 3}, {"known_usd": 0.03, "unknown_usd": 0.0}, 0.0, False))
         self.assertUnfinished(summary, [("draco:d-0", "grading", "incomplete", "interrupted"), ("draco:d-1", "grading", "incomplete", "interrupted"), ("researchrubrics:r-0", "grading", "incomplete", "interrupted")])
+
+    def read_results(self, output) -> list[dict]:
+        return json.loads((output / batch.TASKS_FILE).read_text(encoding="utf-8"))
+
+    def stored_batch_of(self, count):
+        """ `call(judge)` for a new batch of the stored reports of a research batch. """
+        _, _, source = self.run_batch()
+        reports = source / batch.REPORTS
+
+        def call(judge):
+            output = self.output()
+            options = stored.StoredOptions(reports=reports, label="stub", output=output, name="stub", retrieval=RETRIEVAL, manifest=self.manifest, cache=self.cache, build="test-build")
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = stored.stored_batch(options, judge=judge, batch_id=f"stored-{count}")
+            return summary, self.read_results(output), output
+
+        return call
+
+    def grading_again(self, count):
+        """ `call(judge)` for the grading again of a new research batch, in the directory of that batch. """
+        _, _, source = self.run_batch()
+
+        def call(judge):
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = stored.grade_in_place(source, judge, manifest=self.manifest, cache=self.cache)
+            return summary, self.read_results(source), source
+
+        return call
+
+    def interrupted_judge(self, count, call):
+        """
+        `call(judge)` with a judge that holds the first call of each task until the batch stops. That call ends
+        `CALL_SECONDS` after the stop. `count` interrupts come to the process 0.3 seconds apart while the calls are in
+        flight. The result is the judge, what `call` states, and the handler of the signal when the batch stopped.
+        """
+        in_flight, gate, started = threading.Event(), threading.Event(), []
+        lock, tasks, handlers = threading.Lock(), self.entries(), []
+
+        class Held(JudgeStub):
+            def judge(self, task, criterion, report):
+                if criterion.id.endswith(":0"):
+                    with lock:
+                        started.append(task.id)
+                        if len(started) == len(tasks):
+                            in_flight.set()
+                    gate.wait(60)
+                    time.sleep(CALL_SECONDS)
+                return super().judge(task, criterion, report)
+
+        def stopped():
+            gate.set()
+            handlers.append(signal.getsignal(signal.SIGINT))
+
+        judge = Held(price=0.01)
+        # The first call of each task ends when the batch stops.
+        with interrupts(count, in_flight.is_set), stop_wakes(stopped):
+            stated = call(judge)
+        return judge, stated, handlers
+
+    def interrupted_grading(self, count):
+        """ A batch with `count` interrupts in its grading stage. The result is the summary, the results, the output
+        and the handlers of the signal when the batch stopped. """
+        judge, stated, handlers = self.interrupted_judge(count, lambda judge: self.run_batch(judge=judge))
+        return judge, *stated, handlers
+
+    def assert_calls_in_flight_kept(self, judge, summary, results, output, known_usd, unknown_usd):
+        self.assertEqual(len(judge.calls), 3)
+        for result in results:
+            # The verdict of the call in flight is stored. It is in the count of its task, with its known charge.
+            # The second criterion has no verdict, and its call did not start.
+            self.assertEqual(
+                (result["grading"]["status"], result["grading"]["reason"], result["grading"]["judged"], result["grading"]["known_usd"], result["grading"]["unknown_usd"]),
+                ("incomplete", "interrupted", 1, 0.01, 0.0),
+            )
+            self.assertEqual(len((output / "verdicts" / result["benchmark"] / f"{result['id']}.jsonl").read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual(
+            (summary["grading"]["incomplete"], summary["grading"]["incomplete_reasons"], summary["grading"]["spend_usd"], summary["budget"]["known_usd"], summary["budget"]["unknown_usd"], summary["budget"]["reserved_usd"]),
+            (3, {"interrupted": 3}, {"known_usd": 0.03, "unknown_usd": 0.0}, known_usd, unknown_usd, 0.0),
+        )
+        self.assertUnfinished(summary, [("draco:d-0", "grading", "incomplete", "interrupted"), ("draco:d-1", "grading", "incomplete", "interrupted"), ("researchrubrics:r-0", "grading", "incomplete", "interrupted")])
+
+    def test_a_second_interrupt_in_the_grading_stage_does_not_end_the_wait_for_the_calls_in_flight(self):
+        # The first call of each task is still in flight at the second interrupt, because it ends CALL_SECONDS after
+        # the batch stops. Each task has two criteria, so the second criterion has no call after the stop.
+        self.dataset(["first question", "second question"], ["third question"], criteria=2)
+        stated = []
+        with Reservations() as reservations:
+            for count in (1, 2):
+                judge, summary, results, output, handlers = self.interrupted_grading(count)
+                self.assert_calls_in_flight_kept(judge, summary, results, output, 0.0675, 0.0015)
+                # The batch stopped at the first interrupt. The handler of the signal ignores the ones that come again.
+                self.assertTrue(handlers and set(handlers) == {signal.SIG_IGN})
+                # Each reservation ended one time, and no task of the batch is alive after the batch.
+                reservations.assert_ended()
+                self.assertEqual(pool_threads(), [])
+                stated.append(files_agree(output))
+        # The batch with two interrupts states the same spend, the same unfinished work and the same budget.
+        self.assertEqual(stated[1], stated[0])
+
+    def test_an_interrupt_that_comes_at_a_step_of_the_end_of_the_grading_stage_changes_nothing(self):
+        # After the first interrupt, the grading stage stops, it charges the reservations that did not end, its pool
+        # waits for the calls in flight, and the batch writes its files. An interrupt comes at each of these steps.
+        self.dataset(["first question", "second question"], ["third question"], criteria=2)
+        stated = []
+        with Reservations() as reservations:
+            for points in ((), ("stop", "abandon", "pool", "write")):
+                with interrupts_at(*points) as struck:
+                    judge, summary, results, output, handlers = self.interrupted_grading(1)
+                self.assertTrue(handlers and set(handlers) == {signal.SIG_IGN})
+                self.assertEqual(struck, list(points))
+                self.assert_calls_in_flight_kept(judge, summary, results, output, 0.0675, 0.0015)
+                reservations.assert_ended()
+                self.assertEqual(pool_threads(), [])
+                stated.append(files_agree(output))
+        # The batch states the same spend, the same unfinished work and the same budget.
+        self.assertEqual(stated[1], stated[0])
+
+    def test_a_second_interrupt_in_a_batch_of_stored_reports_and_in_a_grading_again_changes_nothing(self):
+        # A batch of stored reports (`judge --reports`) and a grading again (`judge --batch`) are the two other
+        # entries of a batch.
+        self.dataset(["first question", "second question"], ["third question"], criteria=2)
+        stated = {}
+        with Reservations() as reservations:
+            for name, entry, budget in (("stored", self.stored_batch_of, (0.03, 0.0)), ("again", self.grading_again, (0.0675, 0.0015))):
+                for count in (1, 2):
+                    judge, (summary, results, output), handlers = self.interrupted_judge(count, entry(count))
+                    self.assert_calls_in_flight_kept(judge, summary, results, output, *budget)
+                    self.assertTrue(handlers and set(handlers) == {signal.SIG_IGN})
+                    reservations.assert_ended()
+                    self.assertEqual(pool_threads(), [])
+                    stated[name, count] = files_agree(output)
+                # The batch with two interrupts states the same spend, the same unfinished work and the same budget.
+                self.assertEqual(stated[name, 2], stated[name, 1])
 
     def test_a_judge_that_states_no_charge_leaves_the_price_of_its_call_charged_as_unknown(self):
         judge = JudgeStub(price=0.02, known=False)

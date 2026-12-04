@@ -307,6 +307,16 @@ verdicts. Each criterion without a verdict makes its task `incomplete` with the 
 runner no time to stop the runs. Each run then ends at the limits that the service enforces.
 `tasks.json` and `budget.json` state the work that ended before that.
 
+More interrupts change nothing. After the first interrupt, the batch does not react to Ctrl-C
+again. It waits for each task and each call in flight to end, and then it writes `tasks.json`,
+`budget.json` and `summary.json`. An interrupt that comes again does not end that wait, and it
+does not stop the three files. The three files state the same spend and the same unfinished
+work. Each reservation ends one time, and `reserved_usd` is 0 or more. The research stage and
+the grading stage follow the same rule, also in `bench-legacy`. The command `judge` follows the
+same rule, with `--batch` and with `--reports`. A verdict that a judge stored is in the count of
+its task. To end a batch before that wait ends, send `SIGTERM` or `kill -9`. The runner then
+does not cancel the runs in flight.
+
 ### Budget of a batch
 
 The research stage and the grading stage share one budget. `--budget-usd` is its limit. The

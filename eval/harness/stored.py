@@ -70,6 +70,7 @@ def stored_result(entry, output, root) -> dict:
     return batch.result_of(entry, batch.COMPLETED, report=batch.relative(output, report), seconds=None, spend=dict(NO_SPEND), stored_from=str(source))
 
 
+@batch.one_interrupt
 def stored_batch(options: StoredOptions, *, judge, batch_id: str | None = None) -> dict:
     """
     Makes a batch of the stored reports that the tasks of the manifest have, and grades them. The output directory is
@@ -115,6 +116,7 @@ def stored_batch(options: StoredOptions, *, judge, batch_id: str | None = None) 
     return _grade(output, run, entries, results, budget, judge, stop=stop, concurrency=options.concurrency)
 
 
+@batch.one_interrupt
 def grade_in_place(directory, judge, *, manifest, cache, limit: int | None = None, concurrency: int = grading.DEFAULT_CONCURRENCY) -> dict:
     """
     Grades the stored reports of the batch in `directory` with `judge`, in that directory. A verdict with the key of

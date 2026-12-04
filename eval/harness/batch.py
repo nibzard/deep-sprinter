@@ -13,10 +13,12 @@ A batch has one output directory, and no two batches share it. It holds:
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import functools
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import threading
 import time
@@ -316,11 +318,50 @@ class Recorder:
         return results
 
 
+def one_interrupt(stage):
+    """
+    `stage` as a function of a batch that gives its effect to the first interrupt only. Ctrl-C (`SIGINT`) raises
+    `KeyboardInterrupt` in the main thread where the batch waits. The handler of the signal then ignores each signal
+    that comes again. So the end of the batch runs to its end: the batch waits for each task and each call in flight,
+    and then it writes its files. Without the rule, an interrupt that comes again ends that wait while work is in
+    flight. The handler that was in place is back when the batch ends.
+    """
+
+    @functools.wraps(stage)
+    def staged(*arguments, **keywords):
+        previous = signal.getsignal(signal.SIGINT)
+        if threading.current_thread() is not threading.main_thread() or previous == signal.SIG_IGN:
+            # Only the main thread gets `KeyboardInterrupt` from a signal, and only that thread can set its handler.
+            # A process that ignores the signal keeps it that way.
+            return stage(*arguments, **keywords)
+
+        def first(signum, frame):
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            raise KeyboardInterrupt
+
+        def back():
+            signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+        signal.signal(signal.SIGINT, first)
+        try:
+            return stage(*arguments, **keywords)
+        finally:
+            try:
+                back()
+            except KeyboardInterrupt:
+                # The first interrupt came in that call. `first` set `SIG_IGN` before it raised, so it cannot come again.
+                back()
+                raise
+
+    return staged
+
+
 def in_pool(entries, work, *, concurrency: int, recorder: Recorder, on_interrupt=None) -> list[dict]:
     """
     Calls `work(position, entry)` for each task, with at most `concurrency` tasks at a time, and gives each result to
     `recorder`. The results are in the order of the entries. After an interrupt, `on_interrupt` runs before the tasks
-    in flight end, so that they can stop their work.
+    in flight end, so that they can stop their work. A caller with `one_interrupt` gives no effect to the interrupts
+    that come again, so the pool waits for each task in flight before the function raises.
     """
 
     def run(item):

@@ -16,11 +16,13 @@ import unittest
 from unittest import mock
 
 from eval.harness import __main__ as cli, batch, grading, legacy
-from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, dataset_of
+from eval.tests.bench_fixtures import UPSTREAM_COMMIT, BatchWatchdog, Reservations, dataset_of, files_agree, interrupts, pool_threads, stop_wakes
 from eval.tests.test_legacy import COMMAND, alive, task
 
 RETRIEVAL = "Parallel search with Exa as the complementary retrieval, in the test."
 REPORT = "# Report\n\nThe gate closed.\n"
+CHILD_SECONDS = 0.8
+""" The time until a child of the stand-in ends after the batch stopped, in a test of more than one interrupt. """
 CHARGED = {"known_usd": None, "unknown_usd": 0.5, "reservation_usd": 0.5}
 
 
@@ -332,6 +334,43 @@ class LegacyBatchTests(LegacyBatchCase):
             self.assertTrue(stopped_before_the_summary(output, report), row)
             self.assertTrue(gone(pids), row)
         self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["reserved_usd"], summary["ok"]), (1.0, 0.0, False))
+
+    def test_a_second_interrupt_does_not_end_the_wait_for_the_children_in_flight(self):
+        # The interrupts come 0.3 seconds apart, as strokes of Ctrl-C. Each child in flight ends CHILD_SECONDS after
+        # the batch stops, so the two children are in flight at the second interrupt.
+        self.dataset(["hang", "hang", "completed"])
+        stated, inside = [], []
+        lock = threading.Lock()
+        with Reservations() as reservations:
+            for count in (1, 2):
+                held = threading.Event()
+                handlers = []
+
+                def held_adapter(command, task, report, usage, **keywords):
+                    # The child ends only when the batch stopped CHILD_SECONDS before.
+                    with lock:
+                        inside.append(task.id)
+                    held.wait(30)
+                    return legacy.LegacyResult(task.id, "failed", 1.0, None, legacy.INTERRUPTED_DETAIL, None, None, None, interrupted=True)
+
+                def stopped():
+                    handlers.append(signal.getsignal(signal.SIGINT))
+                    threading.Timer(CHILD_SECONDS, held.set).start()
+
+                with mock.patch.object(legacy, "run_legacy", held_adapter), interrupts(count, lambda: len(inside) >= 2 * count), stop_wakes(stopped):
+                    summary, results, output = self.run_batch(output=self.root / f"out-{count}", concurrency=2)
+                # The batch stopped at the first interrupt. The handler of the signal ignores the ones that come again.
+                self.assertTrue(handlers and set(handlers) == {signal.SIG_IGN})
+                # The batch waited for the two children in flight, as it does after the first interrupt: each one
+                # states its charge, and the third task did not start.
+                self.assertEqual(sorted((result["status"], result["reason"], result["spend"]) for result in results), [("cancelled", "interrupted", CHARGED)] * 2 + [("not_admitted", "interrupted", None)])
+                self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["reserved_usd"], summary["ok"]), (1.0, 0.0, False))
+                # Each reservation ended one time, and no task of the batch is alive after the batch.
+                reservations.assert_ended()
+                self.assertEqual(pool_threads(), [])
+                stated.append(files_agree(output))
+        # The batch with two interrupts states the same spend, the same unfinished work and the same budget.
+        self.assertEqual(stated[1], stated[0])
 
     def test_a_task_that_waits_for_the_budget_ends_at_the_interrupt_while_a_child_is_in_flight(self):
         # Either task can be the first that the budget admits. Its child stays in flight, and the other task waits.

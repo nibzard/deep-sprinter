@@ -4,7 +4,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
+from eval.harness import budget as budget_module
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget, to_micro, to_usd
 
 WAIT_SECONDS = 10
@@ -116,6 +118,48 @@ class BudgetTests(unittest.TestCase):
         budget = BatchBudget(1.0)
         budget.admit(0.3, RESEARCH, "draco:d-0")
         budget.admit(0.2, RESEARCH, "draco:d-1")
+        budget.abandon_reserved()
+        self.assertEqual((budget.reserved_usd, budget.unknown_usd, budget.available_usd), (0.0, 0.5, 0.5))
+
+    def test_a_reservation_that_the_batch_abandoned_does_not_charge_again_when_its_work_ends_later(self):
+        budget = BatchBudget(1.0)
+        first = budget.admit(0.35, RESEARCH, "draco:d-0")
+        second = budget.admit(0.25, RESEARCH, "draco:d-1")
+        budget.abandon_reserved()
+        # The work of each reservation ends later. One states its charge, and the other did not start. The reservations
+        # ended, so the budget counts nothing again.
+        first.settle(0.003, pending_usd=0.002)
+        second.release()
+        self.assertEqual((first.ended, first.spend()), (True, {"known_usd": None, "unknown_usd": 0.35, "reservation_usd": 0.35}))
+        self.assertEqual((second.ended, second.spend()), (True, {"known_usd": None, "unknown_usd": 0.25, "reservation_usd": 0.25}))
+        self.assertEqual((budget.reserved_usd, budget.known_usd, budget.unknown_usd, budget.available_usd), (0.0, 0.0, 0.6, 0.4))
+        # A batch that abandons its reservations again changes nothing.
+        budget.abandon_reserved()
+        self.assertEqual((budget.reserved_usd, budget.known_usd, budget.unknown_usd), (0.0, 0.0, 0.6))
+
+    def test_a_batch_that_abandons_a_reservation_while_its_work_states_its_charge_charges_it_one_time(self):
+        budget = BatchBudget(1.0)
+        admission = budget.admit(0.35, RESEARCH, "draco:d-0")
+        real = budget_module.to_micro
+        strikes = []
+
+        def struck(usd):
+            # The batch abandons its reservations after the work began to state its charge, and before that charge
+            # comes to the budget.
+            if not strikes:
+                strikes.append(usd)
+                budget.abandon_reserved()
+            return real(usd)
+
+        with mock.patch.object(budget_module, "to_micro", struck):
+            admission.settle(0.003, pending_usd=0.002)
+        self.assertEqual(len(strikes), 1)
+        self.assertEqual((admission.ended, admission.spend()["unknown_usd"]), (True, 0.35))
+        self.assertEqual((budget.reserved_usd, budget.known_usd, budget.unknown_usd), (0.0, 0.0, 0.35))
+
+    def test_a_reservation_of_the_constructor_is_charged_as_unknown_when_a_batch_abandons_it(self):
+        # A reservation that the constructor got has no admission.
+        budget = BatchBudget(1.0, reserved_usd=0.5)
         budget.abandon_reserved()
         self.assertEqual((budget.reserved_usd, budget.unknown_usd, budget.available_usd), (0.0, 0.5, 0.5))
 
