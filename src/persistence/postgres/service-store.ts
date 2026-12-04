@@ -113,6 +113,8 @@ export class PostgresRunStore implements RunStore {
       delete: async (runId: Id): Promise<void> => {
         await this.store.runs.delete(runId);
       },
+      countActive: () => this.store.runs.countActive(),
+      deleteExpired: (cutoff) => this.store.runs.deleteExpired(cutoff),
     };
     this.events = {
       append: (runId, payloads, { at }) => this.store.events.append(runId, payloads, { at }),
@@ -129,6 +131,7 @@ export class PostgresRunStore implements RunStore {
       },
       listSources: (runId) => this.store.evidence.listSources(runId),
       findContent: (runId, sourceId) => this.store.evidence.findContent(runId, sourceId),
+      deleteExpiredCaptures: (cutoff) => this.store.evidence.deleteExpiredCaptures(cutoff),
     };
     this.reports = {
       saveReport: (artifact) => this.store.artifacts.saveReport(artifact),

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SourceSnapshot } from '../research/evidence/index';
+import { isNonPublicHost } from '../research/evidence/links';
 import { hasUnstorableText } from '../research/evidence/text';
 import type { Id } from '../research/runs/index';
 import { ContractValidationError, parseContract, safeParseContract } from '../service/validation/errors';
@@ -24,6 +25,15 @@ export function canonicalizeUrl(url: string): string {
 /** `true` when the contract permits the link of a source: an absolute http or https link without credentials. */
 export function isSourceUrl(value: unknown): value is string {
   return safeParseContract(SourceUrlSchema, value).success;
+}
+
+/**
+ * `true` when the link of a page that a hosted provider returned can be a source (spec.md §11): the contract permits
+ * the link, and a browser reaches its host on the public Internet. A retrieved page must not make a source of a link
+ * to the host of the reader, to a private network or to the metadata service of a cloud.
+ */
+export function isSourceLink(value: unknown): value is string {
+  return isSourceUrl(value) && !isNonPublicHost(new URL(value).hostname);
 }
 
 /** Why the contract rejects a link of a source. `undefined` when the contract permits the link. */

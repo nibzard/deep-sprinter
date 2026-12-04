@@ -5,6 +5,7 @@ const site = 'http://127.0.0.1:3000';
 const originalUrl = process.env.DEEP_SPRINTER_API_URL;
 const originalKey = process.env.DEEP_SPRINTER_API_KEY;
 const originalHosts = process.env.DEEP_SPRINTER_WEB_HOSTS;
+const originalMaxBody = process.env.API_MAX_REQUEST_BODY_BYTES;
 
 afterEach(() => {
   mock.restore();
@@ -14,6 +15,8 @@ afterEach(() => {
   else process.env.DEEP_SPRINTER_API_KEY = originalKey;
   if (originalHosts === undefined) delete process.env.DEEP_SPRINTER_WEB_HOSTS;
   else process.env.DEEP_SPRINTER_WEB_HOSTS = originalHosts;
+  if (originalMaxBody === undefined) delete process.env.API_MAX_REQUEST_BODY_BYTES;
+  else process.env.API_MAX_REQUEST_BODY_BYTES = originalMaxBody;
 });
 
 function serverRequest(path: string, init?: RequestInit, host: string | null = '127.0.0.1:3000'): Request {
@@ -411,3 +414,118 @@ test('sets the header that disables buffering on a successful stream only', asyn
   expect(problem.headers.get('Content-Type')).toBe('application/problem+json');
   expect(problem.headers.has('X-Accel-Buffering')).toBe(false);
 });
+
+test('refuses a POST with Content-Length above API_MAX_REQUEST_BODY_BYTES before reading the body or calling upstream', async () => {
+  process.env.API_MAX_REQUEST_BODY_BYTES = '256';
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  let pulled = 0;
+  let cancelled = 0;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull() {
+        pulled += 1;
+      },
+      cancel() {
+        cancelled += 1;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = serverRequest('/api/v1/research-runs', {
+    method: 'POST',
+    headers: {
+      Origin: site,
+      'Content-Type': 'application/json',
+      'Content-Length': '146800652',
+      'Idempotency-Key': 'oversize-declared-1',
+    },
+    body: stream,
+  });
+
+  const response = await POST(request, context('research-runs'));
+  expect(response.status).toBe(413);
+  expect(response.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  expect(response.headers.get('Connection')).toBe('close');
+  expect(await response.json()).toEqual({
+    type: 'https://durable-researcher.local/problems/payload_too_large',
+    title: 'Payload Too Large',
+    status: 413,
+    detail: 'The body of the request is above the limit of 256 bytes. Send a smaller request.',
+    instance: '/api/v1/research-runs',
+  });
+  expect(pulled).toBe(0);
+  expect(cancelled).toBe(1);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('stops reading a streamed POST body of unknown size once it exceeds API_MAX_REQUEST_BODY_BYTES', async () => {
+  process.env.API_MAX_REQUEST_BODY_BYTES = '1024';
+  const fetch = spyOnFetch().mockImplementation(async () => refused());
+  let chunksPulled = 0;
+  let cancelled = 0;
+  const chunk = new Uint8Array(400).fill(97);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunksPulled += 1;
+      // Without a bounded reader this would produce 40 MB (100,000 chunks).
+      if (chunksPulled > 100_000) controller.close();
+      else controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled += 1;
+    },
+  });
+  const request = serverRequest('/api/v1/research-runs', {
+    method: 'POST',
+    headers: { Origin: site, 'Content-Type': 'application/json', 'Idempotency-Key': 'oversize-stream-1' },
+    body: stream,
+  });
+
+  const response = await POST(request, context('research-runs'));
+  expect(response.status).toBe(413);
+  expect(response.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(await response.json()).toEqual({
+    type: 'https://durable-researcher.local/problems/payload_too_large',
+    title: 'Payload Too Large',
+    status: 413,
+    detail: 'The body of the request is above the limit of 1024 bytes. Send a smaller request.',
+    instance: '/api/v1/research-runs',
+  });
+  // Stops on the 3rd chunk (1,200 > 1,024 bytes) instead of reading the stream to completion.
+  expect(chunksPulled).toBeLessThanOrEqual(4);
+  expect(cancelled).toBe(1);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('accepts a POST body at the exact API_MAX_REQUEST_BODY_BYTES limit and rejects invalid config', async () => {
+  const payload = JSON.stringify({ topic: 'Bridge toll', harness: { type: 'massively_parallel' } });
+  const byteLength = new TextEncoder().encode(payload).byteLength;
+  process.env.API_MAX_REQUEST_BODY_BYTES = String(byteLength);
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({ id: 'run_exact' }, { status: 202 }));
+
+  const ok = await POST(
+    serverRequest('/api/v1/research-runs', {
+      method: 'POST',
+      headers: { Origin: site, 'Content-Type': 'application/json', 'Idempotency-Key': 'exact-limit-01' },
+      body: payload,
+    }),
+    context('research-runs'),
+  );
+  expect(ok.status).toBe(202);
+  expect(fetch.mock.calls[0]?.[1]?.body).toBe(payload);
+
+  process.env.API_MAX_REQUEST_BODY_BYTES = '0';
+  const badConfig = await POST(
+    serverRequest('/api/v1/research-runs', {
+      method: 'POST',
+      headers: { Origin: site, 'Content-Type': 'application/json', 'Idempotency-Key': 'bad-config-01' },
+      body: payload,
+    }),
+    context('research-runs'),
+  );
+  expect(badConfig.status).toBe(500);
+  expect(badConfig.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+

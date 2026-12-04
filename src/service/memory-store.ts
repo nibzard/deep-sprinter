@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { hasUnstorableText, type EvidenceLedger } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
-import type { Id, ISODateTime, ResearchRun } from '../research/runs/index';
+import { isTerminalStatus, type Id, type ISODateTime, type ResearchRun } from '../research/runs/index';
 import type { RunEvent, RunPhase, RunStats, RunTimings } from './index';
 import type {
   CreateRunOutcome,
@@ -39,8 +39,8 @@ interface RunRecord {
   stats: RunStats;
   stageStarts: RunTimings;
   ledger: EvidenceLedger | null;
-  /** The captured content of each source of the ledger, by source identifier. */
-  captures: ReadonlyMap<Id, string>;
+  /** The captured content of each source of the ledger, by source identifier, with its storage timestamp. */
+  captures: ReadonlyMap<Id, { readonly content: string; readonly storedAt: ISODateTime }>;
   reports: readonly ReportArtifact[];
   drafts: readonly ReportDraft[];
   tasks: readonly StoredTask[];
@@ -70,7 +70,7 @@ class Refusal extends Error {
 }
 
 const NO_EVENTS: readonly RunEvent[] = [];
-const NO_CAPTURES: ReadonlyMap<Id, string> = new Map();
+const NO_CAPTURES: ReadonlyMap<Id, { readonly content: string; readonly storedAt: ISODateTime }> = new Map();
 const NO_REPORTS: readonly ReportArtifact[] = [];
 const NO_DRAFTS: readonly ReportDraft[] = [];
 const NO_TASKS: readonly StoredTask[] = [];
@@ -251,6 +251,20 @@ export class InMemoryRunStore implements RunStore {
           this.writable(records, runId);
           records.delete(runId);
         }),
+      countActive: async () =>
+        [...this.rows.values()].filter((record) => this.owns(record) && !isTerminalStatus(record.run.status)).length,
+      deleteExpired: (cutoff) =>
+        this.exclusive((records) => {
+          const cutoffMs = Date.parse(cutoff);
+          let deleted = 0;
+          for (const [id, record] of records) {
+            if (this.owns(record) && isTerminalStatus(record.run.status) && Date.parse(record.updatedAt) < cutoffMs) {
+              records.delete(id);
+              deleted += 1;
+            }
+          }
+          return deleted;
+        }),
     };
     this.events = {
       append: (runId, payloads, { at }) =>
@@ -311,12 +325,27 @@ export class InMemoryRunStore implements RunStore {
             if (snapshot.runId !== runId) {
               throw new Refusal('invalid', `The source "${snapshot.id}" belongs to the run "${snapshot.runId}", not to the run "${runId}".`);
             }
-            if (known.has(snapshot.id) && !next.has(snapshot.id)) next.set(snapshot.id, content);
+            if (known.has(snapshot.id) && !next.has(snapshot.id)) next.set(snapshot.id, { content, storedAt: this.shared.now() });
           }
           records.set(runId, { ...record, captures: next });
         }),
       listSources: async (runId) => [...(this.readable(runId)?.ledger?.sources ?? [])],
-      findContent: async (runId, sourceId) => this.readable(runId)?.captures.get(sourceId) ?? null,
+      findContent: async (runId, sourceId) => this.readable(runId)?.captures.get(sourceId)?.content ?? null,
+      deleteExpiredCaptures: (cutoff) =>
+        this.exclusive((records) => {
+          const cutoffMs = Date.parse(cutoff);
+          let deleted = 0;
+          for (const [id, record] of records) {
+            if (!this.owns(record) || record.captures.size === 0) continue;
+            const remaining = new Map<Id, { readonly content: string; readonly storedAt: ISODateTime }>();
+            for (const [sourceId, entry] of record.captures) {
+              if (Date.parse(entry.storedAt) < cutoffMs) deleted += 1;
+              else remaining.set(sourceId, entry);
+            }
+            if (remaining.size !== record.captures.size) records.set(id, { ...record, captures: remaining });
+          }
+          return deleted;
+        }),
     };
     this.reports = {
       saveReport: (artifact) =>

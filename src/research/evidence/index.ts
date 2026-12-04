@@ -1,5 +1,6 @@
 export * from './types';
 export * from './text';
+export * from './links';
 export * from './similarity';
 export * from './claims';
 export * from './cards';

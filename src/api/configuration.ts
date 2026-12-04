@@ -127,3 +127,23 @@ export function deploymentConfiguration(environment: DeploymentEnvironment): Dep
 export function deploymentCapabilities(environment: DeploymentEnvironment): RunCapabilities {
   return capabilitiesOf(deploymentConfiguration(environment));
 }
+
+function optionalPositiveInt(environment: DeploymentEnvironment, name: string): number | undefined {
+  const value = valueOf(environment, name);
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!INTEGER.test(value) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw invalid(name, value, 'an integer above 0');
+  }
+  return parsed;
+}
+
+/** Optional per-owner active-run admission limit from `RESEARCH_OWNER_MAX_ACTIVE_RUNS`. */
+export function ownerMaxActiveRunsOf(environment: DeploymentEnvironment): number | undefined {
+  return optionalPositiveInt(environment, 'RESEARCH_OWNER_MAX_ACTIVE_RUNS');
+}
+
+/** Optional per-owner request rate limit (requests per minute) from `API_OWNER_RATE_LIMIT_PER_MINUTE`. */
+export function ownerRateLimitPerMinuteOf(environment: DeploymentEnvironment): number | undefined {
+  return optionalPositiveInt(environment, 'API_OWNER_RATE_LIMIT_PER_MINUTE');
+}

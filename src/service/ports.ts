@@ -125,6 +125,10 @@ export interface RunRecords {
   update(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<{ before: RunView; after: RunView }>;
   /** Deletes the run with each record that belongs to it: events, sources, evidence, artifacts and tasks. */
   delete(runId: Id): Promise<void>;
+  /** Number of active (non-terminal) runs visible to this store. */
+  countActive(): Promise<number>;
+  /** Deletes terminal runs updated before `cutoff` along with their events, sources, evidence, artifacts and tasks. */
+  deleteExpired(cutoff: ISODateTime): Promise<number>;
 }
 
 export interface EventRecords {
@@ -151,6 +155,8 @@ export interface EvidenceRecords {
   listSources(runId: Id): Promise<readonly SourceSnapshot[]>;
   /** The captured content of one source of the ledger, or `null` when the store has no content for it. */
   findContent(runId: Id, sourceId: Id): Promise<string | null>;
+  /** Deletes stored source capture contents written before `cutoff`. */
+  deleteExpiredCaptures(cutoff: ISODateTime): Promise<number>;
 }
 
 export interface ReportRecords {

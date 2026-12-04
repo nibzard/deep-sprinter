@@ -53,10 +53,22 @@ export type ConflictProblem = ProblemDetails & {
   status?: 409;
 };
 
+export type PayloadTooLargeProblem = ProblemDetails & {
+  type?: "https://durable-researcher.local/problems/payload_too_large";
+  title?: "Payload Too Large";
+  status?: 413;
+};
+
 export type UnsupportedMediaTypeProblem = ProblemDetails & {
   type?: "https://durable-researcher.local/problems/unsupported_media_type";
   title?: "Unsupported Media Type";
   status?: 415;
+};
+
+export type TooManyRequestsProblem = ProblemDetails & {
+  type?: "https://durable-researcher.local/problems/too_many_requests";
+  title?: "Too Many Requests";
+  status?: 429;
 };
 
 export type InternalErrorProblem = ProblemDetails & {

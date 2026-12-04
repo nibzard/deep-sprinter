@@ -3,6 +3,7 @@ import type { ApiDepth, MassivelyParallelHarness, OptimizeFor, ReportWriterMode 
 import type { CreateRunInput } from '../service/index';
 import { safeParseContract } from '../service/validation/errors';
 import { CreateRunInputSchema } from '../service/validation/schemas';
+import { DEFAULT_MAX_REQUEST_BODY_BYTES, declaredAboveLimit, payloadTooLarge, readLimitedBody } from './body-limit';
 import { ProblemError } from './problems';
 
 const DEPTHS: Record<ApiDepth, true> = { quick: true, deep: true };
@@ -152,13 +153,16 @@ export function validateCreateRunRequest(body: unknown): CreateRunRequest {
   };
 }
 
-export async function readJsonBody(request: Request): Promise<unknown> {
+/** The body of a request as JSON, or a problem. The body has at most `maxBytes` bytes: a body above the limit gives `payload_too_large`. */
+export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_MAX_REQUEST_BODY_BYTES): Promise<unknown> {
+  if (declaredAboveLimit(request, maxBytes)) throw payloadTooLarge(maxBytes);
   const contentType = request.headers.get('Content-Type') ?? '';
   if (!contentType.toLowerCase().startsWith('application/json')) {
     throw new ProblemError('unsupported_media_type', 'Content-Type must be application/json');
   }
+  const text = await readLimitedBody(request, maxBytes);
   try {
-    return await request.json();
+    return JSON.parse(text);
   } catch {
     throw new ProblemError('bad_request', 'Request body must be valid JSON');
   }
@@ -191,8 +195,8 @@ function contractInput<T>(schema: z.ZodType<T>, input: unknown): T {
  * Reads a create request. The checks of the media type, the JSON, the body and the key come first, and then the
  * schema of the contract checks the request with its defaults. The service receives the trimmed `Idempotency-Key`.
  */
-export async function readCreateRunInput(request: Request): Promise<CreateRunInput> {
-  const { topic, depth, optimizeFor, harness } = validateCreateRunRequest(await readJsonBody(request));
+export async function readCreateRunInput(request: Request, maxBytes: number = DEFAULT_MAX_REQUEST_BODY_BYTES): Promise<CreateRunInput> {
+  const { topic, depth, optimizeFor, harness } = validateCreateRunRequest(await readJsonBody(request, maxBytes));
   const idempotencyKey = requireIdempotencyKey(request);
   return contractInput(CreateRunInputSchema, { topic, depth, optimizeFor, harness, idempotencyKey });
 }

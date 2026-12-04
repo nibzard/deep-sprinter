@@ -129,7 +129,19 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   const settings = settingsOf(options.settings, process.env);
   const queues = queuesOf(process.env[WORKER_ENVIRONMENT.queues], options.queues ?? WORKER_TASK_TYPES);
   const now = options.now ?? Date.now;
-  const log = options.log ?? consoleLog();
+  const env = process.env;
+  const given = options.providers ?? {};
+  // An option of the caller replaces the environment variable.
+  const ofDeployment = (value: string | undefined, name: string): string | undefined => value ?? env[name];
+  // Each key of the deployment is a secret that the log masks by its value (spec.md §11): an error of a provider or
+  // of a queue can state a key that has no prefix, and only the value finds it.
+  const secrets = [
+    ofDeployment(given.researchApiKey, 'CEREBRAS_API_KEY'),
+    ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY'),
+    ofDeployment(given.exaApiKey, 'EXA_API_KEY'),
+    ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey),
+  ].filter((secret): secret is string => secret !== undefined && secret !== '');
+  const log = options.log ?? consoleLog(secrets);
   const workerName = options.workerName ?? `${hostname()}:${process.pid}`;
   const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
   if (databaseUrl === undefined || databaseUrl === '') {
@@ -142,10 +154,6 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   pool.on('error', (error) => log.error('A connection of the worker pool ended with an error.', { error: error.message }));
   let providers: WorkerProviders;
   try {
-    const env = process.env;
-    const given = options.providers ?? {};
-    // An option of the caller replaces the environment variable.
-    const ofDeployment = (value: string | undefined, name: string): string | undefined => value ?? env[name];
     const researchApiKey = ofDeployment(given.researchApiKey, 'CEREBRAS_API_KEY');
     const searchApiKey = ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY');
     const exaApiKey = ofDeployment(given.exaApiKey, 'EXA_API_KEY');

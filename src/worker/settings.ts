@@ -26,10 +26,111 @@ export interface WorkerLog {
   error(message: string, fields?: Readonly<Record<string, unknown>>): void;
 }
 
-/** The log of a development process: each level goes to the console as one line of JSON. */
-export function consoleLog(): WorkerLog {
+/** Maximum characters kept for a free-text log field so logs omit full source text and prompts by default (spec.md §11). */
+export const MAX_LOG_TEXT_CHARS = 500;
+
+const REDACTED_LOG_PARTS: readonly string[] = Object.freeze([
+  'secret',
+  'password',
+  'passwd',
+  'apikey',
+  'authorization',
+  'credential',
+  'privatekey',
+  'accesstoken',
+  'refreshtoken',
+  'apitoken',
+  'authtoken',
+  'sessiontoken',
+  'bearer',
+  'cookie',
+  'prompt',
+  'sourcetext',
+  'rawhtml',
+  'passage',
+  'snippet',
+  'capture',
+]);
+
+const REDACTED_LOG_NAMES: ReadonlySet<string> = new Set(['key', 'auth', 'messages', 'content', 'html', 'body']);
+const LOG_TOKEN_COUNT = /^(?:cache|context|input|limit|max|output|prompt|read|reasoning|total)+tokens?$/;
+
+const SECRET_TEXT_PATTERNS: readonly RegExp[] = Object.freeze([
+  /Bearer\s+[A-Za-z0-9._~+/=-]+/gi,
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
+  /([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^@\s/]+@/gi,
+]);
+
+function isRedactedLogKey(name: string): boolean {
+  const plain = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (LOG_TOKEN_COUNT.test(plain)) return false;
+  if (REDACTED_LOG_NAMES.has(plain)) return true;
+  if (REDACTED_LOG_PARTS.some((part) => plain.includes(part))) return true;
+  return plain.includes('token');
+}
+
+/**
+ * A value that a log must never write. A key of a provider has no prefix that a pattern knows, so a log that receives
+ * such a key in the message of an error can find it by its value only. A value with less than 8 characters is not a
+ * secret here: to mask it would damage each line that has those characters.
+ */
+export type LogSecret = string;
+
+/** The least characters of a secret that a log masks by its value. */
+const LEAST_SECRET_CHARS = 8;
+
+/** Removes each secret of `secrets` from `text`, also when JSON wrote it with escape sequences. */
+export function withoutLogSecrets(text: string, secrets: readonly LogSecret[]): string {
+  let safe = text;
+  for (const secret of secrets) {
+    if (secret.length < LEAST_SECRET_CHARS) continue;
+    // A message can hold the secret as it is, or as a JSON string that states its escapes, for example `\/` for `/`.
+    for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1)])) safe = safe.split(form).join('[REDACTED]');
+  }
+  return safe;
+}
+
+/** Masks credential patterns and the secrets that the caller names, and caps long strings, so logs omit secrets, prompts and full source text by default. */
+export function sanitizeLogText(value: string, maxChars: number = MAX_LOG_TEXT_CHARS, secrets: readonly LogSecret[] = []): string {
+  let text = withoutLogSecrets(value, secrets);
+  for (const pattern of SECRET_TEXT_PATTERNS) {
+    text = text.replace(pattern, (match, prefix?: string) => (typeof prefix === 'string' && match.includes('://') ? `${prefix}[REDACTED]@` : '[REDACTED]'));
+  }
+  const points = [...text];
+  return points.length <= maxChars ? text : `${points.slice(0, maxChars).join('')}...[truncated]`;
+}
+
+function sanitizeLogValue(value: unknown, secrets: readonly LogSecret[], depth = 0): unknown {
+  if (typeof value === 'string') return sanitizeLogText(value, MAX_LOG_TEXT_CHARS, secrets);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 4) return '[omitted]';
+  if (Array.isArray(value)) return value.slice(0, 20).map((item) => sanitizeLogValue(item, secrets, depth + 1));
+  return sanitizeLogFields(value as Readonly<Record<string, unknown>>, depth + 1, secrets);
+}
+
+/** Omits prompt, source-text and credential fields from structured log entries by default (spec.md §11). */
+export function sanitizeLogFields(fields: Readonly<Record<string, unknown>>, depth = 0, secrets: readonly LogSecret[] = []): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (isRedactedLogKey(key)) continue;
+    safe[key] = sanitizeLogValue(value, secrets, depth);
+  }
+  return safe;
+}
+
+/**
+ * The log of a development process: each level goes to the console as one line of JSON, omitting prompts, source text
+ * and secrets by default. `secrets` are the keys of the deployment (spec.md §11: no secret in a log). The log masks
+ * each one by its value in each string that it writes, so a message of an error that states a key states `[REDACTED]`.
+ */
+export function consoleLog(secrets: readonly LogSecret[] = []): WorkerLog {
   const line = (level: string, write: (text: string) => void) => (message: string, fields?: Readonly<Record<string, unknown>>) => {
-    write(JSON.stringify({ level, at: new Date().toISOString(), message, ...fields }));
+    const safeFields = fields === undefined ? {} : sanitizeLogFields(fields, 0, secrets);
+    write(JSON.stringify({ level, at: new Date().toISOString(), message: sanitizeLogText(message, MAX_LOG_TEXT_CHARS, secrets), ...safeFields }));
   };
   return {
     debug: line('debug', (text) => console.debug(text)),

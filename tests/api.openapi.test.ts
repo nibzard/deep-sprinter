@@ -27,7 +27,7 @@ const UNRUNNABLE_HARNESS_TYPES = [
   'redundant_fanout',
 ];
 /** Statuses with which the API refuses a request before the operation runs. */
-const REFUSED_STATUSES = [400, 401, 405, 415];
+const REFUSED_STATUSES = [400, 401, 405, 413, 415, 429];
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 type HttpMethod = (typeof HTTP_METHODS)[number];
 
@@ -86,7 +86,9 @@ const PROBLEM_CLASSES = {
   not_found: { status: 404, title: 'Not Found' },
   method_not_allowed: { status: 405, title: 'Method Not Allowed' },
   conflict: { status: 409, title: 'Conflict' },
+  payload_too_large: { status: 413, title: 'Payload Too Large' },
   unsupported_media_type: { status: 415, title: 'Unsupported Media Type' },
+  too_many_requests: { status: 429, title: 'Too Many Requests' },
   internal_error: { status: 500, title: 'Internal Error' },
 } as const;
 type ProblemClass = keyof typeof PROBLEM_CLASSES;
@@ -415,7 +417,7 @@ describe('GET /v1/openapi.json', () => {
     const location = dereference<Schema>(accepted.headers?.Location);
     const retryAfter = dereference<Schema>(accepted.headers?.['Retry-After']);
 
-    expect(Object.keys(operation.responses)).toEqual(['202', '400', '401', '409', '415', '500']);
+    expect(Object.keys(operation.responses)).toEqual(['202', '400', '401', '409', '413', '415', '429', '500']);
     expect([location.required, location.schema.examples[0].startsWith(RUN_PATH)]).toEqual([true, true]);
     expect([retryAfter.required, retryAfter.schema.examples]).toEqual([true, ['5']]);
     expect(schemaOf(accepted.content!['application/json'])).toBe(document.components.schemas.ResearchRun);
