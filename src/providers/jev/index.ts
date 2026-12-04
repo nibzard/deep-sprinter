@@ -344,6 +344,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
         {
           ...siteOfAttempt,
           model: configuration.model,
+          request: body,
           reservation: reservationOf(tokens.inputTokens, outputTokensOf(questions), prices),
           timeoutMs: configuration.timeouts.answerMs,
         },

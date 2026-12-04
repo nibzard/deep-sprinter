@@ -326,7 +326,7 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
       costMicroUsd: prices.extractPageMicroUsd * urls.length,
       requests: 1,
     };
-    return caller(context, { ...EXTRACT_SITE, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
+    return caller(context, { ...EXTRACT_SITE, request, reservation, timeoutMs: timeouts.extractMs }, async (signal) => {
       const text = await post('extract', extractEndpoint, extractBodyOf(urls, limits.pageContentChars), signal);
       const answer = extractAnswerOf(jsonBodyOf(text, EXTRACT_SITE), EXTRACT_SITE);
       // The caller of the ledger checked the CallContext, so its run identifier is known here.
@@ -349,7 +349,7 @@ export function createParallelSearchProvider(options: ParallelOptions): Parallel
       const { query, modeName, maxResults, reservation } = planOf(request);
       return caller(
         context,
-        { ...SEARCH_SITE, model: modeName, reservation, timeoutMs: timeouts.searchMs },
+        { ...SEARCH_SITE, model: modeName, request, reservation, timeoutMs: timeouts.searchMs },
         async (signal) => {
           const body = searchBodyOf(query, modeName, maxResults, limits.queryChars);
           const text = await post('search', searchEndpoint, body, signal);

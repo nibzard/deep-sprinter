@@ -298,7 +298,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async search(request, context): Promise<SearchResult[]> {
       createCallContext(context, SEARCH_SITE);
       const parsed = parseSearchRequest(request, SEARCH_SITE);
-      return caller(context, { ...SEARCH_SITE, reservation: RESERVATIONS.search }, async () => ({
+      return caller(context, { ...SEARCH_SITE, request, reservation: RESERVATIONS.search }, async () => ({
         value: rankDocuments(set, parsed.query, parsed.maxResults ?? DEFAULT_MAX_RESULTS).map(toSearchResult),
         reportedCostMicroUsd: FIXTURE_PRICES.searchCallMicroUsd,
       }));
@@ -308,7 +308,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async extract(request, context): Promise<SourceSnapshot[]> {
       const callContext = createCallContext(context, EXTRACT_SITE);
       const urls = parseExtractRequest(request, EXTRACT_SITE);
-      return caller(context, { ...EXTRACT_SITE, reservation: RESERVATIONS.extract }, async () => {
+      return caller(context, { ...EXTRACT_SITE, request, reservation: RESERVATIONS.extract }, async () => {
         const snapshots: SourceSnapshot[] = [];
         const captured = new Set<string>();
         for (const url of urls) {
@@ -343,7 +343,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async plan(question, context): Promise<ResearchPlan> {
       createCallContext(context, PLAN_SITE);
       const text = parseQuestion(question, PLAN_SITE);
-      return caller(context, { ...PLAN_SITE, reservation: RESERVATIONS.plan }, async (signal) => {
+      return caller(context, { ...PLAN_SITE, request: question, reservation: RESERVATIONS.plan }, async (signal) => {
         const entry = set.casesByQuestion.get(matchKey(text));
         if (entry?.stall === true) return stalled<ResearchPlan>(signal, PLAN_SITE);
         return modelAnswer(entry?.plan ?? genericPlan(text), countWords(text), FIXTURE_PRICES.research);
@@ -353,7 +353,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async extract(input, context): Promise<ExtractionResult> {
       createCallContext(context, CLAIMS_SITE);
       const parsed = parseExtractionInput(input, CLAIMS_SITE);
-      return caller(context, { ...CLAIMS_SITE, reservation: RESERVATIONS.extract_claims }, async () => {
+      return caller(context, { ...CLAIMS_SITE, request: input, reservation: RESERVATIONS.extract_claims }, async () => {
         const sourceTokens = parsed.sources.reduce((count, source) => count + countWords(source.title), 0);
         return modelAnswer(
           { claims: claimsFor(set, parsed.question, parsed.sources) },
@@ -366,7 +366,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async analyze(input, context): Promise<BranchResult> {
       createCallContext(context, ANALYZE_SITE);
       const parsed = parseBranchInput(input, ANALYZE_SITE);
-      return caller(context, { ...ANALYZE_SITE, reservation: RESERVATIONS.analyze }, async () =>
+      return caller(context, { ...ANALYZE_SITE, request: input, reservation: RESERVATIONS.analyze }, async () =>
         modelAnswer(
           set.analysesByObjective.get(matchKey(parsed.objective)) ?? NO_ANALYSIS,
           countWords(parsed.objective) + countWords(parsed.contextSummary),
@@ -380,7 +380,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async classify(input: ClassificationInput, context): Promise<Decision> {
       createCallContext(context, CLASSIFY_SITE);
       const parsed = parseClassificationInput(input, CLASSIFY_SITE);
-      return caller(context, { ...CLASSIFY_SITE, reservation: RESERVATIONS.decision }, async () => {
+      return caller(context, { ...CLASSIFY_SITE, request: input, reservation: RESERVATIONS.decision }, async () => {
         // A text without a stored decision gets the first requested label. The decision is uncertain.
         const decision: Decision = set.classifications.get(storedKey(parsed.text, ...parsed.labels)) ?? {
           label: parsed.labels[0],
@@ -393,7 +393,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async judge(input: JudgmentInput, context): Promise<Decision> {
       createCallContext(context, JUDGE_SITE);
       const parsed = parseJudgmentInput(input, JUDGE_SITE);
-      return caller(context, { ...JUDGE_SITE, reservation: RESERVATIONS.decision }, async () => {
+      return caller(context, { ...JUDGE_SITE, request: input, reservation: RESERVATIONS.decision }, async () => {
         // A pair without a stored verdict: a passage that contains the claim text supports it. Each other passage is insufficient.
         const decision: Decision =
           set.judgments.get(storedKey(parsed.claim, parsed.passage)) ??
@@ -407,7 +407,7 @@ export function createFixtureProviders(options: FixtureProvidersOptions = {}): F
     async score(input: ScoreInput, context): Promise<Decision> {
       createCallContext(context, SCORE_SITE);
       const parsed = parseScoreInput(input, SCORE_SITE);
-      return caller(context, { ...SCORE_SITE, reservation: RESERVATIONS.decision }, async () =>
+      return caller(context, { ...SCORE_SITE, request: input, reservation: RESERVATIONS.decision }, async () =>
         modelAnswer(
           set.scores.get(storedKey(parsed.prompt, parsed.candidate)) ?? NO_SCORE,
           countWords(parsed.prompt) + countWords(parsed.candidate),

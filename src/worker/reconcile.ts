@@ -142,7 +142,11 @@ async function decideCoordinator(deps: ReconcilerDependencies, runId: Id): Promi
  * safe to run again, and safe in two processes at the same time: a second call gives the first record or refuses
  * with `conflict`.
  *
- * 1. Intended tasks go to their queue. A process writes the intent of a task before it spawns the Absurd task.
+ * 1. Intended tasks go to their queue. Each enqueue is outside the transaction of the application write that needs
+ *    it, so a process writes the intent of a task in that transaction and spawns the Absurd task after the commit.
+ *    The intent and this step take the place of an outbox (spec.md §7.1). A dispatch that fails, or a crash between
+ *    the spawn and the record of the dispatch, leaves an intended task, and the next pass sends it. The Absurd task
+ *    gets the key of the record, so a repeated spawn gives the first Absurd task.
  * 2. The tasks of a run that ended stop. The record is cancelled, or closed with `run_terminal` when a worker started it.
  * 3. An open record whose Absurd task can no longer run closes with the reason.
  * 4. An active run without a coordinator task gets one. A run whose coordinator ended too many times fails with a reason.
@@ -156,6 +160,12 @@ export async function reconcile(deps: ReconcilerDependencies): Promise<Reconcili
     if (!isConflict(error)) log.warn(`The reconciler could not complete a step.`, { step, runId: task.runId, taskKey: task.taskKey, error: describe(error) });
   };
   const open = await store.tasks.listOpen({ limit: OPEN_PAGE });
+  // The intended tasks have a page of their own: the records that are queued or running do not hide an intent that
+  // waits for its queue. A record can be in both lists.
+  const intended = new Map<string, StoredTask>();
+  for (const task of [...open, ...(await store.tasks.listIntended({ limit: OPEN_PAGE }))]) {
+    if (task.state === 'intended') intended.set(`${task.runId}\n${task.taskKey}`, task);
+  }
 
   // Each run is read once in the pass.
   const statusOfRun = new Map<Id, boolean>();
@@ -169,16 +179,21 @@ export async function reconcile(deps: ReconcilerDependencies): Promise<Reconcili
   };
 
   // 1. Intended tasks. A task of a run that ended goes to no queue: the next step cancels it.
-  const tracked: StoredTask[] = [];
-  for (const task of open) {
-    if (task.state !== 'intended' || (await endedRun(task.runId))) {
+  const tracked: StoredTask[] = open.filter((task) => task.state !== 'intended');
+  for (const task of intended.values()) {
+    if (await endedRun(task.runId)) {
       tracked.push(task);
       continue;
     }
     try {
       const spawned = await spawnTask(deps, task);
-      tracked.push(await store.tasks.markDispatched(task.runId, task.taskKey, { queueName: spawned.taskType, absurdTaskId: spawned.absurdTaskId }));
-      result.dispatched += 1;
+      const { task: dispatched, changed } = await store.tasks.recordDispatch(task.runId, task.taskKey, {
+        queueName: spawned.taskType,
+        absurdTaskId: spawned.absurdTaskId,
+      });
+      tracked.push(dispatched);
+      // Two passes that read the same intent get the same Absurd task. The pass that finds the record dispatched changes nothing.
+      if (changed) result.dispatched += 1;
     } catch (error) {
       report('dispatch', task, error);
     }

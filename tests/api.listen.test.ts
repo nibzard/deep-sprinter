@@ -238,7 +238,7 @@ describe('the listen address of the API', () => {
     { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
     { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
     { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
-    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 5 migrations. Run `bun run db:migrate` before the API.'] },
+    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 6 migrations. Run `bun run db:migrate` before the API.'] },
   ];
 
   for (const { name, variables, error, bareDatabase } of REFUSALS) {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { storableText } from '../research/evidence/index';
 import type { Id } from '../research/runs/index';
 import type { ProviderErrorInfo } from './errors';
 import { isCount, type Charge, type ReservationAmounts, type TokenUsage } from './usage';
@@ -70,6 +72,8 @@ export type AttemptOutcome =
       readonly endedAtMs: number;
       readonly usage?: Readonly<TokenUsage>;
       readonly charge: Readonly<Charge>;
+      /** The request and the answer of the call. The ledger keeps the answer for a call with the same request in the same task. */
+      readonly response?: { readonly request: unknown; readonly value: unknown };
     }
   | {
       readonly status: 'failed';
@@ -79,6 +83,58 @@ export type AttemptOutcome =
       readonly charge: Readonly<Charge>;
     };
 
+/** What names one logical call of an adapter: the adapter, its operation and its request. */
+export interface ResponseRequest {
+  readonly provider: string;
+  readonly operation: ProviderOperation;
+  /** The request of the call, when the adapter states it. A call with another request is another logical call. */
+  readonly request?: unknown;
+}
+
+/**
+ * The answer of a logical call that the ledger keeps. `value` is the `value` of the answer of the adapter, as JSON.
+ * `answeredAtMs` is the time at which the attempt that made the answer ended.
+ */
+export interface StoredResponse<T = unknown> {
+  readonly attemptId: Id;
+  readonly answeredAtMs: number;
+  readonly value: T;
+}
+
+/**
+ * `value` as the text of JSON. Each object is a plain object with its members in the order of their names, and each
+ * text that a store cannot keep is the text that it keeps. The result is `undefined` when `value` is not a value of
+ * JSON, for example an object of a class.
+ */
+export function storableJson(value: unknown): string | undefined {
+  const copy = (item: unknown): unknown => {
+    if (typeof item === 'string') return storableText(item);
+    if (item === null || typeof item !== 'object') return item;
+    if (Array.isArray(item)) return item.map(copy);
+    const prototype = Object.getPrototypeOf(item);
+    if (prototype !== Object.prototype && prototype !== null) throw new TypeError('The value has an object that is not a plain object.');
+    const record = item as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((name) => [name, copy(record[name])]));
+  };
+  try {
+    return JSON.stringify(copy(value));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The key of one logical call in a task: the SHA-256 of the adapter, of its operation and of its request. A repeated
+ * delivery of the task gives the same key for the same call. The result is `undefined` when the request is not a
+ * value of JSON. That call has no key, and the ledger keeps no response of it.
+ */
+export function responseKeyOf(call: ResponseRequest): string | undefined {
+  const request = storableJson(call.request);
+  return request === undefined
+    ? undefined
+    : createHash('sha256').update(`${call.provider}\n${call.operation}\n${request}`, 'utf8').digest('hex');
+}
+
 /**
  * The provider-attempt ledger. An adapter calls `startAttempt` before it sends a request and `finishAttempt` after
  * the call. The ledger does not schedule, admit or retry a call.
@@ -86,13 +142,23 @@ export type AttemptOutcome =
 export interface ProviderAttemptLedger {
   /** Records the attempt and its reservation. It resolves when the record is durable. */
   startAttempt(input: AttemptStart): Promise<ProviderAttempt>;
-  /** Records the outcome and the usage of an attempt that is pending. */
+  /**
+   * Records the outcome and the usage of an attempt that is pending. With `response`, the ledger keeps the answer
+   * in the same transaction: a call with the same request in the same task gets that answer. The first answer wins.
+   */
   finishAttempt(id: Id, outcome: AttemptOutcome): Promise<ProviderAttempt>;
   getAttempt(id: Id): Promise<ProviderAttempt | null>;
   /** The attempts of one run, in the order in which they started. */
   listAttempts(runId: Id): Promise<ProviderAttempt[]>;
   /** The usage of one run. */
   summarize(runId: Id): Promise<UsageSummary>;
+  /** The answer that the ledger kept for one logical call of a task, or `null`. */
+  findResponse?<T>(request: ResponseRequest & { readonly runId: Id; readonly taskId: Id }): Promise<StoredResponse<T> | null>;
+  /**
+   * Ends the reservation of the budget of a call that made no attempt, because the ledger answered it from a stored
+   * response. A rejection changes no result of the call.
+   */
+  releaseReservation?(runId: Id, reservationId: Id): Promise<void>;
 };
 
 /**
@@ -215,10 +281,15 @@ function requireCounts(amounts: object, where: string, members: readonly string[
 const RESERVATION_MEMBERS = ['costMicroUsd', 'requests', 'inputTokens', 'outputTokens'] as const;
 const USAGE_MEMBERS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'reasoningTokens'] as const;
 
+function responseId(runId: Id, taskId: Id, key: string): string {
+  return `${runId}\n${taskId}\n${key}`;
+}
+
 /** The ledger of one process. Tests, fixture mode and the domain tests use it. A restart loses its records. */
 export class InMemoryProviderAttemptLedger implements ProviderAttemptLedger {
   private readonly attempts = new Map<Id, ProviderAttempt>();
   private readonly idsByRun = new Map<Id, Id[]>();
+  private readonly responses = new Map<string, StoredResponse>();
   private sequence = 0;
 
   async startAttempt(input: AttemptStart): Promise<ProviderAttempt> {
@@ -259,7 +330,25 @@ export class InMemoryProviderAttemptLedger implements ProviderAttemptLedger {
       durationMs: Math.max(0, outcome.endedAtMs - attempt.startedAtMs),
     });
     this.attempts.set(id, settled);
+    if (outcome.status === 'succeeded' && outcome.response !== undefined) this.keepResponse(settled, outcome.endedAtMs, outcome.response);
     return settled;
+  }
+
+  /** Keeps the answer as JSON, as a store keeps it. The first answer of a request in a task is the one that stays. */
+  private keepResponse(attempt: ProviderAttempt, answeredAtMs: number, response: { readonly request: unknown; readonly value: unknown }): void {
+    const key = responseKeyOf({ provider: attempt.provider, operation: attempt.operation, request: response.request });
+    const answer = key === undefined ? undefined : storableJson(response.value);
+    if (key === undefined || answer === undefined) return;
+    const id = responseId(attempt.runId, attempt.taskId, key);
+    if (!this.responses.has(id)) {
+      this.responses.set(id, freezeRecord({ attemptId: attempt.id, answeredAtMs, value: JSON.parse(answer) }));
+    }
+  }
+
+  async findResponse<T>(request: ResponseRequest & { readonly runId: Id; readonly taskId: Id }): Promise<StoredResponse<T> | null> {
+    const key = responseKeyOf(request);
+    const stored = key === undefined ? undefined : this.responses.get(responseId(request.runId, request.taskId, key));
+    return (stored as StoredResponse<T> | undefined) ?? null;
   }
 
   async getAttempt(id: Id): Promise<ProviderAttempt | null> {

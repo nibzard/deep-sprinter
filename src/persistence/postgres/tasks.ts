@@ -133,9 +133,43 @@ export class TasksRepository {
     return result.rows.map((row) => taskOf(row, row.run_id));
   }
 
+  /**
+   * The intended tasks of all the runs, the oldest first. The first step of the reconciler reads them in a page of
+   * their own, so records that are queued or running do not hide an intent that waits for its queue.
+   */
+  async listIntended(options: { limit?: number } = {}): Promise<StoredTask[]> {
+    const result = await this.store.query<TaskRow>(
+      `select t.id, t.task_type, t.task_key, t.attempt, t.state, t.queue_name, t.absurd_task_id, t.input, t.result, t.error,
+         t.result_seq, t.created_at, t.updated_at, t.started_at, t.completed_at, t.run_id
+       from research_run_tasks t join research_runs r on r.id = t.run_id
+       where t.state = 'intended' and ${OWNED_RUN}
+       order by t.created_at, t.id limit $2`,
+      [this.store.owner, Math.min(Math.max(1, options.limit ?? DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)],
+    );
+    return result.rows.map((row) => taskOf(row, row.run_id));
+  }
+
   /** Records that the queue has the task. The dispatcher calls it after it spawns the Absurd task. */
   async markDispatched(runId: Id, taskKey: string, dispatch: { queueName: string; absurdTaskId: string }): Promise<StoredTask> {
-    return this.change(runId, taskKey, NOT_STARTED, async (tx) => {
+    return (await this.recordDispatch(runId, taskKey, dispatch)).task;
+  }
+
+  /**
+   * Records that the queue has the task, and states whether the store wrote. A record that is queued and names that
+   * dispatch already changes nothing: two dispatchers that spawn a task at the same time get the same Absurd task, and
+   * the second call gives the stored record.
+   */
+  async recordDispatch(
+    runId: Id,
+    taskKey: string,
+    dispatch: { queueName: string; absurdTaskId: string },
+  ): Promise<{ task: StoredTask; changed: boolean }> {
+    let changed = true;
+    const task = await this.change(runId, taskKey, NOT_STARTED, async (tx, current) => {
+      if (current.state === 'queued' && current.queue_name === dispatch.queueName && current.absurd_task_id === dispatch.absurdTaskId) {
+        changed = false;
+        return current;
+      }
       const result = await tx.query<TaskRow>(
         `update research_run_tasks set state = 'queued', queue_name = $4, absurd_task_id = $5, updated_at = clock_timestamp()
          where run_id = $2 and task_key = $3 and ${OWNED}
@@ -144,6 +178,7 @@ export class TasksRepository {
       );
       return result.rows[0];
     });
+    return { task, changed };
   }
 
   /** Records that a worker started the task. A worker that starts the task again after a crash changes nothing. */
@@ -219,7 +254,7 @@ export class TasksRepository {
     runId: Id,
     taskKey: string,
     states: readonly TaskState[],
-    write: (tx: PostgresStore) => Promise<TaskRow | undefined>,
+    write: (tx: PostgresStore, current: TaskRow) => Promise<TaskRow | undefined>,
   ): Promise<StoredTask> {
     return this.store.transaction(async (tx) => {
       // The run row comes first, as in each writer of a run. `complete` changes the run row, and a deletion of the run
@@ -237,7 +272,7 @@ export class TasksRepository {
           `The task "${taskKey}" of run "${runId}" has the state "${current.state}". This change needs the state ${states.join(' or ')}.`,
         );
       }
-      const row = await write(tx);
+      const row = await write(tx, current);
       if (row === undefined) throw notFound(runId);
       return taskOf(row, runId);
     });

@@ -789,10 +789,14 @@ describe('the research model of Cerebras', () => {
     });
 
     test('each role of the table sends its effort and its limit through complete, with the operation of its row', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       answers(...TABLE.map(() => completion('{"value":"ok"}')));
       const { model, ledger } = cerebras();
       for (const [role] of TABLE) {
-        await model.complete({ role, ...PROBE_REQUEST, accept: ACCEPT }, context());
+        await model.complete({ role, ...PROBE_REQUEST, accept: ACCEPT }, own());
       }
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts.map((attempt) => attempt.operation)).toEqual(TABLE.map(([, , , operation]) => operation));
@@ -936,15 +940,19 @@ describe('the research model of Cerebras', () => {
     });
 
     test('the measured configuration asks for a stream with the usage, and a configuration without a stream sends no member of a stream', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       answers(completion(JSON.stringify(ANALYSIS_ANSWER)));
       recorded('chat-stream');
       const { model, ledger } = cerebras();
       // The server can answer an answer that is not a stream, and the adapter reads it.
-      await model.analyze(ANALYSIS_INPUT, context());
+      await model.analyze(ANALYSIS_INPUT, own());
       const body = bodyOf(0);
       expect([body.stream, body.stream_options]).toEqual([true, { include_usage: true }]);
       // The server answers a stream, and the adapter reads it.
-      expect(await model.analyze(ANALYSIS_INPUT, context())).toEqual({
+      expect(await model.analyze(ANALYSIS_INPUT, own())).toEqual({
         followUpQueries: ['headway adherence transit'],
         notes: 'The context has one measure and no limit.',
       });
@@ -953,7 +961,7 @@ describe('the research model of Cerebras', () => {
       sent.length = 0;
       answers(completion(JSON.stringify(ANALYSIS_ANSWER)));
       const plain = cerebras({ configuration: { stream: false } });
-      await plain.model.analyze(ANALYSIS_INPUT, context());
+      await plain.model.analyze(ANALYSIS_INPUT, own());
       const plainBody = bodyOf(0);
       expect(Object.keys(plainBody).sort()).toEqual(
         ['max_completion_tokens', 'messages', 'model', 'reasoning_effort', 'response_format', 'temperature'],
@@ -1166,6 +1174,10 @@ describe('the research model of Cerebras', () => {
     });
 
     test('an answer with no finish reason, or with another one, is incomplete', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const filtered = completion('{}', { finishReason: 'content_filter' });
       answers(
         completion('', { finishReason: null }),
@@ -1175,14 +1187,14 @@ describe('the research model of Cerebras', () => {
       );
       const { model, ledger } = cerebras();
       // The first answer states no finish reason. Its repair gives a complete answer.
-      expect(await model.analyze(ANALYSIS_INPUT, context())).toEqual(ANALYSIS_ANSWER);
+      expect(await model.analyze(ANALYSIS_INPUT, own())).toEqual(ANALYSIS_ANSWER);
       const attempts = await ledger.listAttempts(RUN_ID);
       expect(attempts[0]?.error?.detail).toBe(INCOMPLETE_ANSWER);
       expect(attempts[0]?.error?.message).toContain('stated no finish reason');
       expect(messagesOf(1).map((message) => message.role)).toEqual(['system', 'user', 'user']);
       expect(messagesOf(1)[2]?.content).toContain('ended before it was complete');
       // Another finish reason than "stop" is incomplete also when the JSON has the form that was asked for.
-      const error = await rejectionOf(() => model.analyze(ANALYSIS_INPUT, context()));
+      const error = await rejectionOf(() => model.analyze(ANALYSIS_INPUT, own()));
       expect([error.code, error.detail, error.message]).toEqual([
         'invalid_response',
         INCOMPLETE_ANSWER,
@@ -1481,6 +1493,10 @@ describe('the research model of Cerebras', () => {
     });
 
     test('an assumption with another form, or above the bound of the ledger, gets one repair', async () => {
+      // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+      // of this test are separate logical calls, so each has its own task.
+      let ownTask = 0;
+      const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
       const good = { ...PLAN_ANSWER, assumptions: ASSUMPTIONS };
       // The answer, and the member with the defect.
       const wrong: readonly [Record<string, unknown>, string][] = [
@@ -1501,7 +1517,7 @@ describe('the research model of Cerebras', () => {
         sent.length = 0;
         answers(completion(JSON.stringify(answer)), completion(JSON.stringify(good)));
         const { model, ledger } = cerebras();
-        expect(await model.plan(AMBIGUOUS_QUESTION, context())).toStrictEqual(AMBIGUOUS_PLAN);
+        expect(await model.plan(AMBIGUOUS_QUESTION, own())).toStrictEqual(AMBIGUOUS_PLAN);
         expect(sent).toHaveLength(2);
         const [failed] = await ledger.listAttempts(RUN_ID);
         expect([failed?.status, failed?.error?.code, failed?.error?.detail]).toEqual(['failed', 'invalid_response', detail]);
@@ -1517,11 +1533,11 @@ describe('the research model of Cerebras', () => {
       const atLimit = { ...PLAN_ANSWER, assumptions: [{ id: 'i'.repeat(CONTRACT_LIMITS.idChars), text: 't'.repeat(CONTRACT_LIMITS.topicChars) }] };
       answers(completion(JSON.stringify(atLimit)));
       const { model } = cerebras();
-      expect((await model.plan(AMBIGUOUS_QUESTION, context())).assumptions).toEqual(atLimit.assumptions);
+      expect((await model.plan(AMBIGUOUS_QUESTION, own())).assumptions).toEqual(atLimit.assumptions);
       expect(sent).toHaveLength(1);
       // A member that the contract does not name is dropped, as in each other schema of an answer. It is no defect.
       answers(completion(JSON.stringify({ ...PLAN_ANSWER, assumptions: [{ id: 'asm-language', text: 'A sentence.', rank: 1 }] })));
-      expect(await model.plan(AMBIGUOUS_QUESTION, context())).toStrictEqual({ ...AMBIGUOUS_PLAN, assumptions: [{ id: 'asm-language', text: 'A sentence.' }] });
+      expect(await model.plan(AMBIGUOUS_QUESTION, own())).toStrictEqual({ ...AMBIGUOUS_PLAN, assumptions: [{ id: 'asm-language', text: 'A sentence.' }] });
       expect(sent).toHaveLength(2);
     });
 
@@ -1834,6 +1850,10 @@ describe('the codes of an HTTP status', () => {
   });
 
   test('the adapter reads its clock only for the header retry-after of an answer that is not a success', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     let reads = 0;
     const now = (): number => {
       reads += 1;
@@ -1843,11 +1863,11 @@ describe('the codes of an HTTP status', () => {
     reply(503, { message: 'Later.' });
     reply(503, { message: 'Later.' }, { 'retry-after': '5' });
     const { model } = cerebras({ now });
-    await model.plan(QUESTION, context());
+    await model.plan(QUESTION, own());
     const readsOfSuccess = reads;
-    await rejectionOf(() => model.plan(QUESTION, context()));
+    await rejectionOf(() => model.plan(QUESTION, own()));
     const readsWithoutHeader = reads;
-    const error = await rejectionOf(() => model.plan(QUESTION, context()));
+    const error = await rejectionOf(() => model.plan(QUESTION, own()));
     // The caller of the ledger reads the clock in each path as often as in the other. The adapter adds no read
     // without the header `retry-after`, and one read with it.
     expect(readsOfSuccess).toBeGreaterThan(0);
@@ -2119,6 +2139,10 @@ describe('the attempt ledger', () => {
   });
 
   test('a usage that states no token count gives no usage, and a usage of zero gives a charge of zero', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     answers(
       completion('{"followUpQueries":[],"notes":"None."}', { usage: { prompt_tokens_details: { cached_tokens: 3 } } }),
       completion('{"followUpQueries":[],"notes":"None."}', {
@@ -2127,9 +2151,9 @@ describe('the attempt ledger', () => {
       completion('{"followUpQueries":[],"notes":"None."}', { usage: { prompt_tokens: 5 } }),
     );
     const { model, ledger } = cerebras();
-    await model.analyze(ANALYSIS_INPUT, context());
-    await model.analyze(ANALYSIS_INPUT, context());
-    await model.analyze(ANALYSIS_INPUT, context());
+    await model.analyze(ANALYSIS_INPUT, own());
+    await model.analyze(ANALYSIS_INPUT, own());
+    await model.analyze(ANALYSIS_INPUT, own());
     const attempts = await ledger.listAttempts(RUN_ID);
     expect(attempts.map((attempt) => attempt.usage)).toEqual([
       undefined,

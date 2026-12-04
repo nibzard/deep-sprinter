@@ -1778,6 +1778,10 @@ describe('the boundary of the adapter', () => {
   });
 
   test('a strength at the threshold makes the decision certain, and a rating needs a score and a concentration', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     answers(
       envelope({ entailed: noul(0.7) }),
       envelope({ entailed: noul(0.3) }),
@@ -1787,13 +1791,13 @@ describe('the boundary of the adapter', () => {
       envelope({ rating: { type: 'score', score: 2 } }),
     );
     const { provider } = jev();
-    const citationDecision = async (): Promise<Decision> => (await provider.checkCitation(CITATION, context())).decision;
+    const citationDecision = async (): Promise<Decision> => (await provider.checkCitation(CITATION, own())).decision;
     expect([await citationDecision(), await citationDecision()]).toEqual([
       { label: 'entailed', score: 0.7 },
       { label: 'not_entailed', score: 0.7 },
     ]);
-    expect((await provider.judgeClaim(PAIR, context())).relation.decision).toEqual({ label: 'supports', score: 0.7 });
-    expect([(await provider.score(RATING, context())), (await provider.score(RATING, context())), (await provider.score(RATING, context()))]).toEqual([
+    expect((await provider.judgeClaim(PAIR, own())).relation.decision).toEqual({ label: 'supports', score: 0.7 });
+    expect([(await provider.score(RATING, own())), (await provider.score(RATING, own())), (await provider.score(RATING, own()))]).toEqual([
       { label: 'score', score: 0.5 },
       { label: 'score', score: 0.5, uncertain: true },
       { label: 'score', score: 0.5, uncertain: true },
@@ -1818,6 +1822,10 @@ describe('the boundary of the adapter', () => {
   });
 
   test('screenAnswer sends a pivotal answer with an uncertain judgment to the research model: the decision provider is not that model', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     answers(
       envelope({ relevance: noul(0.6), correctness: noul(0.6) }),
       envelope({ relevance: noul(0.9), correctness: noul(0.6) }),
@@ -1825,7 +1833,7 @@ describe('the boundary of the adapter', () => {
     );
     const { provider } = jev();
     const screening = async () => {
-      const { relevance, correctness, escalation } = await provider.screenAnswer(SCREEN, context());
+      const { relevance, correctness, escalation } = await provider.screenAnswer(SCREEN, own());
       return { relevance, correctness, escalation };
     };
     expect([await screening(), await screening(), await screening()]).toEqual([
@@ -2088,6 +2096,10 @@ describe('the boundary of the adapter', () => {
 
 describe('thresholds by model version and by decision type (spec.md §5.2)', () => {
   test('a response of another model than the version of the calibration gives uncertain judgments that keep their strength', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     const OTHER_VERSION = 'jev-1.15.0';
     answers(
       envelope(INTENT_ANSWERS, { model: OTHER_VERSION }),
@@ -2098,24 +2110,24 @@ describe('thresholds by model version and by decision type (spec.md §5.2)', () 
       envelope({ entailed: noul(0.98) }, { model: MODEL }),
     );
     const { provider } = jev();
-    const intent = await provider.classifyIntent({ question: QUESTION }, context());
+    const intent = await provider.classifyIntent({ question: QUESTION }, own());
     expect([intent.model, decisionsOf(intent)]).toEqual([OTHER_VERSION, [['lookup', true], ['simple', true], ['search_fast', true]]]);
     expect([intent.intent.decision, intent.complexity.decision, intent.route.decision]).toEqual([
       { label: 'lookup', score: 0.86, uncertain: true },
       { label: 'simple', score: 0.78, uncertain: true },
       { label: 'search_fast', score: 0.9, uncertain: true },
     ]);
-    const source = await provider.judgeSource(SOURCE, context());
+    const source = await provider.judgeSource(SOURCE, own());
     expect([source.model, source.relevance.decision, source.primarySource.decision]).toEqual([
       OTHER_VERSION,
       { label: 'yes', score: 0.96, uncertain: true },
       { label: 'yes', score: 0.9, uncertain: true },
     ]);
     const uncertainCitation: CitationCheck = { source: 'decision_provider', model: OTHER_VERSION, decision: { label: 'entailed', score: 0.98, uncertain: true }, probability: 0.98 };
-    expect(await provider.checkCitation(CITATION, context())).toEqual(uncertainCitation);
+    expect(await provider.checkCitation(CITATION, own())).toEqual(uncertainCitation);
     // A decision of the port states no model. It is uncertain, and it keeps its strength.
-    expect(await provider.score(RATING, context())).toEqual({ label: 'score', score: 1, uncertain: true });
-    expect(await provider.checkCitation(CITATION, context())).toEqual({ ...uncertainCitation, model: MODEL });
+    expect(await provider.score(RATING, own())).toEqual({ label: 'score', score: 1, uncertain: true });
+    expect(await provider.checkCitation(CITATION, own())).toEqual({ ...uncertainCitation, model: MODEL });
   });
 
   test('each decision type has its own threshold, and the calibration of one type leaves the other types alone', async () => {
@@ -2190,6 +2202,10 @@ describe('thresholds by model version and by decision type (spec.md §5.2)', () 
   });
 
   test('the model of the response selects the thresholds also when the request names the version itself', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     const OTHER_VERSION = 'jev-1.15.0';
     answers(envelope({ entailed: noul(0.9) }, { model: OTHER_VERSION }), envelope({ entailed: noul(0.9) }));
     // A deployment can request the version and not the alias. The calibration then names the version as its model.
@@ -2197,9 +2213,9 @@ describe('thresholds by model version and by decision type (spec.md §5.2)', () 
       configuration: { model: VERSION },
       calibration: calibration({ citation_entailment: 0.6 }, { modelId: VERSION }),
     });
-    const otherModel = await provider.checkCitation(CITATION, context());
+    const otherModel = await provider.checkCitation(CITATION, own());
     expect([bodyOf(0).model, otherModel.decision]).toEqual([VERSION, { label: 'entailed', score: 0.9, uncertain: true }]);
-    expect((await provider.checkCitation(CITATION, context())).decision).toEqual({ label: 'entailed', score: 0.9 });
+    expect((await provider.checkCitation(CITATION, own())).decision).toEqual({ label: 'entailed', score: 0.9 });
   });
 
   test('thresholdOf gives the threshold of one type only for the model version of the calibration', () => {
@@ -2488,12 +2504,16 @@ describe('time limits', () => {
   });
 
   test('the limit of a call is the shorter of the limit of the configuration and the time to the deadline of the stage', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
+    // of this test are separate logical calls, so each has its own task.
+    let ownTask = 0;
+    const own = (overrides: Partial<CallContext> = {}): CallContext => context({ taskId: `task_of_the_test_${++ownTask}`, ...overrides });
     answers(envelope({ entailed: noul(0.93) }), envelope({ entailed: noul(0.93) }));
     const { provider, ledger } = jev();
-    await provider.checkCitation(CITATION, context());
+    await provider.checkCitation(CITATION, own());
     // The default limit is the one that the measurement stated: 4,000 ms.
     expect(((await ledger.listAttempts(RUN_ID))[0]?.timeoutMs)).toBe(ANSWER_MS);
-    await provider.checkCitation(CITATION, context({ deadlineMs: NOW_MS + 40 }));
+    await provider.checkCitation(CITATION, own({ deadlineMs: NOW_MS + 40 }));
     expect(((await ledger.listAttempts(RUN_ID))[1]?.timeoutMs)).toBe(40);
   });
 

@@ -1318,12 +1318,14 @@ describe('the composition root of the worker process', () => {
     // The limit of the run permits two searches.
     const run = await newRun({ harness: { type: 'massively_parallel', researchDeadlineMs: 30_000, maxSearchRequests: 2 } });
     await service.advanceRun(run.id, { to: 'researching' });
-    const request = { query: 'search pricing' };
-    for (let search = 0; search < 2; search += 1) {
+    // Each search has its own request. A search that repeats the request of an earlier call of the task gets the
+    // stored answer of that call, and the budget admits no call for it.
+    const [first, second, third] = [{ query: 'search pricing' }, { query: 'token pricing' }, { query: 'cost model' }];
+    for (const request of [first, second]) {
       expect((await worker.providers.retrieval.retrieve(request, callContext(run.id))).refusedBy).not.toBe('budget');
     }
     // The third search makes no call. The budget of the run refuses it before its request.
-    expect(await worker.providers.retrieval.retrieve(request, callContext(run.id))).toMatchObject({ results: [], refusedBy: 'budget' });
+    expect(await worker.providers.retrieval.retrieve(third, callContext(run.id))).toMatchObject({ results: [], refusedBy: 'budget' });
     // The ledger has the two searches. Each row is the reservation of the budget that its call claimed.
     const searches = await admin.query<{ status: string; budget_claimed: boolean }>(
       'select status, budget_claimed from provider_attempts where run_id = $1 and operation = $2 order by start_seq',
