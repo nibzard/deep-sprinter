@@ -44,6 +44,20 @@ A test of `testing/pg.test.ts` can end at its limit, for example when the disk s
 - The same hook gives the file a cluster that answers. When the cluster of the file does not accept a connection and answer one statement in 2 seconds, the hook starts a new cluster with a new name. The hook `afterAll` closes each replaced cluster. With `TEST_DATABASE_URL`, the hook does not test the server, because only a child process of the file stops on that signal.
 - Each client of `pg` in the helper has a listener for `error`: `clientWithErrorListener` in `testing/pg.ts`. When the server ends a connection, `pg` gives an error to the statement that runs, and the client emits the same error. Without a listener, Bun fails the test that runs at that moment.
 
+### A temporary directory of a test file
+
+Bun 1.4.4 can exit before the body of a test ends: at the limit of a test, or with `bun test --bail`, which runs no hook `afterAll`. Then the code that removes a temporary directory of the test does not run. `testing/scratch.ts` makes each temporary directory of a test file with `createScratch(LABEL)`, and three rules remove the directory:
+
+- `removeScratch` when the code of the test runs.
+- The supervisor `testing/scratch-supervisor.ts` when Bun exited. `createScratch` starts one supervisor for each test file before the first directory, because each test file has its own module registry. The helper gives the supervisor the directory through a channel of IPC before the directory exists, and it makes the directory after the answer. The supervisor removes each directory at the end of that channel, and that end comes when Bun exited. The supervisor ignores SIGINT, SIGTERM and SIGHUP: Bun sends SIGTERM at the limit of a test, and the other tests of the file need their directories. One idle supervisor needs about 20 MB of memory.
+- The cleanup file of Looper when each process died at once. `createScratch` adds one block to `LOOPER_RESOURCE_CLEANUP_FILE` before the directory exists.
+
+The name of a directory is `<LOOPER_RESOURCE_PREFIX>_<label>-` and 12 hexadecimal characters. The supervisor removes a directory only when its name has the prefix of its operation.
+
+`removeTree` in `testing/scratch.ts` removes a directory again until the directory is gone. In Bun 1.4.4, `rmSync` with `recursive` and `force` stops at the first entry that another process removed, and it gives no error. On 2026-12-04, one `rmSync` left the directory in 300 of 300 collisions with `rm -rf` on the machine of the development, and the loop left no directory.
+
+`interruptedScratch` in `testing/scratch-check.ts` checks one test file. It runs `testing/scratch-fixture.ts` in a second process of Bun. It ends that process before the code of the test removes the directories: with `bun test --bail`, at the limit of a test, or with SIGKILL. The result has the directories and the processes of the run that are still there. Each test file that uses `createScratch` needs its own check, because the rules act in the process of that file. The test file `testing/scratch.test.ts` checks the rules. Each test file also has a hook `afterAll` at its end: `leftScratch()` in `testing/scratch.ts` gives the directories that the run made and did not remove, and the list must be empty.
+
 ## Protocol
 
 The tables with the prefix `spike_` hold the application state. `spike_runs` holds the status, the reconciliation cursor and the wake generation.

@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pg, { type Pool } from 'pg';
 import {
@@ -85,6 +84,8 @@ import {
 } from '../src/persistence/index';
 import { insertForRun } from '../src/persistence/postgres/internal';
 import { createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch } from '../spikes/absurd-coordinator/testing/scratch';
 import { runEventFixtures } from './fixtures/contracts';
 
 // Each test of this file runs on a private PostgreSQL database. The name of the database starts with the resource
@@ -111,6 +112,8 @@ const SETUP = 180_000;
  */
 const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
 const OWNER = 'owner_alice';
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
@@ -1036,7 +1039,7 @@ describe('the migration runner', () => {
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
   // `drop database` at `close`.
   it('a directory gives the migrations in the order of the names, and two files with one number are an error', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ds-migrations-'));
+    const directory = await createScratch('migrations');
     const order = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_order' });
     const orderPool = new pg.Pool({ connectionString: order.url, max: 2 });
     try {
@@ -1059,7 +1062,7 @@ describe('the migration runner', () => {
     } finally {
       await orderPool.end();
       await order.close();
-      await rm(directory, { recursive: true, force: true });
+      await removeScratch(directory);
     }
   }, READY_MS + limitFor(3));
 
@@ -4576,4 +4579,26 @@ describe('the adapter of the service port', () => {
     expect(dossier?.verdicts[0]?.judgment.probabilities).toEqual(probabilities);
     expect((await refusal(() => service.recordVerdicts(id, { taskKey: 'verification:2', verdicts }))).code).toBe('dossier_frozen');
   });
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('a test that ends at its limit leaves no scratch directory of the file', async () => {
+    // The block finally of the test removes the directory. Bun exits at the limit of a test, before that block runs.
+    const run = await interruptedScratch({ shape: 'body', ends: 'limit', labels: ['migrations'] });
+    expect(run.output).toContain('this test timed out after');
+    expect(run.made).toHaveLength(1);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// Each test of this file removes its scratch directory before it ends.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });
