@@ -89,6 +89,13 @@ const SLOW_CLOCK = 8;
 const HELD_MS = 500;
 
 /**
+ * The time that a fake `initdb` waits for the handler of SIGTERM of the supervisor before it sends that signal.
+ * A process of Bun installs its handlers about 10 milliseconds after its start when the machine has no load, and
+ * later under a load. The wait ends also when no handler came, so a supervisor without the handler gets the signal.
+ */
+const HANDLER_WAIT_MS = 10_000;
+
+/**
  * The time limit of a test or of a hook with `statements` statements which create or drop a database.
  *
  * A long duration of one of these tests comes from a stall of the disk of the worker machine, and not from a
@@ -1349,6 +1356,19 @@ for file in /proc/[0-9]*/cmdline; do
 done
 `;
 
+/**
+ * Lines for a script of a fake `initdb`. `catches_sigterm <pid>` is true when the process catches SIGTERM. The
+ * mask `SigCgt` in `/proc/<pid>/status` has the bit 14 for that signal, from the moment that its handler is there.
+ */
+const CATCHES_SIGTERM = `catches_sigterm() {
+  local name mask
+  while read -r name mask; do
+    if [ "$name" = SigCgt: ]; then [ $(( (0x$mask >> 14) & 1 )) = 1 ] && return 0; return 1; fi
+  done 2> /dev/null < "/proc/$1/status"
+  return 1
+}
+`;
+
 /** An `initdb` that counts the supervisors of its cluster for up to 2 seconds, and then fails. `record` gets 1 when one runs, and 0 when none runs. */
 function initdbThatCountsSupervisors(record: string): string {
   return `#!/usr/bin/env bash
@@ -1363,8 +1383,12 @@ exit 1
 `;
 }
 
-/** An `initdb` that makes the directory of the data and sends SIGTERM to the supervisor of its cluster. It ends when the supervisor ended. */
-function initdbThatStopsSupervisor(): string {
+/**
+ * An `initdb` that makes the directory of the data and sends SIGTERM to the supervisor of its cluster. It ends when
+ * the supervisor ended. It sends the signal only when the supervisor catches SIGTERM, or when no handler came in
+ * `HANDLER_WAIT_MS`. `record` gets `handler` in the first case and `none` in the second.
+ */
+function initdbThatStopsSupervisor(record: string): string {
   return `#!/usr/bin/env bash
 mkdir -p -- "$2"
 for attempt in $(seq 1 100); do
@@ -1373,6 +1397,14 @@ for attempt in $(seq 1 100); do
   sleep 0.02
 done
 [ -z "$supervisor_pid" ] && exit 0
+${CATCHES_SIGTERM}
+# The supervisor catches SIGTERM only after its handlers are there. The signal comes after that moment.
+caught=
+for attempt in $(seq 1 $(( ${HANDLER_WAIT_MS} / 10 ))); do
+  if catches_sigterm "$supervisor_pid"; then caught=1; break; fi
+  sleep 0.01
+done
+if [ -n "$caught" ]; then echo handler > ${sh(record)}; else echo none > ${sh(record)}; fi
 kill -TERM "$supervisor_pid"
 # A process that ended has an empty command line.
 for attempt in $(seq 1 100); do
@@ -1716,15 +1748,24 @@ afterAll(() => {
 
   // Bun sends SIGTERM at the limit of a test. When the signal ends the supervisor before the helper sends the start of
   // the postmaster, the supervisor cannot remove the directory of the cluster. Its exit status says so.
+  //
+  // The supervisor has its handler for SIGTERM only after its first statements. A signal that comes before that
+  // moment ends the supervisor by the default action, and the helper reports the signal and not the exit status.
+  // On 2026-12-03, the supervisor had its handlers 7.8 to 14.6 milliseconds after `fork` with no load, and 11.1 to
+  // 207.9 milliseconds with 64 busy processes on 8 cores. So the `initdb` waits for the handler before it sends the
+  // signal. A supervisor without the handler comes to the end of the wait, and the record says so.
   test("when the supervisor gets a request to stop before the postmaster starts, the helper reports a cluster that does not start and removes its directory", async () => {
-    await withScratch((scratch) =>
-      withFakeCluster(scratch, { initdb: initdbThatStopsSupervisor() }, async (_bin, root) => {
+    await withScratch(async (scratch) => {
+      const record = join(scratch, "handler");
+      await withFakeCluster(scratch, { initdb: initdbThatStopsSupervisor(record) }, async (_bin, root) => {
         const outcome = await attempt({ suffix: "signal", readyTimeoutMs: 200 });
+        // The `initdb` sent the signal after the handler of the supervisor was there.
+        expect(readFileSync(record, "utf8")).toBe("handler\n");
         expect(outcome).toBeInstanceOf(Error);
         expect((outcome as Error).message).toContain("The throwaway PostgreSQL cluster does not start. PostgreSQL supervisor stopped with exit status 1.");
         expect(readdirSync(root)).toEqual([]);
-      }),
-    );
+      });
+    });
   }, SLOW);
 
   test("when initdb fails, the helper removes its directory and the error has the reason", async () => {
