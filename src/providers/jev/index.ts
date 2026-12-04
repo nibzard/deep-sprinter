@@ -89,6 +89,8 @@ export {
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
   UNCALIBRATED_JEV_THRESHOLDS,
+  jevCalibrationOf,
+  selectedJevModel,
   thresholdOf,
   type JevConfiguration,
 } from './contract';

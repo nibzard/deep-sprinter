@@ -103,7 +103,10 @@ The API reads its key from `DEEP_SPRINTER_API_KEY`:
 
 `bun run dev:worker` reads `PROVIDER_MODE`:
 
-- `PROVIDER_MODE=live` is the value in `.env.example`. In the live mode, the worker makes the Cerebras adapter and the Parallel adapter. The worker does not start without `CEREBRAS_API_KEY` and `PARALLEL_API_KEY`. Without the first key, it prints `The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider.` and it ends with the status 1. With the two keys, the worker starts, and its start-up log line is `The worker started in the live mode. Search adapters: parallel.`
+- `PROVIDER_MODE=live` is the value in `.env.example`. In the live mode, the worker makes the Cerebras adapter, the Parallel adapter and the Jev decision adapter. The worker does not start without `CEREBRAS_API_KEY`, `PARALLEL_API_KEY` and `TYPESAFE_API_KEY`. Without the first key, it prints `The worker did not start. ProviderError: CEREBRAS_API_KEY is not set. The live mode of the worker needs the key of the cerebras provider.` and it ends with the status 1. With the three keys, the worker starts, and its start-up log line is `The worker started in the live mode. Search adapters: parallel.`
+- `DECISION_PROVIDER` selects the adapter of the decisions. The worker and the API read it. `jev` is the hosted adapter, and this build makes no other adapter: a different value stops the worker and the API at their start, and the message names the value.
+- `DECISION_MODEL` is optional. Without it, the adapter requests `jev-latest`. The API seals the model into the calibration of each new run, and the worker makes one Jev decision provider for each calibration of its runs. The placeholder `<deployment-selected-model-id>` and an empty value select no model.
+- When Jev does not answer, or when a judgment is not certain, the worker can ask the research model of the run. Each call of that fallback needs a reservation of the budget. In this build, the worker makes no reservation, so the fallback uses its rules only. T049 (round m3) adds the reservations.
 - `PROVIDER_MODE=fixture` starts the worker without a key. Use this mode for development and tests only. The worker refuses `fixture` when `NODE_ENV` is `production`. The start-up log line of the worker has this label: `FIXTURE MODE: stored test fixtures, not live providers`.
 - The first start of a worker on a database makes the five queues of Absurd. `bun run db:migrate` must run before it.
 
@@ -142,7 +145,7 @@ The values in `.env.example` are the values of the presets. The six variables wo
 4. The API seals the limits into each new run. A request can lower a limit with `harness.maxCostUsd`, `harness.maxWallClockMs` or `harness.researchDeadlineMs`. A request cannot raise a limit above the value of the deployment.
 5. The worker enforces the limits of the run. The budget refuses a provider call that needs more spend than the run has left. The research stops at its deadline. A run with no final report at the end of its wall clock fails with the stop reason `deadline`.
 
-The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_PROVIDER`, `DECISION_MODEL`, `TYPESAFE_API_KEY` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it.
+The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_BASE_URL` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it. The worker and the API read `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment.
 
 ### Start the API, the worker and the web client
 
@@ -194,7 +197,7 @@ The integration tests prove these points:
 - A request to finalize on one run stops its research, and the run writes its report. A request to cancel on another run ends that run.
 - Each response and each event agrees with the OpenAPI document that the API publishes on `/v1/openapi.json`.
 - The stream stays open when a run has no event: the client receives one heartbeat in each interval of 5 seconds.
-- The worker starts in the live mode only with its two keys, and it starts in the fixture mode without a key.
+- The worker starts in the live mode only with its three keys, and it starts in the fixture mode without a key.
 - A deployment that copies `.env.example` as `.env` offers no writer mode `sota`.
 - An install of the packages of production alone runs the migration, the worker and the API (`scripts/production-install.sh`).
 

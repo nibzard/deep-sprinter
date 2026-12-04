@@ -1,32 +1,43 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { BudgetedProviderAttempts } from '../persistence/postgres/run-budget';
 import {
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
+  FIXTURE_DECISION_CALIBRATION,
   FixtureModeRefusedError,
   MEASURED_CEREBRAS_CONFIGURATION,
+  MEASURED_JEV_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
   createCerebrasResearchModel,
   createExaSearchProvider,
   createFixtureProviders,
+  createJevDecisionProvider,
   createLocalCorpusSearchProvider,
   createParallelSearchProvider,
   createRetrievalPolicy,
+  jevCalibrationOf,
+  reportWritersOf,
+  selectedJevModel,
+  withDecisionFallback,
   type CerebrasConfiguration,
+  type DecisionFallback,
   type ExaConfiguration,
+  type JevConfiguration,
   type ParallelConfiguration,
   type PolicyProvider,
   type ProviderAttemptLedger,
+  type ResearchFallback,
   type RetrievalConfiguration,
   type RetrievalPolicy,
   type TextModel,
-  reportWritersOf,
 } from '../providers/index';
 import { isProviderApiKey } from '../providers/http';
-import type { RunPolicy } from '../research/runs/index';
-import type { WorkerProviders } from './jobs';
+import type { CalibrationSettings, RunPolicy } from '../research/runs/index';
+import type { WorkerDecisions } from './decisions';
+import type { DecisionsFor, WorkerProviders } from './jobs';
 import { OPERATIONS_CONFIGURATION } from './settings';
 import { searchBudgetOf } from './search-budget';
 
@@ -34,6 +45,7 @@ import { searchBudgetOf } from './search-budget';
 export type ProviderMode = 'fixture' | 'live';
 
 const CONFIGURE_SITE = { provider: 'worker', operation: 'configure' } as const;
+const JEV = 'jev' as const;
 
 /** The mode that a deployment setting names. Without a value the mode is `live`. */
 export function providerModeOf(value: string | undefined): ProviderMode {
@@ -56,8 +68,8 @@ export function providerModeOf(value: string | undefined): ProviderMode {
  */
 function requiredKey(
   value: string | undefined,
-  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY',
-  provider: 'cerebras' | 'parallel' | 'exa',
+  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY' | 'TYPESAFE_API_KEY',
+  provider: 'cerebras' | 'parallel' | 'exa' | typeof JEV,
 ): string {
   const refused = (message: string): ProviderError =>
     new ProviderError('adapter_error', { provider, operation: 'configure', detail: variable, sent: false, message });
@@ -68,6 +80,22 @@ function requiredKey(
     throw refused(`${variable} is malformed. A key has 1 to 4,096 visible ASCII characters, with no space and no line end. The live mode of the worker needs the key of the ${provider} provider.`);
   }
   return value;
+}
+
+/**
+ * `DECISION_PROVIDER` selects the adapter of the decisions. The worker makes `jev`, the hosted adapter. A value that no
+ * adapter knows stops the process before it reads a task, and the message names the value. An empty value selects `jev`.
+ * The local adapter `structured-decisions` is the work of T066.
+ */
+function decisionProviderOf(value: string | undefined): typeof JEV {
+  const name = value?.trim();
+  if (name === undefined || name === '' || name === JEV) return JEV;
+  throw new ProviderError('adapter_error', {
+    ...CONFIGURE_SITE,
+    detail: 'DECISION_PROVIDER',
+    sent: false,
+    message: `DECISION_PROVIDER is "${name}". The worker makes only "jev".`,
+  });
 }
 
 export interface WorkerProviderOptions {
@@ -91,6 +119,20 @@ export interface WorkerProviderOptions {
   readonly researchProvider?: string;
   /** `RESEARCH_MODEL`. A value that differs from the model of the measured configuration replaces that model. */
   readonly researchModel?: string;
+  /** `DECISION_PROVIDER`. Without a value the worker makes `jev`, and it makes no other decision provider. */
+  readonly decisionProvider?: string;
+  /** `DECISION_MODEL` (live mode). A value replaces the model of the configuration of the decision adapter. */
+  readonly decisionModel?: string;
+  /** The key of the decision provider (live mode): `TYPESAFE_API_KEY`. It goes to no log and to no error. */
+  readonly decisionApiKey?: string;
+  /** A configuration of the decision adapter from the deployment settings. Without it: `MEASURED_JEV_CONFIGURATION`. */
+  readonly jevConfiguration?: JevConfiguration;
+  /**
+   * The hook that reserves the budget of one call that the fallback of the decisions makes to the research model
+   * (`ResearchFallback.reserve`). The fallback makes no reservation of its own. Without the hook, the budget of the
+   * process admits no call, and the fallback uses its rules only.
+   */
+  readonly reserveDecisionFallback?: ResearchFallback['reserve'];
   /** A configuration of the search provider from the deployment settings. Without it: `DOCUMENTED_PARALLEL_CONFIGURATION`. */
   readonly parallelConfiguration?: ParallelConfiguration;
   /** A configuration of the complementary search provider from the deployment settings. Without it: `DOCUMENTED_EXA_CONFIGURATION`. */
@@ -110,7 +152,11 @@ export interface WorkerProviderOptions {
    * controls. Without it, the fixture mode has no text model and the live mode writes with its research model.
    */
   readonly textModels?: { readonly research?: TextModel; readonly frontier?: TextModel };
-  readonly decisions?: WorkerProviders['decisions'];
+  /**
+   * The decisions of each run in place of the decision provider of the process. A test gives a provider that it
+   * controls. With this option the process makes no decision provider, and each run gets this one.
+   */
+  readonly decisions?: WorkerDecisions;
   /**
    * The research model as the second judge of the worker (spec.md §4.5), in place of the research model of the live
    * mode. A test gives a model that it controls. The fixture mode has no research model that answers constrained
@@ -147,9 +193,12 @@ function retrievalOf(
   });
 }
 
-/** The policy of the writers of a process that has one text model: the `default` writer on that model. */
-function writerPolicyOf(provider: string, model: string): RunPolicy {
-  return { writerModes: ['default'], research: { provider, model }, frontier: null, calibration: { providerId: provider, modelId: model, version: '1', thresholds: {} } };
+/**
+ * The policy of the writers of a process that has one text model: the `default` writer on that model. The policy also
+ * seals the calibration of the decision provider of the process into each run.
+ */
+function writerPolicyOf(provider: string, model: string, calibration: CalibrationSettings): RunPolicy {
+  return { writerModes: ['default'], research: { provider, model }, frontier: null, calibration };
 }
 
 /**
@@ -170,11 +219,29 @@ function writerPolicyOf(provider: string, model: string): RunPolicy {
  *   configuration: the function throws `adapter_error` with `sent: false`, as for a missing key.
  * - The result states the policy that made the writers (`writerPolicy`). The service of the process makes the
  *   configuration of its runs with it, so that the writer that the configuration of a run names is a writer of the
- *   process.
+ *   process. The policy also seals the calibration of the decision provider of the process into each run.
+ * - `DECISION_PROVIDER` selects the decision adapter. The worker makes `jev` only, in each mode. A value that it does
+ *   not make throws `adapter_error` with the detail `DECISION_PROVIDER`, and the message names the value.
+ * - The live mode makes its decision provider with `createJevDecisionProvider`, in its fallback (T109; spec.md §5.2,
+ *   §5.4). The adapter gets the ledger, the clock and the client of the process. Admission seals a calibration into each
+ *   run, and the process makes one decision provider for each calibration: `decisionsFor` gives the provider of a
+ *   calibration and makes it at its first call. The adapter validates the calibration, so a calibration of another
+ *   adapter or of another model is an error that names the member. Without `TYPESAFE_API_KEY`, or with a malformed key,
+ *   the start stops as for the other keys. The process makes the provider of the calibration of its own policy at once,
+ *   so that error stops the process before it opens a queue. Without `DECISION_MODEL` and without a configuration of the
+ *   adapter, the calibration is `MEASURED_JEV_CALIBRATION`. `jevCalibrationOf` makes the calibration of another model,
+ *   and the API seals the same calibration into the runs that it admits.
+ * - The fixture mode gives its fixture decision provider to each run, with no fallback. That provider implements
+ *   `DecisionProvider` only, so the rules of the worker make each other decision. Its policy seals the calibration of
+ *   that provider (`FIXTURE_DECISION_CALIBRATION`).
+ * - A caller that states `decisions` gives one decision provider to each run, and the process makes none.
  */
 export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const { mode, ledger, now } = options;
   const budget = 'reserveSearch' in ledger ? searchBudgetOf(ledger, options) : { reserve: () => randomUUID() };
+  // The two blocks are independent: the budget is for the adapters of the search, and this check is for the adapter of
+  // the decisions.
+  decisionProviderOf(options.decisionProvider);
   const fetch = options.fetch === undefined ? {} : { fetch: options.fetch };
   if (mode === 'fixture') {
     // The fixture mode answers with stored test data. The adapter refuses the environment `production` by itself.
@@ -186,14 +253,20 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     // the caller gives writes them, through the same writers as the live mode.
     const textModels = options.textModels ?? {};
     const textPolicy =
-      textModels.research === undefined ? options.writerPolicy : (options.writerPolicy ?? writerPolicyOf(textModels.research.provider, textModels.research.model));
+      textModels.research === undefined
+        ? options.writerPolicy
+        : (options.writerPolicy ?? writerPolicyOf(textModels.research.provider, textModels.research.model, FIXTURE_DECISION_CALIBRATION));
     const writers = textPolicy === undefined ? null : reportWritersOf(textPolicy, textModels);
+    // The fixture decision provider has no fallback, and it answers for each calibration of a run: the fixture adapters
+    // stand in for the hosted adapters.
+    const decisions: WorkerDecisions = options.decisions ?? fixture.decisions;
     return {
       mode,
       label: fixture.label,
       retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now, budget),
       research: fixture.research,
-      decisions: options.decisions ?? fixture.decisions,
+      decisions,
+      decisionsFor: () => decisions,
       ...(options.judge === undefined ? {} : { judge: options.judge }),
       writers,
       writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
@@ -232,14 +305,38 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
           now,
           ...fetch,
         });
+  // The decision provider Jev (T109). Without a configuration the adapter uses the measured configuration, and
+  // `DECISION_MODEL` replaces the model of the request. The model of the request decides the calibration that the
+  // process seals into its runs.
+  const decisionModel = selectedJevModel(options.decisionModel);
+  const jevConfiguration: JevConfiguration | undefined =
+    decisionModel === undefined ? options.jevConfiguration : { ...(options.jevConfiguration ?? MEASURED_JEV_CONFIGURATION), model: decisionModel };
+  const decisionApiKey = requiredKey(options.decisionApiKey, 'TYPESAFE_API_KEY', JEV);
+  // The fallback makes no reservation of its own. The hook of the caller reserves a call, and without the hook the
+  // budget of the process admits none: the fallback then uses its rules only.
+  const reserve: ResearchFallback['reserve'] = options.reserveDecisionFallback ?? ((): undefined => undefined);
+  const byCalibration = new Map<CalibrationSettings, DecisionFallback>();
+  const decisionsFor: DecisionsFor = ({ calibration }) => {
+    for (const [sealed, known] of byCalibration) {
+      if (isDeepStrictEqual(sealed, calibration)) return known;
+    }
+    const primary = createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(jevConfiguration === undefined ? {} : { configuration: jevConfiguration }), calibration, ...fetch });
+    const made = withDecisionFallback({ primary, research: { model: research, reserve }, ledger, now });
+    byCalibration.set(primary.calibration, made);
+    return made;
+  };
   // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
   // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
   const textModels = options.textModels ?? {};
-  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model);
+  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model, jevCalibrationOf(jevConfiguration?.model));
   const writers = reportWritersOf(policy, {
     research: textModels.research ?? research,
     ...(textModels.frontier === undefined ? {} : { frontier: textModels.frontier }),
   });
+  // The process makes the provider of the calibration of its policy at once: a missing key or a calibration that the
+  // adapter refuses stops the process before it opens a queue. A caller that states the decisions gives one provider to
+  // each run.
+  const decisions = options.decisions ?? decisionsFor(policy);
   return {
     mode,
     label: null,
@@ -247,7 +344,8 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     research,
     // The research model answers constrained JSON, so it is the second judge of the worker.
     judge: options.judge ?? research,
-    ...(options.decisions === undefined ? {} : { decisions: options.decisions }),
+    decisions,
+    decisionsFor: options.decisions === undefined ? decisionsFor : () => decisions,
     writers,
     writerPolicy: policy,
   };

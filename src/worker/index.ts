@@ -15,7 +15,7 @@ import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleL
 export { WORKER_TASK_TYPES, coordinatorTaskKey, jobTaskKey, type WorkerTaskType } from './keys';
 export { createResearchLoop, type ResearchLoopOptions } from './research-loop';
 export { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies, type CoordinatorResult, type StaleInvocation } from './coordinator';
-export { createJobHandler, type WorkerProviders } from './jobs';
+export { createJobHandler, type DecisionsFor, type RunCalibration, type WorkerProviders } from './jobs';
 export { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
 export { firstCoordinatorTaskOf, reconcile, type Reconciliation } from './reconcile';
 export { TaskQueue, WorkerPools, type TaskHandlerOf, type TaskParameters, type TaskSpawner } from './pools';
@@ -112,7 +112,9 @@ function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: N
  * Starts one worker process: the composition root of the worker (spec.md §3.2, §7.1, §9).
  *
  * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
- *    cannot start throws before the process opens a queue, and the caller reports the error.
+ *    cannot start throws before the process opens a queue, and the caller reports the error. In the live mode the
+ *    decision provider comes from `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` (T109): the process makes
+ *    the provider of the calibration of its policy here, so a missing key stops the start.
  * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
  *    a worker for each queue that it serves. The client of the queue of the coordinator gets a second pool, with a few
  *    connections of its own: a round of the coordinator holds the row of its run in one connection of the shared pool,
@@ -149,6 +151,9 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const exaApiKey = ofDeployment(given.exaApiKey, 'EXA_API_KEY');
     const researchProvider = ofDeployment(given.researchProvider, WORKER_ENVIRONMENT.researchProvider);
     const researchModel = ofDeployment(given.researchModel, WORKER_ENVIRONMENT.researchModel);
+    const decisionProvider = ofDeployment(given.decisionProvider, WORKER_ENVIRONMENT.decisionProvider);
+    const decisionModel = ofDeployment(given.decisionModel, WORKER_ENVIRONMENT.decisionModel);
+    const decisionApiKey = ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey);
     providers = makeProviders({
       mode,
       environment,
@@ -159,6 +164,11 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(exaApiKey === undefined ? {} : { exaApiKey }),
       ...(researchProvider === undefined ? {} : { researchProvider }),
       ...(researchModel === undefined ? {} : { researchModel }),
+      ...(decisionProvider === undefined ? {} : { decisionProvider }),
+      ...(decisionModel === undefined ? {} : { decisionModel }),
+      ...(decisionApiKey === undefined ? {} : { decisionApiKey }),
+      ...(given.jevConfiguration === undefined ? {} : { jevConfiguration: given.jevConfiguration }),
+      ...(given.reserveDecisionFallback === undefined ? {} : { reserveDecisionFallback: given.reserveDecisionFallback }),
       ...(given.parallelConfiguration === undefined ? {} : { parallelConfiguration: given.parallelConfiguration }),
       ...(given.exaConfiguration === undefined ? {} : { exaConfiguration: given.exaConfiguration }),
       ...(given.retrievalConfiguration === undefined ? {} : { retrievalConfiguration: given.retrievalConfiguration }),
