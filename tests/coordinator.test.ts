@@ -4005,7 +4005,7 @@ describe('the report writer of the coordinator: a fake text model through the en
       const body = [...DRAFT_PIECES.map((piece) => chunk({ content: piece })), chunk({}, 'stop', { prompt_tokens: 400, completion_tokens: 120 }), 'data: [DONE]\n\n'].join('');
       return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
     }) as typeof globalThis.fetch;
-    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch });
+    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch });
     // The run states the writer of the live process in its configuration.
     const admitted = createResearchService({ store, configuration: live.writerPolicy });
     const created = await admitted.createRun(OWNER, requestOf());

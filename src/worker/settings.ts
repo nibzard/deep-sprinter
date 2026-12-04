@@ -1,16 +1,18 @@
+import { FIXTURE_DECISION_CALIBRATION } from '../providers/index';
 import type { DeploymentConfiguration } from '../service/index';
 import type { WorkerTaskType } from './keys';
 
 /**
  * The configuration that the worker gives to the factory of the service. The operations that the worker calls read no
  * policy of the deployment: each limit and each model of a run are in the configuration of the run. The factory needs
- * a configuration, so the worker gives this one. Each part of the worker gives the same configuration.
+ * a configuration, so the worker gives this one. Each part of the worker gives the same configuration. Its calibration
+ * names the decision provider of the fixture mode, which judges each run of the fixture mode.
  */
 export const OPERATIONS_CONFIGURATION: DeploymentConfiguration = Object.freeze({
   writerModes: Object.freeze(['default'] as const),
   research: Object.freeze({ provider: 'worker', model: 'operations' }),
   frontier: null,
-  calibration: Object.freeze({ providerId: 'worker', modelId: 'operations', version: '1', thresholds: Object.freeze({}) }),
+  calibration: FIXTURE_DECISION_CALIBRATION,
 });
 
 /**
@@ -108,6 +110,12 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   researchModel: 'RESEARCH_MODEL',
   /** The name of the research provider of the live mode. The worker makes only `cerebras`. */
   researchProvider: 'RESEARCH_PROVIDER',
+  /** The decision provider. The worker reads it in the two modes. It makes `jev` only, and `jev` is also the value without the variable. */
+  decisionProvider: 'DECISION_PROVIDER',
+  /** `DECISION_MODEL`. Without the variable, the decision adapter requests the model of the measured configuration. */
+  decisionModel: 'DECISION_MODEL',
+  /** The key of the decision provider of the live mode: `TYPESAFE_API_KEY`. */
+  decisionApiKey: 'TYPESAFE_API_KEY',
 });
 
 /** The log that the Absurd client of a queue gets: its messages go to the debug level of the worker. */

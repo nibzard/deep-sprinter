@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
 import { RESEARCH_MODE_PRESETS, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
 import { capabilitiesOf, type DeploymentConfiguration } from '../service/index';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
@@ -19,6 +20,10 @@ export class ApiStartError extends Error {
 
 /** The value of `.env.example` for a model that the deployment selects. It states no model. */
 const FRONTIER_PLACEHOLDER = '<deployment-selected-model-id>';
+/** The model of the decision adapter: `DECISION_MODEL`, or the model of the measured configuration. */
+function decisionModelOf(environment: DeploymentEnvironment): string {
+  return selectedJevModel(labelOf(environment, 'DECISION_MODEL', MEASURED_JEV_CONFIGURATION.model)) ?? MEASURED_JEV_CONFIGURATION.model;
+}
 /** A cost in dollars: digits, with an optional decimal part. */
 const DECIMAL = /^\d+(?:\.\d+)?$/;
 /** A duration in milliseconds: digits only. A duration is an integer of the contract, and that is a safe integer. */
@@ -84,8 +89,23 @@ function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
 }
 
 /**
+ * The decision adapter of the deployment (spec.md §15): `DECISION_PROVIDER`. The API makes no decision, but it seals
+ * the calibration of that adapter into each new run, and the worker gives the sealed calibration to the adapter. This
+ * build knows `jev` only. A value that no adapter knows stops the start, and the message names the value, as it stops
+ * the worker. The local adapter `structured-decisions` is the work of T066.
+ */
+function checkDecisionProvider(environment: DeploymentEnvironment): void {
+  const name = valueOf(environment, 'DECISION_PROVIDER');
+  if (name !== undefined && name !== JEV_PROVIDER) throw new ApiStartError(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" only.`);
+}
+
+/**
  * The configuration of the deployment for research runs (spec.md §2.4, §5.3, §15), as the API reads it from its
  * variables. The service seals it into each new run. An entry point calls this before it opens a connection.
+ *
+ * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`). The worker
+ * makes the same calibration from the same variables, so a run that the API admits gets the decision provider of a
+ * worker of the same deployment without an error of the adapter (T109).
  */
 export function deploymentConfiguration(environment: DeploymentEnvironment): DeploymentConfiguration {
   const research = {
@@ -93,11 +113,12 @@ export function deploymentConfiguration(environment: DeploymentEnvironment): Dep
     model: labelOf(environment, 'RESEARCH_MODEL', 'qwen-3.8-27b'),
   };
   const frontier = frontierOf(environment);
+  checkDecisionProvider(environment);
   return {
     writerModes: frontier === null ? ['default'] : ['default', 'sota'],
     research,
     frontier,
-    calibration: { providerId: research.provider, modelId: research.model, version: '1', thresholds: {} },
+    calibration: jevCalibrationOf(decisionModelOf(environment)),
     ceilings: { fast: ceilingsOf(environment, 'fast'), deep: ceilingsOf(environment, 'deep') },
   };
 }

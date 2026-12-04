@@ -110,6 +110,31 @@ export const MEASURED_JEV_CALIBRATION: CalibrationSettings = Object.freeze({
   thresholds: UNCALIBRATED_JEV_THRESHOLDS,
 });
 
+/** The value of `.env.example` for a model that the deployment selects with `DECISION_MODEL`. It states no model. */
+const MODEL_PLACEHOLDER = '<deployment-selected-model-id>';
+
+/**
+ * The model that a deployment selects with `DECISION_MODEL` (spec.md §15). An empty value, and the placeholder of
+ * `.env.example`, select no model: the adapter then requests the model of its configuration.
+ */
+export function selectedJevModel(value: string | undefined): string | undefined {
+  const name = value?.trim();
+  return name === undefined || name === '' || name === MODEL_PLACEHOLDER ? undefined : name;
+}
+
+/**
+ * The calibration of the adapter for the model that its request names. The API seals this calibration into each new run,
+ * and the worker gives the sealed calibration to the adapter, so the two processes make one calibration for one deployment.
+ *
+ * The model of the measurement keeps `MEASURED_JEV_CALIBRATION`. Another model is a name or an alias, and no one knows
+ * the version that answers it. The calibration names the model as its version and states no threshold, so each judgment
+ * of that model is uncertain until T035 calibrates it on a labeled decision set.
+ */
+export function jevCalibrationOf(model: string = MEASURED_JEV_CONFIGURATION.model): CalibrationSettings {
+  if (model === MEASURED_JEV_CALIBRATION.modelId) return MEASURED_JEV_CALIBRATION;
+  return Object.freeze({ providerId: JEV_PROVIDER, modelId: model, version: model, thresholds: Object.freeze({}) });
+}
+
 /**
  * The calibration of the adapter from its option. A calibration of another provider or of another model than the model
  * of the request is a configuration error: a threshold belongs to one adapter and to one model.

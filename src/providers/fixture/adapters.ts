@@ -1,5 +1,5 @@
 import type { SourceSnapshot } from '../../research/evidence/index';
-import type { ResearchPlan } from '../../research/runs/index';
+import type { CalibrationSettings, ResearchPlan } from '../../research/runs/index';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger } from '../attempt-ledger';
 import { createProviderCaller, type ProviderAnswer } from '../call';
 import { createCallContext } from '../call-context';
@@ -45,6 +45,23 @@ export const FIXTURE_MODE_LABEL = 'FIXTURE MODE: stored test fixtures, not live 
  * a time limit passes a deadline of `FIXTURE_TIME_MS` plus a budget, or it gives the set a clock that moves (`now`).
  */
 export const FIXTURE_TIME_MS: number = Date.UTC(2026, 10, 27, 12, 0, 0, 0);
+
+/**
+ * The calibration of the fixture decision provider (T109). It names that provider, and the fixture mode seals it into
+ * its runs: a threshold belongs to one decision adapter, and a policy that seals the model of a research model states a
+ * calibration that no decision provider has. The decisions come from the stored test data, so the calibration states no
+ * threshold.
+ *
+ * The provider accepts each calibration that the configuration of a run seals. The fixture adapters stand in for the
+ * hosted adapters, so the provider also answers for a run whose calibration names Jev, for example a run that the API
+ * of the deployment sealed.
+ */
+export const FIXTURE_DECISION_CALIBRATION: CalibrationSettings = Object.freeze({
+  providerId: 'fixture',
+  modelId: 'judge-1',
+  version: '1',
+  thresholds: Object.freeze({}),
+});
 
 interface TokenPrices {
   /** Micro-USD for one million input tokens. */

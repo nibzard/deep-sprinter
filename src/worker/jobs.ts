@@ -22,6 +22,7 @@ import {
   isSearchableText,
   planDefect,
   synthesisDeadlineOf,
+  type CalibrationSettings,
   type QueryPurpose,
   type ResearchRun,
   type RunPolicy,
@@ -64,7 +65,16 @@ import { Lease } from './lease';
 import type { TaskParameters } from './pools';
 import { describeError, type WorkerLog, type WorkerSettings } from './settings';
 
-/** The providers of a worker process: one retrieval policy, one research model and the report writers. */
+/** The calibration that admission sealed into the configuration of a run. It selects the decision provider of the run. */
+export type RunCalibration = Pick<ResearchRun['configuration'], 'calibration'>;
+
+/** The decision provider of the process for the calibration that the configuration of a run seals (T109). */
+export type DecisionsFor = (configuration: RunCalibration) => WorkerDecisions;
+
+/**
+ * The providers of a worker process: one retrieval policy, one research model, the decision provider and the report
+ * writers.
+ */
 export interface WorkerProviders {
   readonly mode: 'fixture' | 'live';
   /** The label of the fixture mode. `null` in the live mode. */
@@ -76,7 +86,20 @@ export interface WorkerProviders {
    */
   readonly retrieval: RetrievalPolicy;
   readonly research: ResearchModel;
+  /**
+   * The decisions of the process for a run of the calibration of its policy (`writerPolicy`): the fixture decision
+   * provider in the fixture mode, and the decision provider Jev with its fallback in the live mode. The loop of the
+   * coordinator reads it to know what the process can do. The job adapter gives a task of a run of another calibration
+   * the provider of that calibration (`decisionsFor`). A process without a decision provider has none, and the rules
+   * supply each value.
+   */
   readonly decisions?: WorkerDecisions;
+  /**
+   * The decision provider for the calibration that the configuration of a run seals (T109). Admission seals the
+   * calibration, and a run of another calibration than the policy of the process gets the provider of that
+   * calibration. The adapter of the provider validates the calibration.
+   */
+  readonly decisionsFor?: DecisionsFor;
   /**
    * The research model as the second judge (spec.md §4.5): it checks a contradiction of a critical numerical claim,
    * and it makes the check that the screening of a pivotal claim escalates. It is the research model of the process
@@ -912,6 +935,18 @@ function outcomeOf(task: StoredTask): TaskOutcome {
 const isBudgetRefusal = (error: unknown): boolean => error instanceof ProviderError && error.budgetRefused;
 
 /**
+ * The providers of the process for one run. The live mode makes its decision provider for the calibration that admission
+ * sealed into the run (T109). The provider of the policy of the process serves each run of that policy, so the call is
+ * one comparison. A run of another calibration gets the provider of that calibration, and the adapter refuses a
+ * calibration that is not valid with an error that names its member.
+ */
+function providersOfRun(providers: WorkerProviders, calibration: CalibrationSettings): WorkerProviders {
+  if (providers.decisionsFor === undefined) return providers;
+  const decisions = providers.decisionsFor({ calibration });
+  return decisions === providers.decisions ? providers : { ...providers, decisions };
+}
+
+/**
  * The outcome of a failure. The record keeps codes and locations. It keeps no text of an answer of a provider.
  * `internal` tells that the error has no type of the application, so that the handler writes it to its log.
  */
@@ -1037,7 +1072,7 @@ export function createJobHandler(taskType: JobTaskType, deps: JobHandlerDependen
       try {
         outcome = {
           ok: true,
-          result: await job({ run, task, operations: deps.operations, providers: deps.providers, call: callOf(task, deps, controller, until, budgetMs), now: deps.now }),
+          result: await job({ run, task, operations: deps.operations, providers: providersOfRun(deps.providers, run.configuration.calibration), call: callOf(task, deps, controller, until, budgetMs), now: deps.now }),
         };
       } catch (error) {
         // A lost claim is not a failure of the task. The error of Absurd ends the handler, and nothing is written:
