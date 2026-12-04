@@ -94,6 +94,7 @@ import {
   type WorkerSettings,
   type WorkerTaskType,
 } from '../src/worker/index';
+import type { WorkerDecisions } from '../src/worker/decisions';
 import { TERMINAL_REASONS, createResearchLoop, hasMaterialGap, terminalOf, wallClockEndOf } from '../src/worker/research-loop';
 import { EVENT_WAIT_MIN_MS } from '../src/worker/coordinator';
 import { finalizationDeadlineOf, synthesisDeadlineOf } from '../src/research/runs/presets';
@@ -3266,6 +3267,78 @@ describe('the report writer of the coordinator: a fake text model through the en
     expect(stats.at(-1)).toEqual([0, (ledger as EvidenceLedger).sources.length, claimCardsIn(ledger as EvidenceLedger).length]);
   }, SLOW);
 
+  test('a worker that screens the citations publishes its report when the pass of the claims ends: the run has no completion and no report while the pass runs', async () => {
+    const model = pacedModel();
+    // The decisions of the fixture with a screening of the citations. The screening reads the events and the report of the run while the pass runs.
+    const fixture = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now }).decisions;
+    let runId = '';
+    let whilePassing: { readonly reportEvents: string[]; readonly report: unknown } | undefined;
+    const decisions: WorkerDecisions = {
+      ...fixture,
+      checkCitations: async (input) => {
+        whilePassing = { reportEvents: reportEventsOf(await eventsOf(runId)).map((event) => event.type), report: await service.getReport(OWNER, runId) };
+        return input.citations.map(() => ({ source: 'decision_provider', decision: { label: 'entailed', score: 0.95, uncertain: false } }));
+      },
+    };
+    const worker = await startInProcess({ providers: { textModels: { research: model }, decisions } });
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    runId = created.id;
+    const ended = await waitTerminal(created.id);
+    const events = await eventsOf(created.id);
+    const tasks = await tasksOf(created.id);
+
+    // The pass of the claims ran. The writer streamed the draft before it. At that time the run had no report and no completion (spec.md §5.3, §13.5).
+    expect(jobs(tasks, 'research.verify').map((task) => task.state)).toEqual(['succeeded']);
+    expect(whilePassing).toBeDefined();
+    expect(whilePassing?.reportEvents).toEqual(expect.arrayContaining(['report.started', 'report.delta']));
+    expect(whilePassing?.reportEvents).not.toContain('report.completed');
+    expect(whilePassing?.report).toBeNull();
+
+    // The pass published the report of the draft one time, before `run.terminal`. The completion, the terminal event and the report operation agree.
+    expect(ended).toMatchObject({ status: 'completed' });
+    const completed = completedOf(events);
+    expect(completed).toHaveLength(1);
+    expect(events.at(-2)).toEqual(completed[0]);
+    expect(completed[0]).toMatchObject({ version: 1, revised: false, verificationStatus: 'verified' });
+    expect(payloadOf(events.at(-1) as RunEvent)).toEqual({ type: 'run.terminal', status: 'completed' });
+    expect(await worker.operations.getReport(OWNER, created.id)).toMatchObject({ id: completed[0]?.artifactId, version: 1, verificationStatus: 'verified' });
+    expect(model.calls).toHaveLength(1);
+  }, SLOW);
+
+  test('a worker that screens the citations fails the run when the spend limit stops the pass of the claims: no completion went out, and the run has no report', async () => {
+    // The refusal of the budget, as a call of the screening receives it.
+    const fixture = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now }).decisions;
+    let screenings = 0;
+    const decisions: WorkerDecisions = {
+      ...fixture,
+      checkCitations: async () => {
+        screenings += 1;
+        throw new ProviderError('ledger_unavailable', {
+          provider: 'jev',
+          operation: 'judge',
+          sent: false,
+          message: 'The attempt ledger did not record the call, so the adapter did not call the provider.',
+          cause: new ProviderError('provider_rejected', { provider: 'jev', operation: 'judge', sent: false, detail: 'run_budget', message: 'The run budget refused this provider call.' }),
+        });
+      },
+    };
+    const worker = await startInProcess({ providers: { textModels: { research: pacedModel() }, decisions } });
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    const ended = await waitTerminal(created.id);
+    const events = await eventsOf(created.id);
+    const tasks = await tasksOf(created.id);
+
+    // The limit stopped the pass. The writer streamed the draft, and the pass stored no report: the terminal event, the completions and the report operation agree.
+    expect(screenings).toBe(1);
+    expect(jobs(tasks, 'research.verify')).toMatchObject([{ state: 'failed', attempt: 1, error: { code: 'budget', retryable: false } }]);
+    expect(ended).toMatchObject({ status: 'failed', stopReason: 'budget' });
+    expect(reportEventsOf(events).map((event) => event.type)).toEqual(expect.arrayContaining(['report.started', 'report.delta']));
+    expect(completedOf(events)).toEqual([]);
+    expect(payloadOf(events.at(-1) as RunEvent)).toEqual({ type: 'run.terminal', status: 'failed', reason: 'The spend limit of the run stopped the checks of the report, so there is no verified report.' });
+    expect(await worker.operations.getReport(OWNER, created.id)).toBeNull();
+    expect(await service.loadRun(created.id)).toMatchObject({ draft: { version: 1, origin: 'writer', completion: 'complete' }, report: null });
+  }, SLOW);
+
   test('redelivery after a writer loses its claim streams a new draft version', async () => {
     const firstText = '# An interrupted draft\n\n';
     let loseClaim = false;
@@ -3467,6 +3540,72 @@ describe('the report writer of the coordinator: a fake text model through the en
         { kind: 'report', version: 1 },
         { kind: 'report_draft', version: 1 },
       ]);
+    }
+  }, SLOW);
+
+  test('a redelivery in a worker that screens the citations starts no new version after another delivery stored its draft alone: it gives the result of that draft, and no report exists', async () => {
+    // The second delivery passed the open record before the first delivery ended it. The first delivery stored the
+    // draft alone, and the pass of the claims stores the report. The screening of the citations has no call to make here.
+    const fixture = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now }).decisions;
+    const decisions: WorkerDecisions = {
+      ...fixture,
+      checkCitations: async () => {
+        throw new Error('The job of the synthesis called the screening of the citations.');
+      },
+    };
+    for (const order of ['the record is open', 'the record ended'] as const) {
+      const atStart = gate();
+      const writer = scriptedModel({
+        stream: async function* () {
+          // The first delivery ends its text when the second one is about to ask for its version.
+          yield* DRAFT_PIECES;
+          await within(atStart.promise, 5_000, 'the request of a version by the late delivery');
+        },
+      });
+      const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now, textModels: { research: writer }, decisions });
+      const { run, task } = await runAtWriting(providers.writerPolicy);
+      const params = { runId: run.id, taskKey: task.taskKey, attempt: task.attempt };
+      const unused = scriptedModel({
+        stream: async function* (): AsyncGenerator<string> {
+          throw new Error('The late delivery called the report writer.');
+        },
+      });
+      let late: Promise<TaskOutcome> | undefined;
+      const firstOperations = tracedOperations(service, async (name) => {
+        if (name === 'endTask' && order === 'the record is open') await settled(late as Promise<TaskOutcome>);
+      });
+      const lateOperations = tracedOperations(service, async (name) => {
+        if (name !== 'startReportDraft') return;
+        atStart.open();
+        await until(
+          async () =>
+            order === 'the record is open'
+              ? (await service.loadRun(run.id)).draft !== null
+              : (await store.tasks.get(run.id, params.taskKey))?.state === 'succeeded',
+          5_000,
+          `${order}: the draft of the first delivery`,
+        );
+      });
+      const redeliveredProviders = { ...providers, writers: reportWritersOf(providers.writerPolicy, { research: unused }) };
+      const first = settled(jobHandler('research.synthesize', providers, { operations: firstOperations }).handler(params, fakeContext()));
+      // A redelivery comes after the first delivery started the record.
+      await until(async () => (await store.tasks.get(run.id, params.taskKey))?.state === 'running', 5_000, 'the start of the record by the first delivery');
+      late = jobHandler('research.synthesize', redeliveredProviders, { operations: lateOperations }).handler(params, fakeContext());
+
+      // The late delivery calls no writer and no screening. It gives the result of the stored draft, and the two
+      // deliveries end with that one result. No report exists and no completion went out before the pass of the claims.
+      const endedLate = await settled(late);
+      const endedFirst = await first;
+      expect(unused.calls).toHaveLength(0);
+      expect(endedFirst).toMatchObject({ ok: true, value: { ok: true, result: { version: 1, origin: 'writer', completion: 'complete' } } });
+      expect(endedLate).toMatchObject({ ok: true, value: { ok: true, result: { version: 1, origin: 'writer', completion: 'complete' } } });
+      if (endedFirst.ok && endedLate.ok) expect(endedLate.value).toEqual(endedFirst.value);
+      expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { version: 1 } });
+      const events = await eventsOf(run.id);
+      expect(startedVersionsOf(events)).toEqual([1]);
+      expect(completedOf(events)).toEqual([]);
+      expect(await storedVersionsOf(run.id)).toEqual([{ kind: 'report_draft', version: 1 }]);
+      expect(await service.loadRun(run.id)).toMatchObject({ draft: { version: 1, origin: 'writer', completion: 'complete' }, report: null });
     }
   }, SLOW);
 

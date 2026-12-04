@@ -2796,6 +2796,43 @@ describe('the research service', () => {
       const third = await r.service.writeFallbackReport(run.id, { version: 3 });
       expect(await r.store.reports.findLatestDraft(run.id)).toEqual(third);
     });
+
+    test('a worker that screens the citations stores a draft alone: no report and no event. The pass of the claims stores the report of that draft one time', async () => {
+      const r = rig();
+      const run = await frozen(r);
+      // The text is the one of a report of this dossier. The draft of a writer has the result of its citation checks, and no result of the pass of the claims.
+      const fallback = await r.service.writeFallbackReport(run.id, { version: 1 });
+      const draft = {
+        ...fallback,
+        version: 2,
+        origin: 'writer' as const,
+        completion: 'complete' as const,
+        verification: { status: 'finished' as const, text: fallback.text, unsupported: [], unknownCitations: [] },
+      };
+      const before = await r.service.listEvents(OWNER, run.id);
+      // The draft alone: the operation gives `null`. The store has the draft, no report and no new event, so nothing is `verified` while the pass is pending (spec.md §5.3, §13.5).
+      expect(await r.service.storeWriterReport(run.id, { draft })).toBeNull();
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(draft);
+      expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+      expect(await r.service.listEvents(OWNER, run.id)).toEqual(before);
+      // A draft of another run is a bad request, and the store keeps the draft that exists.
+      const refusal = await refusalOf(() => r.service.storeWriterReport(run.id, { draft: { ...draft, runId: 'run_other' } }), 'a draft of another run');
+      expect(refusal.code).toBe('invalid_request');
+      expect(await r.store.reports.findLatestDraft(run.id)).toEqual(draft);
+      // The pass ends and changes no statement. It stores the report of the draft with one `report.completed`, and the report operation gives it.
+      const report = await r.service.verifyReport(run.id, {
+        version: 2,
+        text: draft.text,
+        unsupported: [],
+        claims: { status: 'finished', judgments: [], latencyMs: 3 },
+        taskKey: 'research.verify:2',
+      });
+      expect(report).toMatchObject({ runId: run.id, version: 2, verificationStatus: 'verified', revised: false });
+      const after = await r.service.listEvents(OWNER, run.id);
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after.slice(before.length).map((event) => event.type)).toEqual(['report.completed']);
+      expect(await r.service.getReport(OWNER, run.id)).toEqual(report);
+    });
   });
 
   describe('the published events', () => {

@@ -290,10 +290,13 @@ export interface ReportDraftInput extends ReportVersionInput {
   taskKey: string;
 }
 
-/** The draft and the artifact that a report writer wrote for one version of the report. */
+/**
+ * The draft and the artifact that a report writer wrote for one version of the report. `artifact` is absent when the
+ * worker makes the pass of the claims: that pass stores the report of the draft when it ends (spec.md §5.3, §13.5).
+ */
 export interface WriterReportInput {
   draft: ReportDraft;
-  artifact: ReportArtifact;
+  artifact?: ReportArtifact;
 }
 
 /** The result of the pass of the claims of a draft, for the verification of the report. */
@@ -392,17 +395,25 @@ export interface ResearchOperations {
    * It refuses with `conflict` (`path` is `SUPERSEDED_DRAFT`) when a later version of the draft started: a delivery
    * that a newer delivery superseded stores nothing.
    */
-  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact>;
+  storeWriterReport(runId: Id, input: WriterReportInput & { artifact: ReportArtifact }): Promise<ReportArtifact>;
+  /**
+   * Stores the draft alone, and publishes no event: the operation gives `null`. A worker that screens the citations
+   * stores no report before the pass of the claims ends (spec.md §5.3, §13.5), and `verifyReport` stores the report
+   * of that draft. The refusals are the ones of the operation that stores an artifact.
+   */
+  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact | null>;
   /**
    * Checks the citations of the latest draft against the frozen dossier, builds the report artifact and stores it with
    * its event `report.completed`, in one transaction. A draft that already has the report of its version gives that
-   * report, so a second delivery changes nothing.
+   * report, so a second delivery changes nothing. This is the whole verification of a worker that does not screen
+   * citations: its report is `verified` when the citation checks passed.
    *
    * With `input`, the pass of the claims of `research.verify` ended: the result goes with the draft of its version. A
-   * draft that has no report gets the artifact of its version. When the pass changes the text or the verification
-   * status of a report that exists, the report gets a new version: `report.started` names it, its chunks and its
-   * `report.completed` follow. It refuses with `conflict` (`path` is `LATE_DELIVERY`) when the record of the task
-   * ended, and with `conflict` when the draft of `input.version` is no longer the latest draft.
+   * draft that has no report gets the artifact of its version with its `report.completed`: the report is published
+   * one time, with the result of the pass. When the pass changes the text or the verification status of a report that
+   * exists, the report gets a new version: `report.started` names it, its chunks and its `report.completed` follow.
+   * It refuses with `conflict` (`path` is `LATE_DELIVERY`) when the record of the task ended, and with `conflict`
+   * when the draft of `input.version` is no longer the latest draft.
    */
   verifyReport(runId: Id, input?: ClaimPassInput): Promise<ReportArtifact>;
 }

@@ -124,7 +124,7 @@ export interface ResearchLoopOptions {
   /**
    * `true` when the decisions of the worker can screen the entailment of a citation. The job `research.verify` then
    * checks the claims of the draft, and the run ends only when that pass stored its result. Without it, the citation
-   * checks of the report domain are the whole verification.
+   * checks of the report domain are the whole verification, and the report of the draft is `verified` after them.
    */
   checkClaims?: boolean;
 }
@@ -672,16 +672,18 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       await operations.advanceRun(run.id, terminal.reason === undefined ? { to: terminal.status } : { to: terminal.status, reason: terminal.reason });
       return { action: 'finish' };
     };
-    // A writer stores the report of its draft with the draft. When the worker checks the claims, the run waits for that
-    // pass: the report of a complete draft is `verified` after the citation checks alone.
+    // A worker that screens the citations stores the draft of a report with no report. The run then waits for the pass
+    // of the claims: that pass stores the report with `report.completed` when it ends, so no report is `verified` while
+    // the pass is pending, and a limit that stops the pass leaves no report (spec.md §5.3, §13.5). A worker without the
+    // screening stores the report with the draft after the citation checks, and the run ends with that report.
     const checked = draft.verification?.status === 'finished' && draft.verification.claims !== undefined;
     if (stored !== null && (checked || options.checkClaims !== true)) return finish(stored);
     const deadline = finalizationDeadlineOf(run, synthesisStartedAt);
     if (context.now >= deadline) return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
     const checking = await stepWork(context, verificationWork(run, context, draft.version), maxAttempts);
-    // The record of the verification ended with no result of the pass of the claims, and the report of the draft exists.
-    // A process without the screening made the citation checks of the report domain only. That report is final, and
-    // the run does not wait for a pass that cannot come.
+    // The record of the verification ended with no result of the pass of the claims, and the report of the draft exists:
+    // a worker without the screening made the citation checks of the report domain only. That report is final, and the
+    // run does not wait for a pass that cannot come.
     if (checking.state === 'ended' && stored !== null) return finish(stored);
     if (checking.state !== 'gave_up') return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
     // The record of the task states the refusal of the budget: its error is not one that a new attempt repairs. A

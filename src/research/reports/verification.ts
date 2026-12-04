@@ -56,6 +56,10 @@ export function blockingClaims(result: FinishedVerification): readonly Unsupport
  *
  * A claim that the pass hedged or removed in another section does not block verification: the text qualifies the
  * statement where it stands.
+ *
+ * The status reads the result and not the worker: a result with the citation checks alone is `verified` when nothing
+ * blocks it. A worker that makes the pass of the claims stores no artifact of that result (spec.md §13.5). Only a
+ * worker without that pass publishes it.
  */
 export function verificationStatus(draft: ReportDraft): ReportVerificationStatus {
   const result = draft.verification;

@@ -155,7 +155,10 @@ const RecordVerdictsInputSchema: z.ZodType<RecordVerdictsInput> = z.strictObject
   verdicts: z.array(z.custom<VerdictInput>()),
 });
 const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
-const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
+const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({
+  draft: z.custom<ReportDraft>(),
+  artifact: z.custom<ReportArtifact>().optional(),
+});
 const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
 const ReportDraftInputSchema: z.ZodType<ReportDraftInput> = z.strictObject({ version: z.int().min(1), taskKey: TaskKeySchema });
 // The report domain validates the result of the checks of the claims. This schema checks that the use case received an input of the right shape.
@@ -704,13 +707,16 @@ class DefaultResearchService {
    * Makes the report of the latest draft of a run (spec.md §5.3, §7.3), in one transaction.
    *
    * Without `input`, the operation checks the citations of the draft against the frozen dossier. It is the whole
-   * verification of a draft of the fallback report.
+   * verification of a worker that does not screen citations.
    *
    * With `input`, the pass of the claims of `research.verify` ended for the draft of `input.version`, and its result
-   * goes with the draft. A draft that has no report gets the artifact of its version. The report of the draft of a
-   * writer exists since its citation checks: when the pass changes the text or the verification status, the report
-   * gets a new version. A version does not change, and a client applies one completion event for each version
-   * (spec.md §8.2). The new version is above each version that the run committed.
+   * goes with the draft. A draft that has no report gets the report of its version with `report.completed`. This is
+   * the rule for the draft of a writer in a worker that screens citations: that worker stores no report before the
+   * pass ends, so no report is `verified` while the pass is pending (spec.md §13.5). A version does not change, and a
+   * client applies one completion event for each version (spec.md §8.2). For a report of the draft that exists, the
+   * pass changes nothing when the artifact does not change, and the report gets a new version when it changes. A
+   * repair that failed can also have started the next version of the draft: the report then gets a version above it.
+   * The new version is above each version that the run committed.
    */
   verifyReport(runId: Id, input?: ClaimPassInput): Promise<ReportArtifact> {
     return this.use(() =>
@@ -743,14 +749,18 @@ class DefaultResearchService {
         const citations = draft.verification?.status === 'finished' ? draft.verification : citationVerification(draft, sourcesFromDossier(dossier));
         const checked = withVerification(draft, { ...citations, text: result.text, unsupported: result.unsupported, claims: result.claims });
         const built = this.artifactOf(checked, dossier);
-        // The draft has no report. This is the report of its version.
-        if (previous === null || previous.version < draft.version) {
+        // A repair of the writer can have started the next version of the draft and failed. The run committed that
+        // number, so the report of this draft takes a version above it.
+        const started = await tx.events.latest(runId, ['report.started']);
+        const laterVersionStarted = started?.type === 'report.started' && started.version > draft.version;
+        // The draft has no report, and no later version started: this is the report of its version, published one time.
+        if (!laterVersionStarted && (previous === null || previous.version < draft.version)) {
           await tx.reports.saveReportDraft(checked);
           return this.storeCheckedReport(tx, dossier, checked);
         }
-        // The writer stored the report of this version after the citation checks. The pass adds its result to the
-        // draft. The report stays as it is when its artifact does not change.
-        if (built.verificationStatus === previous.verificationStatus && built.markdown === previous.markdown) {
+        // A worker that does not screen citations stored the report of this version after its citation checks. The pass
+        // adds its result to the draft. The report stays as it is when its artifact does not change.
+        if (previous !== null && previous.version >= draft.version && built.verificationStatus === previous.verificationStatus && built.markdown === previous.markdown) {
           await tx.reports.saveReportDraft(checked);
           return previous;
         }
@@ -793,30 +803,38 @@ class DefaultResearchService {
     return this.storeCheckedReport(tx, dossier, revised);
   }
 
-  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact> {
+  /** Stores the draft and the artifact of a report writer with `report.completed`, or gives the report of the version. */
+  storeWriterReport(runId: Id, input: WriterReportInput & { artifact: ReportArtifact }): Promise<ReportArtifact>;
+  /** Stores the draft alone. The operation publishes no event and gives `null`: the pass of the claims stores the report. */
+  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact | null>;
+  storeWriterReport(runId: Id, input: WriterReportInput): Promise<ReportArtifact | null> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
         const { draft, artifact } = this.parse(WriterReportInputSchema, input);
         const { run } = await tx.runs.lock(runId);
         this.refuseTerminal(run);
+        const version = artifact === undefined ? draft.version : artifact.version;
         // The report of the version exists: a second delivery gives it and publishes no event again.
-        const previous = await tx.reports.findLatestReport(runId);
-        if (previous !== null && previous.version === artifact.version) return previous;
+        const previous = artifact === undefined ? null : await tx.reports.findLatestReport(runId);
+        if (artifact !== undefined && previous !== null && previous.version === version) return previous;
         // A newer delivery of the record started the next version of the draft. Its chunks go out under that version, so
         // this delivery stores nothing: one text for each version of a draft (spec.md §8.2).
         const started = await tx.events.latest(runId, ['report.started']);
-        if (started?.type === 'report.started' && started.version > artifact.version) {
-          throw new ServiceError('conflict', `A later version of the draft of run "${runId}" started. The delivery of version ${artifact.version} stores nothing.`, {
+        if (started?.type === 'report.started' && started.version > version) {
+          throw new ServiceError('conflict', `A later version of the draft of run "${runId}" started. The delivery of version ${version} stores nothing.`, {
             path: SUPERSEDED_DRAFT,
           });
         }
-        if (draft.runId !== runId || artifact.runId !== runId || draft.version !== artifact.version) {
+        if (draft.runId !== runId || draft.version !== version || (artifact !== undefined && artifact.runId !== runId)) {
           throw new ServiceError('invalid_request', 'The draft and the artifact must belong to this run and have the same version.');
         }
         // The text of the draft came from the writer. The store keeps no text with U+0000 or a lone surrogate.
         const location = unstorableTextPath(draft, 'draft');
         if (location !== null) throw unstorableRefusal('The draft of the report', location);
         await tx.reports.saveReportDraft(draft);
+        // A worker that screens the citations stores the draft alone. Its report is published when the pass of the claims
+        // ends (spec.md §5.3, §13.5), so no report is `verified` while that pass is pending.
+        if (artifact === undefined) return null;
         const stored = await tx.reports.saveReport(artifact);
         await this.publishReport(tx, stored);
         return stored;

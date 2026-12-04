@@ -14,6 +14,19 @@ export type WorkerDecisions = Partial<
 >;
 
 /**
+ * `true` when the decisions can screen the entailment of a citation. The job `research.verify` then makes the pass of
+ * the claims of a report (spec.md §5.3), and that worker publishes the report of a draft only when the pass ends, so
+ * no report is `verified` before it (spec.md §13.5). Without the screening, the citation checks of the report domain
+ * are the whole verification, and `verified` means that they passed.
+ *
+ * The rule is the one of the worker that stores the draft. The workers of one deployment must agree on it. When a
+ * worker without the screening stores the report of a draft, a limit that stops the pass of a worker with the
+ * screening leaves that report in a run that failed.
+ */
+export const screensCitations = (decisions: WorkerDecisions | undefined): boolean =>
+  decisions?.checkCitations !== undefined || decisions?.checkCitation !== undefined;
+
+/**
  * Classifies the question for the intake of the run (spec.md §4.2). The decision provider classifies it. Without a
  * provider, or when its call fails, the deterministic filter of T034 classifies the question in the same way.
  */

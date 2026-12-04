@@ -295,7 +295,7 @@
       "get": {
         "summary": "Get the report of a research run",
         "operationId": "getReport",
-        "description": "Returns the persisted report and its verification status. `report` is `null` until a report is persisted.",
+        "description": "Returns the persisted report and its verification status. `report` is `null` until a report is persisted, which is when the checks of the report end. A run that fails when a limit stops the checks of the claims has no report, so `report` stays `null`.",
         "responses": {
           "200": {
             "description": "The persisted report of the run.",
@@ -1157,7 +1157,7 @@
       "VerificationStatus": {
         "type": "string",
         "enum": ["verified", "partial"],
-        "description": "`verified`: the claim and citation checks passed. `partial`: the checks found a limit, for example unsupported claims or a missing coverage."
+        "description": "`verified`: the claim and citation checks passed and the text of the report is complete. `partial`: the checks found material statements that the evidence does not support or that no judgment settled, or the checks changed a conclusion of the report, or a limit cut the text of the report before its end. A report is stored when its checks end. A worker that checks the claims stores no report before that pass ends, so no report is `verified` while the pass is pending. On a worker that does not check the claims, for example a deployment in the fixture mode, `verified` means that the citation checks alone passed."
       },
       "ResearchRunReport": {
         "type": "object",
@@ -1334,7 +1334,7 @@
       "ReportCompletedPayload": {
         "type": "object",
         "required": ["artifactId", "version", "revised", "verificationStatus"],
-        "description": "A report is persisted and verified. When `revised` is `true` or `verificationStatus` is `partial`, the client gets the authoritative text from the report operation.",
+        "description": "A report is persisted with the status of its checks. The event comes when the service stores that report, after the checks end: a worker that checks the claims publishes no `report.completed` before that pass ends. When `revised` is `true` or `verificationStatus` is `partial`, the client gets the authoritative text from the report operation.",
         "properties": {
           "artifactId": { "type": "string", "description": "Identifier of the persisted report." },
           "version": { "type": "integer", "minimum": 1 },

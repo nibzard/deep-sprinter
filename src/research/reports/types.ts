@@ -31,6 +31,10 @@ export interface ReportArtifact {
  * - `partial`: the pass found a limit, or the text is not complete.
  *
  * The contract publishes `verified` and `partial` only. An artifact of an `unverified` or `pending` draft is `partial`.
+ *
+ * The pass of `research.verify` adds the checks of the claims to the citation checks. A worker that makes that pass
+ * publishes no artifact before the pass ends (spec.md §5.3, §13.5): there `verified` means that both checks passed. A
+ * worker without that pass makes the citation checks the whole verification, and `verified` means that they passed.
  */
 export type ReportVerificationStatus = 'unverified' | 'pending' | 'verified' | 'partial';
 
@@ -135,7 +139,7 @@ export interface FinishedVerification {
   readonly unknownCitations: readonly string[];
   /**
    * The checks of the claims of the material statements. Absent until the pass of `research.verify` ends: the result
-   * then states the citation checks alone.
+   * then states the citation checks alone. A worker that makes that pass publishes no artifact of such a result.
    */
   readonly claims?: ClaimPass;
 }

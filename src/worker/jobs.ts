@@ -58,7 +58,7 @@ import {
 } from '../service/index';
 import type { GenerationModel } from '../providers/generation/index';
 import type { JobTaskType } from './keys';
-import { classifyIntake, rateGapBatch, type WorkerDecisions } from './decisions';
+import { classifyIntake, rateGapBatch, screensCitations, type WorkerDecisions } from './decisions';
 import { checkClaims, claimPassSummary, type CheckedDraft, type ClaimPassWork } from './report-verification';
 import { isVerificationTask, verifyEvidence, type ReviewFlag } from './verification';
 import { Lease } from './lease';
@@ -744,13 +744,18 @@ const isSuperseded = (error: unknown): boolean => error instanceof ServiceError 
 /**
  * One version of the report. In the fixture mode the job writes the fallback report: the service builds it from the
  * frozen dossier and stores it. In the live mode the job writes the report with the writer that the configuration of
- * the run selected (spec.md §5.3), and the service stores its draft and its artifact with `report.completed`.
+ * the run selected (spec.md §5.3). The service stores the draft with the result of its citation checks.
+ *
+ * A worker that screens the citations stores the draft alone. Its report is `verified` only when the pass of the
+ * claims ends, and the service publishes no `report.completed` before that pass (spec.md §5.3, §13.5). A worker
+ * without the screening stores the artifact of the draft with `report.completed` in the same transaction: there the
+ * citation checks are the whole verification.
  *
  * Two deliveries of one record can run at the same time, with no knowledge of each other. Each delivery names the
  * version of its draft before its first chunk. The delivery that a newer delivery superseded stores nothing, and the
  * service refuses its chunks that come after the start of the newer version (the job adapter ends the delivery as one
- * that lost its claim). The delivery that comes late starts no draft: it gives the result of the report that another
- * delivery stored.
+ * that lost its claim). The delivery that comes late starts no draft: it gives the result of the draft or of the
+ * report that another delivery stored.
  */
 const synthesizeJob: Job = async ({ run, task, operations, providers, call, now }) => {
   const minimumVersion = versionOf(task);
@@ -773,7 +778,13 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
   } catch (error) {
     if (!isLateDelivery(error)) throw error;
     const { draft: stored, report } = await operations.loadRun(run.id);
-    // The record ended with no report, for example when its delivery failed. The refusal is then the outcome.
+    // Another delivery of the record stored the draft of a writer, and the report of that draft does not exist: the
+    // pass of the claims stores it. The late delivery calls no writer, and it gives the result of that draft.
+    if (stored !== null && report === null && stored.origin === 'writer') {
+      return { version: stored.version, origin: stored.origin, completion: stored.completion, chars: [...stored.text].length };
+    }
+    // The record ended with no report, for example when its delivery failed, or it left a draft of the fallback
+    // report. The refusal is then the outcome.
     if (stored === null || report === null) throw error;
     return { version: report.version, origin: stored.origin, completion: stored.completion, verificationStatus: report.verificationStatus, chars: [...stored.text].length };
   }
@@ -791,14 +802,14 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
     if (result.error instanceof ProviderError) throw result.error;
     throw new ServiceError('report_refused', result.error.message, { path: result.error.code });
   }
-  const stored = await operations.storeWriterReport(run.id, { draft: result.value.draft, artifact: result.value.artifact });
-  return {
-    version: stored.version,
-    origin: result.value.draft.origin,
-    completion: result.value.draft.completion,
-    verificationStatus: stored.verificationStatus,
-    chars: [...result.value.draft.text].length,
-  };
+  const { draft, artifact } = result.value;
+  const chars = [...draft.text].length;
+  if (screensCitations(providers.decisions)) {
+    await operations.storeWriterReport(run.id, { draft });
+    return { version: draft.version, origin: draft.origin, completion: draft.completion, chars };
+  }
+  const stored = await operations.storeWriterReport(run.id, { draft, artifact });
+  return { version: stored.version, origin: draft.origin, completion: draft.completion, verificationStatus: stored.verificationStatus, chars };
 };
 
 /**
@@ -808,20 +819,23 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
  * - The pass of the claims (`checkClaims`) starts from the draft and from the result of its citation checks. It
  *   screens the statements of the material claims, sends the ones that the screening did not settle to the research
  *   model, and patches the text.
- * - A process without an entailment screening of a citation makes the citation checks of the report domain only.
+ * - A process without an entailment screening of a citation makes the citation checks of the report domain only. The
+ *   job of the synthesis stored the report of the draft after those checks.
  * - A statement that the checks found gets one repair when the time allows and the draft came from a writer: a new
  *   call of the writer with the statements that the checks found. The writer streams the next version of the draft,
  *   and the pass reads that version. A repair that fails changes nothing: the pass ends with the patch of the first
  *   draft.
- * - The service stores the result. The report gets a new version when the pass changed its text or its status.
+ * - The service stores the result. A draft that has no report gets the report of its version with `report.completed`
+ *   when the pass ends. The report gets a new version when a report of the draft exists and the pass changed its text
+ *   or its status, or when a repair that failed started the next version.
  *
  * A refusal of the budget of the run is the outcome of the task, and the coordinator fails the run with the stop
- * reason of that limit.
+ * reason of that limit. The run then has no report.
  */
 const verifyJob: Job = async ({ run, task, operations, providers, call, now }) => {
   if (now() >= call().deadlineMs) throw new ServiceError('report_refused', 'The time limit for verification passed.');
   const { decisions, judge, writers } = providers;
-  if (decisions?.checkCitations === undefined && decisions?.checkCitation === undefined) {
+  if (!screensCitations(decisions)) {
     const report = await operations.verifyReport(run.id);
     return { artifactId: report.id, version: report.version, verificationStatus: report.verificationStatus, revised: report.revised };
   }

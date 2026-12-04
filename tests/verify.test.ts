@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { TaskContext } from 'absurd-sdk';
 import pg from 'pg';
+import openapiDocument from '../src/api/openapi.json';
 import { createPrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { migrate, PostgresRunStore, PostgresStore } from '../src/persistence/index';
 import type { ClaimEvidenceLink, DerivedCalculation, EvidencePassage, ResearchClaim, ResearchDossier, SourceSnapshot, StructuredTable } from '../src/research/evidence/index';
@@ -919,10 +920,12 @@ async function newRun(r: Rig): Promise<ResearchRun> {
 }
 
 /**
- * A run in verification. Its writer streamed `text` in the draft of version 1, and the report of that draft is in the
- * store. The clock moves by `writingMs` while the writer writes and by `afterMs` before the verification starts.
+ * A run in verification. Its writer streamed `text` in the draft of version 1. The store is the one of a worker that
+ * screens the citations: the draft alone, and the pass of the claims stores its report. With `report`, the store is
+ * the one of a worker without the screening: the draft with the report of its citation checks.
+ * The clock moves by `writingMs` while the writer writes and by `afterMs` before the verification starts.
  */
-async function writtenRun(r: Rig, writer: ReportWriter, text: string, options: { writingMs?: number; afterMs?: number } = {}): Promise<ResearchRun> {
+async function writtenRun(r: Rig, writer: ReportWriter, text: string, options: { writingMs?: number; afterMs?: number; report?: boolean } = {}): Promise<ResearchRun> {
   const run = await newRun(r);
   await r.service.stopResearch(run.id, { reason: 'sufficient' });
   const dossier = (await r.service.loadRun(run.id)).ledger?.dossier;
@@ -942,7 +945,8 @@ async function writtenRun(r: Rig, writer: ReportWriter, text: string, options: {
     },
   });
   if (!result.success) throw result.error;
-  await r.service.storeWriterReport(run.id, { draft: result.value.draft, artifact: result.value.artifact });
+  const { draft, artifact } = result.value;
+  await r.service.storeWriterReport(run.id, options.report === true ? { draft, artifact } : { draft });
   // The record of the task of the writer ended, as a worker ends it.
   await r.store.tasks.markDispatched(run.id, taskKey, { queueName: 'research.synthesize', absurdTaskId: randomUUID() });
   await r.service.startTask(run.id, taskKey);
@@ -1023,12 +1027,31 @@ function chunksOf(events: readonly RunEvent[], version: number): ReportChunk[] {
   return events.flatMap((event) => (event.type === 'report.delta' && event.version === version ? [{ version, offset: event.offset, text: event.text }] : []));
 }
 
+type Completion = Pick<Extract<RunEvent, { type: 'report.completed' }>, 'type' | 'version' | 'revised' | 'verificationStatus'>;
+
+/** Each event `report.completed` of a run. A completion announces a report with its status. */
+function completionsOf(events: readonly RunEvent[]): Completion[] {
+  return events.flatMap((event): Completion[] => (event.type === 'report.completed' ? [{ type: event.type, version: event.version, revised: event.revised, verificationStatus: event.verificationStatus }] : []));
+}
+
+/** Runs the job of the synthesis on a run that stopped its research and has no draft, as a worker does. */
+async function synthesize(r: Rig, runId: string, providers: WorkerProviders): Promise<TaskOutcome> {
+  const taskKey = jobTaskKey('research.synthesize', runId, { version: 1 }, 1);
+  const { task } = await r.store.tasks.admit({ runId, taskType: 'research.synthesize', taskKey, attempt: 1, input: { version: 1 } });
+  const handler = createJobHandler('research.synthesize', { operations: r.service, providers, settings: WORKER_SETTINGS, log: SILENT, now: r.now });
+  return handler({ runId, taskKey: task.taskKey, attempt: 1 }, fakeContext());
+}
+
 describe('the job of the verification with a writer and a decision of a fixture', () => {
-  test('the pass screens each statement of the material claims with the passage that it cites, and a draft whose statements are supported keeps its report', async () => {
+  test('the pass screens each statement of the material claims with the passage that it cites, and a draft whose statements are supported gets its report verified one time', async () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions, requests, contexts } = decisionProvider({}, () => r.tick(300));
     const before = reportEventsOf(await r.service.listEvents(OWNER, run.id));
+    // The job of the synthesis stored the draft after its citation checks alone. No report and no completion exist
+    // while the pass of the claims is pending (spec.md §13.5).
+    expect(completionsOf(await r.service.listEvents(OWNER, run.id))).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
     const { outcome, taskKey, events, draft, report } = await verify(r, run.id, providersOf({ decisions }));
 
     // The statements of the executive summary and of the direct answer went to the screening in one request. Each one came with the passage of its citations.
@@ -1065,9 +1088,13 @@ describe('the job of the verification with a writer and a decision of a fixture'
       expect.objectContaining({ text: 'The toll is $9.75 for two axles', verdict: 'supported', material: true, conclusion: false }),
       expect.objectContaining({ text: '120000000 USD: 95000000 + 25000000', kind: 'calculated', verdict: 'supported' }),
     ]);
-    // The artifact did not change: the report is the report of the writer, and no event of the report went out again.
+    // The pass changes no statement. The report of the draft is `verified`, and its completion went out one time,
+    // after the pass. The chunks of the draft did not change.
     expect(report?.id ?? null).toBe(outcome.ok ? String(outcome.result.artifactId) : null);
-    expect(reportEventsOf(events)).toEqual(before);
+    expect(report).toMatchObject({ version: 1, revised: false, verificationStatus: 'verified' });
+    expect(completionsOf(events)).toEqual([{ type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' }]);
+    expect(reportEventsOf(events).slice(0, before.length)).toEqual(before);
+    expect(await r.service.getReport(OWNER, run.id)).toEqual(report);
     expect(await r.store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : {} });
   });
 
@@ -1085,9 +1112,35 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', claims: { statements: 61, checked: 61 } } });
   });
 
-  test('a statement that the evidence does not support gets a hedge in a new version of the report, and the events keep one text for each version', async () => {
+  test('a statement that the evidence does not support gets a hedge in the report of the draft, and its completion states that the report is revised', async () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
+    const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'The toll is $9.75 for two axles' ? 'not_entailed' : 'entailed') });
+    const before = reportEventsOf(await r.service.listEvents(OWNER, run.id));
+    expect(before).toEqual([
+      { type: 'report.started', version: 1 },
+      { type: 'report.delta', version: 1, offset: 0, text: expect.any(String) },
+      { type: 'report.delta', version: 1, offset: expect.any(Number), text: expect.any(String) },
+    ]);
+    const { outcome, events, draft, report } = await verify(r, run.id, providersOf({ decisions }));
+
+    const hedged = DRAFT.replace('- The toll is $9.75 for two axles [S1] [S2].', `- ${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`);
+    // The report has one version, the version of its draft. The pass changed the text, so the completion states that the report is revised.
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', revised: true, claims: { patched: 1, unsettled: 0, conclusionsChanged: 0, repaired: false } } });
+    expect(reportEventsOf(events)).toEqual([
+      ...before,
+      { type: 'report.completed', version: 1, artifactId: outcome.ok ? outcome.result.artifactId : null, revised: true, verificationStatus: 'verified' },
+    ]);
+    // The chunks of the version are the text that the writer streamed, and they assemble again. The draft keeps that
+    // text. The text with the hedge is in the result of the pass, and it is the text of the report.
+    expect(reassembleDraft(1, chunksOf(events, 1))).toEqual({ success: true, value: DRAFT });
+    expect(draft).toMatchObject({ version: 1, text: DRAFT, verification: { text: hedged } });
+    expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 1, revised: true, verificationStatus: 'verified', markdown: expect.stringContaining(`${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`) });
+  });
+
+  test('when a worker without the screening stored the report of the draft, a hedge makes a new version of the report, and the events keep one text for each version', async () => {
+    const r = rig();
+    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT, { report: true });
     const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'The toll is $9.75 for two axles' ? 'not_entailed' : 'entailed') });
     const before = reportEventsOf(await r.service.listEvents(OWNER, run.id));
     expect(before).toEqual([
@@ -1099,8 +1152,8 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const { outcome, events, draft } = await verify(r, run.id, providersOf({ decisions }));
 
     const hedged = DRAFT.replace('- The toll is $9.75 for two axles [S1] [S2].', `- ${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`);
+    // A version does not change. The revision starts before its first chunk, and the clients get its completion with the new version.
     expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'verified', revised: true, claims: { patched: 1, unsettled: 0, conclusionsChanged: 0, repaired: false } } });
-    // The revision starts before its first chunk, and the clients get its completion with the new version.
     expect(reportEventsOf(events).slice(0, before.length)).toEqual(before);
     expect(reportEventsOf(events).slice(before.length)).toEqual([
       { type: 'report.started', version: 2 },
@@ -1122,13 +1175,14 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'A two-axle vehicle pays $9.75' ? 'not_entailed' : 'entailed') });
     const { outcome, events } = await verify(r, run.id, providersOf({ decisions }));
-    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', revised: true, claims: { patched: 1, unsettled: 0, conclusionsChanged: 1 } } });
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'partial', revised: true, claims: { patched: 1, unsettled: 0, conclusionsChanged: 1 } } });
     const artifact = await r.service.getReport(OWNER, run.id);
     expect(artifact?.markdown).toContain(CHANGED_BANNER);
     expect(artifact?.markdown).toContain(
       'The checks hedged or removed this statement of the executive summary, which the cited evidence does not support: "A two-axle vehicle pays $9.75".',
     );
-    expect(events.at(-1)).toMatchObject({ type: 'report.completed', version: 2, revised: true, verificationStatus: 'partial' });
+    // The report went out one time, with the status partial. No completion announced it as verified.
+    expect(completionsOf(events)).toEqual([{ type: 'report.completed', version: 1, revised: true, verificationStatus: 'partial' }]);
     // The run ends as partial. It is never completed with a report that changed a conclusion.
     const ended = await round(r, (await r.service.loadRun(run.id)).run, { checkClaims: true });
     expect(ended.decision).toEqual({ action: 'finish' });
@@ -1148,7 +1202,7 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(JSON.stringify(requests[0]?.messages)).toContain('The toll for a two-axle vehicle is $7');
     expect(outcome).toMatchObject({
       ok: true,
-      result: { version: 2, revised: true, verificationStatus: 'verified', claims: { verdicts: { supported: 1, contradicted: 1 }, sources: { deterministic_filter: 1, research_model: 1 }, patched: 1, conclusionsChanged: 0 } },
+      result: { version: 1, revised: true, verificationStatus: 'verified', claims: { verdicts: { supported: 1, contradicted: 1 }, sources: { deterministic_filter: 1, research_model: 1 }, patched: 1, conclusionsChanged: 0 } },
     });
     // The report loses the statement that the evidence contradicts, with its line. The statement that the passage contains stays.
     expect(draft?.verification).toMatchObject({ unsupported: [{ text: 'The toll for a two-axle vehicle is $7', relation: 'contradicted', material: true, resolved: true }] });
@@ -1163,7 +1217,7 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const { decisions } = decisionProvider({ failure: () => new ProviderError('provider_unavailable', { provider: 'jev', operation: 'judge', sent: true, message: 'The decision provider did not answer.' }) });
     const { outcome, report, draft } = await verify(r, run.id, providersOf({ decisions }));
     // The judgment of the rule stays with the statement: its source and its uncertain label, and no settled verdict.
-    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', claims: { verdicts: { supported: 1, unsettled: 1 }, sources: { deterministic_filter: 2 }, unsettled: 1 } } });
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'partial', claims: { verdicts: { supported: 1, unsettled: 1 }, sources: { deterministic_filter: 2 }, unsettled: 1 } } });
     expect(judgmentsOf(draft).find(({ text }) => text === 'The toll for a two-axle vehicle is $7')).toMatchObject({ source: 'deterministic_filter', label: 'not_entailed', certain: false, verdict: 'unsettled' });
     expect(report?.markdown).toContain('No judgment settled this statement: "The toll for a two-axle vehicle is $7".');
     expect(report?.markdown).toContain('- The toll for a two-axle vehicle is $7 [S1].');
@@ -1174,9 +1228,9 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'Revenue reached $120 million' ? 'skipped' : 'entailed') });
     const { outcome, events, report } = await verify(r, run.id, providersOf({ decisions }));
-    // The text of the draft does not change, and the report is a new version because its status changed.
-    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', revised: false, claims: { verdicts: { supported: 4, unsettled: 1 }, sources: { decision_provider: 4, skipped: 1 }, patched: 0, unsettled: 1 } } });
-    expect(events.at(-1)).toMatchObject({ type: 'report.completed', version: 2, revised: false, verificationStatus: 'partial' });
+    // The text of the draft does not change. The report of the draft is partial, and it went out with that status one time.
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'partial', revised: false, claims: { verdicts: { supported: 4, unsettled: 1 }, sources: { decision_provider: 4, skipped: 1 }, patched: 0, unsettled: 1 } } });
+    expect(completionsOf(events)).toEqual([{ type: 'report.completed', version: 1, revised: false, verificationStatus: 'partial' }]);
     expect(report?.markdown).toContain(UNSETTLED_BANNER);
     expect(report?.markdown).toContain('No judgment settled this statement: "Revenue reached $120 million".');
     expect(report?.markdown).toContain('Revenue reached $120 million [S1] [S2].');
@@ -1194,7 +1248,7 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(JSON.stringify(requests[0]?.messages)).toContain('Revenue reached $120 million');
     expect(JSON.stringify(requests[0]?.messages)).toContain(REVENUE_TEXT);
     expect(contexts[0]?.runId).toBe(run.id);
-    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', claims: { sources: { decision_provider: 4, research_model: 1 }, patched: 1, conclusionsChanged: 1 } } });
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'partial', claims: { sources: { decision_provider: 4, research_model: 1 }, patched: 1, conclusionsChanged: 1 } } });
     expect(judgmentsOf(draft).find(({ text }) => text === 'Revenue reached $120 million')).toMatchObject({
       source: 'research_model', label: 'not_entailed', certain: true, verdict: 'unsupported',
     });
@@ -1221,19 +1275,22 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions, requests } = decisionProvider({ failure: BUDGET_REFUSED });
-    const { outcome, draft, taskKey } = await verify(r, run.id, providersOf({ decisions }));
+    const { outcome, draft, report, events, taskKey } = await verify(r, run.id, providersOf({ decisions }));
     expect(requests).toHaveLength(1);
     expect(outcome).toEqual({ ok: false, error: { code: 'budget', retryable: false } });
-    // The pass stored nothing: the draft has the citation checks alone, and a new attempt can run the pass.
+    // The pass stored nothing: the draft has the citation checks alone, and a new attempt can run the pass. The run
+    // has no report and no completion, so no report is `verified` after the limit stopped the pass.
     expect(await r.store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'failed', error: { code: 'budget', retryable: false } });
     expect(draft).toMatchObject({ version: 1, verification: { unsupported: [] } });
     expect((draft?.verification as { claims?: unknown }).claims).toBeUndefined();
+    expect(report).toBeNull();
+    expect(completionsOf(events)).toEqual([]);
     // A failure of the provider that is no limit is no failure of the task: the pass ends, and a rule in code judges what it can.
     const other = rig();
     const second = await writtenRun(other, writerOf(DRAFT).writer, DRAFT);
     const failed = decisionProvider({ failure: () => new ProviderError('provider_unavailable', { provider: 'jev', operation: 'judge', sent: true, message: 'The decision provider did not answer.' }) });
     const retry = await verify(other, second.id, providersOf({ decisions: failed.decisions }));
-    expect(retry.outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', claims: { sources: { skipped: 5 }, verdicts: { unsettled: 5 } } } });
+    expect(retry.outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'partial', claims: { sources: { skipped: 5 }, verdicts: { unsettled: 5 } } } });
   });
 
   test('a draft of the fallback gets the report of its version from the pass, and a claim that answers two questions gets its hedge on each of its lines', async () => {
@@ -1279,12 +1336,28 @@ describe('the job of the verification with a writer and a decision of a fixture'
     }
   });
 
-  test('a process without the screening of a citation makes the citation checks of the report domain only', async () => {
-    const r = rig();
-    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
-    const { outcome, draft } = await verify(r, run.id, providersOf());
-    expect(outcome).toEqual({ ok: true, result: { artifactId: expect.any(String), version: 1, verificationStatus: 'verified', revised: false } });
-    expect((draft?.verification as { claims?: unknown }).claims).toBeUndefined();
+  test('a worker without the screening makes the citation checks of the report domain only, and the report goes out one time', async () => {
+    // The draft is alone in the store, as the fallback report of the fixture mode is, or it has its report, as the
+    // synthesis of a worker without the screening and with a writer stores it.
+    for (const stored of [false, true]) {
+      const r = rig();
+      const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT, { report: stored });
+      const before = completionsOf(await r.service.listEvents(OWNER, run.id));
+      const { outcome, draft, events } = await verify(r, run.id, providersOf());
+      // The result names the report of the citation checks alone. No pass of the claims comes.
+      expect(outcome).toEqual({ ok: true, result: { artifactId: expect.any(String), version: 1, verificationStatus: 'verified', revised: false } });
+      expect((draft?.verification as { claims?: unknown }).claims).toBeUndefined();
+      const completion: Completion = { type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' };
+      // On that worker, `verified` means that the citation checks passed. The report went out one time: with the
+      // draft, or when its verification made it.
+      expect(completionsOf(events)).toEqual([completion]);
+      expect(before).toEqual(stored ? [completion] : []);
+    }
+    // The contract states the two behaviors (spec.md §5.3, §13.5): no report is `verified` while the pass of the claims is pending, and on a worker without that pass `verified` means the citation checks alone.
+    const { description } = openapiDocument.components.schemas.VerificationStatus;
+    expect(description).toMatch(/A worker that checks the claims stores no report before that pass ends, so no report is `verified` while the pass is pending\./);
+    expect(description).toMatch(/On a worker that does not check the claims, for example a deployment in the fixture mode, `verified` means that the citation checks alone passed\./);
+    expect(openapiDocument.paths['/v1/research-runs/{id}/report'].get.description).toMatch(/A run that fails when a limit stops the checks of the claims has no report, so `report` stays `null`\./);
   });
 
   test('a second record of the verification after the pass gives the report that the pass stored, and it calls no provider', async () => {
@@ -1296,14 +1369,14 @@ describe('the job of the verification with a writer and a decision of a fixture'
     const second = await verify(r, run.id, providersOf({ decisions }), 2);
     // The provider answered one request in all: the second record made no call.
     expect(requests).toHaveLength(1);
-    expect(second.outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'verified', revised: true, claims: { stored: true } } });
+    expect(second.outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', revised: true, claims: { stored: true } } });
     expect(second.report?.id).toBe(first.report?.id);
     expect(reportEventsOf(second.events)).toEqual(reportEventsOf(first.events));
   });
 
   test('a chunk of the version before a revision that comes after the revision is not published', async () => {
     const r = rig();
-    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
+    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT, { report: true });
     const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'The toll is $9.75 for two axles' ? 'not_entailed' : 'entailed') });
     const revised = await verify(r, run.id, providersOf({ decisions }));
     expect(revised.outcome).toMatchObject({ ok: true, result: { version: 2, revised: true } });
@@ -1315,7 +1388,7 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(reassembleDraft(2, chunksOf(revised.events, 2))).toMatchObject({ success: true });
   });
 
-  test('a report of a version that a later version superseded stores nothing when no report of it exists', async () => {
+  test('the draft or the report of a version that a later version superseded stores nothing when no report of it exists', async () => {
     const r = rig();
     const run = await fallbackRun(r);
     const dossier = (await r.service.loadRun(run.id)).ledger?.dossier;
@@ -1327,6 +1400,8 @@ describe('the job of the verification with a writer and a decision of a fixture'
     await r.store.tasks.admit({ runId: run.id, taskType: 'research.verify', taskKey, attempt: 1, input: { version: 1 } });
     await r.service.startReportDraft(run.id, { version: 2, taskKey });
     await expect(r.service.storeWriterReport(run.id, { draft: written.value.draft, artifact: written.value.artifact })).rejects.toMatchObject({ code: 'conflict', path: 'draft_superseded' });
+    // The draft alone of the superseded version stores nothing either.
+    await expect(r.service.storeWriterReport(run.id, { draft: written.value.draft })).rejects.toMatchObject({ code: 'conflict', path: 'draft_superseded' });
     // The store keeps the fallback of version 1 and no report. The revision is version 2.
     expect(await r.service.loadRun(run.id)).toMatchObject({ draft: { version: 1, origin: 'fallback' }, report: null });
     expect(reportEventsOf(await r.service.listEvents(OWNER, run.id)).at(-1)).toEqual({ type: 'report.started', version: 2 });
@@ -1354,6 +1429,9 @@ describe('the repair of the writer', () => {
     const revision = reportEventsOf(events).slice(started);
     expect(revision[0]).toEqual({ type: 'report.started', version: 2 });
     expect(revision.at(-1)).toEqual({ type: 'report.completed', version: 2, artifactId: expect.any(String), revised: false, verificationStatus: 'verified' });
+    // Version 1 has no report and no completion: a report is stored only after the pass reads its draft. The report
+    // of version 2 is the only completion, and the pass read that version.
+    expect(completionsOf(events)).toEqual([{ type: 'report.completed', version: 2, revised: false, verificationStatus: 'verified' }]);
     expect(revision.slice(1, -1).length).toBeGreaterThan(0);
     expect(revision.slice(1, -1).every((event) => (event as { type: string; version: number }).type === 'report.delta' && (event as { version: number }).version === 2)).toBe(true);
     expect(reassembleDraft(2, chunksOf(events, 2))).toEqual({ success: true, value: REPAIRED });
@@ -1382,6 +1460,8 @@ describe('the repair of the writer', () => {
       { type: 'report.delta', version: 3, offset: 0, text: expect.any(String) },
       { type: 'report.completed', version: 3, artifactId: expect.any(String), revised: true, verificationStatus: 'verified' },
     ]);
+    // It is the only completion: no report went out for the first draft before the pass.
+    expect(completionsOf(events)).toHaveLength(1);
     expect(report?.markdown).toContain(`${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`);
   });
 
@@ -1393,20 +1473,23 @@ describe('the repair of the writer', () => {
     const { decisions } = decisionProvider(unsupported);
     const { outcome, report } = await verify(r, run.id, providersOf({ decisions, writers: writersOf(fixture.writer) }));
     expect(fixture.calls).toHaveLength(1);
-    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'verified', revised: true, claims: { patched: 1, repaired: false } } });
+    expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', revised: true, claims: { patched: 1, repaired: false } } });
     expect(report?.markdown).toContain(`${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`);
   });
 });
 
 describe('the loop and the pass of the claims', () => {
   test('the loop waits for the pass of the claims before it ends the run, and a worker without the screening ends the run as before', async () => {
-    // A worker that screens the citations: the report of the writer is verified after the citation checks alone, and the run waits for the pass.
+    // A worker that screens the citations: the synthesis stored the draft alone, so no `report.completed` went out after the citation checks and the run has no report. The run waits for the pass of the claims.
     const checking = rig();
     const first = await writtenRun(checking, writerOf(DRAFT).writer, DRAFT);
     const waiting = await round(checking, first, { checkClaims: true });
     expect(waiting.decision).toEqual({ action: 'wait', deadlineAt: expect.any(String) });
     expect(waiting.run.status).toBe('verifying');
     expect((await checking.store.tasks.list(first.id)).map(({ taskType, state }) => [taskType, state])).toEqual([['research.synthesize', 'succeeded'], ['research.verify', 'intended']]);
+    // The pass of the claims is pending: no completion went out, and the report operation gives no report.
+    expect(completionsOf(waiting.events)).toEqual([]);
+    expect(await checking.service.getReport(OWNER, first.id)).toBeNull();
     // The pass ends the wait: a supported report of a writer gives a completed run.
     const { decisions } = decisionProvider();
     const { outcome } = await verify(checking, first.id, providersOf({ decisions }));
@@ -1414,18 +1497,23 @@ describe('the loop and the pass of the claims', () => {
     const ended = await round(checking, (await checking.service.loadRun(first.id)).run, { checkClaims: true });
     expect(ended.decision).toEqual({ action: 'finish' });
     expect(ended.run.status).toBe('completed');
-    // A worker without the screening makes the citation checks of the report domain only, and the run ends at once.
+    // The pass published the report of the draft one time. The completion comes before `run.terminal`, and the three agree: one version, `verified`.
+    expect(completionsOf(ended.events)).toEqual([{ type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' }]);
+    expect(ended.events.at(-2)).toMatchObject({ type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' });
+    expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'completed' });
+    expect(await checking.service.getReport(OWNER, first.id)).toMatchObject({ version: 1, verificationStatus: 'verified' });
+    // A worker without the screening makes the citation checks of the report domain only, and the run ends at once with the report that the synthesis stored.
     const plain = rig();
-    const second = await writtenRun(plain, writerOf(DRAFT).writer, DRAFT);
+    const second = await writtenRun(plain, writerOf(DRAFT).writer, DRAFT, { report: true });
     const direct = await round(plain, second, { checkClaims: false });
     expect(direct.decision).toEqual({ action: 'finish' });
     expect(direct.run.status).toBe('completed');
   });
 
   test('a run whose record of the verification ended without the pass ends with its report, also in a process that checks the claims', async () => {
-    // A process without the screening made the citation checks of the report domain, and its record of the verification succeeded.
+    // A process without the screening stored the report of the draft after the citation checks of the report domain, and its record of the verification succeeded.
     const r = rig();
-    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
+    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT, { report: true });
     const { outcome } = await verify(r, run.id, providersOf());
     expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified' } });
     // A process with the screening reads the run. No pass can come, so the run ends with the report that exists.
@@ -1438,14 +1526,18 @@ describe('the loop and the pass of the claims', () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions } = decisionProvider({ failure: BUDGET_REFUSED });
-    const { outcome } = await verify(r, run.id, providersOf({ decisions }));
+    const { outcome, report } = await verify(r, run.id, providersOf({ decisions }));
     expect(outcome).toEqual({ ok: false, error: { code: 'budget', retryable: false } });
+    // The limit stopped the pass, and the pass stored no report (spec.md §5.3, §13.5): the run has no report and no completion.
+    expect(report).toBeNull();
     // The record of the task keeps the outcome. The next round fails the run, and the stop reason of the run names the limit.
     const ended = await round(r, run, { checkClaims: true });
     expect(ended.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.verifyBudget, stopReason: 'budget' });
     expect(await r.service.getRun(OWNER, run.id)).toMatchObject({ status: 'failed', stopReason: 'budget' });
     expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The spend limit of the run stopped the checks of the report, so there is no verified report.' });
-    expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 1, verificationStatus: 'verified' });
+    // The terminal event, the completions and the report operation agree: the run is `failed`, no `report.completed` exists, and the report is `null`.
+    expect(completionsOf(ended.events)).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
   });
 
   test('when the time limit stops the verification and the run fails, the stop reason of the run is `deadline`', async () => {
@@ -1459,6 +1551,148 @@ describe('the loop and the pass of the claims', () => {
     expect(ended.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' });
     expect(await r.service.getRun(OWNER, run.id)).toMatchObject({ status: 'failed', stopReason: 'deadline' });
     expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The time limit of the run ended before its report was ready.' });
+    // The terminal event, the completions and the report operation agree: no report is `verified`, because none exists.
+    expect(completionsOf(ended.events)).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+  });
+
+  test('when the time limit ends while the pass runs, the run fails, and the result of that pass stores no report', async () => {
+    const r = rig();
+    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
+    const { synthesisStartedAt } = await r.service.loadRun(run.id);
+    if (synthesisStartedAt === undefined) throw new Error('The run did not start its synthesis.');
+    const deadline = synthesisStartedAt + finalizationReserveOf(run).totalMs;
+    // The pass starts and waits: the provider of the screening answers when the test opens the gate.
+    let enter: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const { decisions: answers } = decisionProvider();
+    const decisions: WorkerDecisions = {
+      checkCitations: async (input, context) => {
+        enter();
+        await gate;
+        return answers.checkCitations!(input, context);
+      },
+    };
+    const passing = verify(r, run.id, providersOf({ decisions }));
+    await entered;
+    // The round of the loop runs at the end of the reserve of time. The pass did not end, so the run fails.
+    const ended = await round(r, run, { checkClaims: true, now: deadline });
+    expect(ended.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' });
+    expect(await r.service.getRun(OWNER, run.id)).toMatchObject({ status: 'failed', stopReason: 'deadline' });
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+    // The pass ends after the run. The service refuses its result: the run keeps no report and no completion.
+    open();
+    const { outcome } = await passing;
+    expect(outcome).toEqual({ ok: false, error: { code: 'run_terminal', retryable: false } });
+    const events = await r.service.listEvents(OWNER, run.id);
+    expect(completionsOf(events)).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The time limit of the run ended before its report was ready.' });
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+  });
+
+  test('when the pass refuses because the time of the verification passed, the run fails and has no report', async () => {
+    const r = rig();
+    // The writer wrote for thirty seconds. The verification starts one second later, after the reserve of a Fast run ended.
+    const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT, { writingMs: 30_000 });
+    const { decisions } = decisionProvider();
+    const { outcome, report, events } = await verify(r, run.id, providersOf({ decisions }));
+    expect(outcome).toEqual({ ok: false, error: { code: 'report_refused', retryable: false } });
+    expect(report).toBeNull();
+    expect(completionsOf(events)).toEqual([]);
+    // The next round runs after the end of the reserve of time. The time limit stopped the verification, so the run fails with `deadline`.
+    const ended = await round(r, run, { checkClaims: true });
+    expect(ended.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' });
+    expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The time limit of the run ended before its report was ready.' });
+    expect(completionsOf(ended.events)).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+  });
+
+  test('the job of the synthesis stores the draft alone in a worker that screens the citations, and the job of the verification stores the report one time', async () => {
+    const r = rig();
+    const run = await newRun(r);
+    await r.service.stopResearch(run.id, { reason: 'sufficient' });
+    const fixture = writerOf(DRAFT);
+    const { decisions, requests } = decisionProvider();
+    const providers = providersOf({ writers: writersOf(fixture.writer), decisions });
+    const written = await synthesize(r, run.id, providers);
+    // The draft is in the store with its citation checks. No report and no completion exist: the pass of the claims did not start.
+    expect(written).toMatchObject({ ok: true, result: { version: 1, origin: 'writer', completion: 'complete' } });
+    expect(written.ok && 'verificationStatus' in written.result).toBe(false);
+    const after = await r.service.loadRun(run.id);
+    expect(after.draft).toMatchObject({ version: 1, origin: 'writer', completion: 'complete', text: DRAFT, verification: { status: 'finished', unsupported: [] } });
+    expect(after.report).toBeNull();
+    expect(completionsOf(await r.service.listEvents(OWNER, run.id))).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+    expect(requests).toHaveLength(0);
+    // The loop in the state of the synthesis moves the run to verification when a draft exists. The ledger of this fixture has no claim that the loop reads, so the test moves the run as that loop does.
+    await r.service.advanceRun(run.id, { to: 'verifying' });
+    const verifying = await round(r, (await r.service.loadRun(run.id)).run, { checkClaims: true });
+    expect(verifying.decision).toEqual({ action: 'wait', deadlineAt: expect.any(String) });
+    expect(verifying.run.status).toBe('verifying');
+    expect(completionsOf(verifying.events)).toEqual([]);
+    // The pass reads the draft of version 1 and ends. It stores the report of that version with one completion.
+    const passed = await verify(r, run.id, providers);
+    expect(requests).toHaveLength(1);
+    expect(passed.outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', revised: false } });
+    expect(completionsOf(passed.events)).toEqual([{ type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' }]);
+    expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 1, verificationStatus: 'verified', revised: false });
+    // The loop ends the run after that completion.
+    const ended = await round(r, passed.run, { checkClaims: true });
+    expect(ended.decision).toEqual({ action: 'finish' });
+    expect(ended.run.status).toBe('completed');
+    expect(completionsOf(ended.events)).toEqual([{ type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' }]);
+    expect(ended.events.at(-2)).toMatchObject({ type: 'report.completed' });
+    expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'completed' });
+    expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 1, verificationStatus: 'verified' });
+  });
+
+  test('in a worker that screens the citations, the end of a run by the spend limit leaves the draft alone: the report is not published', async () => {
+    const r = rig();
+    const run = await newRun(r);
+    await r.service.stopResearch(run.id, { reason: 'sufficient' });
+    const fixture = writerOf(DRAFT);
+    const { decisions } = decisionProvider({ failure: BUDGET_REFUSED });
+    const providers = providersOf({ writers: writersOf(fixture.writer), decisions });
+    const written = await synthesize(r, run.id, providers);
+    expect(written).toMatchObject({ ok: true, result: { version: 1 } });
+    expect(completionsOf(await r.service.listEvents(OWNER, run.id))).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+    await r.service.advanceRun(run.id, { to: 'verifying' });
+    const verifying = await round(r, (await r.service.loadRun(run.id)).run, { checkClaims: true });
+    expect(verifying.run.status).toBe('verifying');
+    const passed = await verify(r, run.id, providers);
+    expect(passed.outcome).toEqual({ ok: false, error: { code: 'budget', retryable: false } });
+    const ended = await round(r, verifying.run, { checkClaims: true });
+    expect(ended.run.status).toBe('failed');
+    expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: 'The spend limit of the run stopped the checks of the report, so there is no verified report.' });
+    expect(completionsOf(ended.events)).toEqual([]);
+    expect(await r.service.getReport(OWNER, run.id)).toBeNull();
+  });
+
+  test('in a worker without the screening, the job of the synthesis stores the report after the citation checks, and the pass publishes no completion again', async () => {
+    const r = rig();
+    const run = await newRun(r);
+    await r.service.stopResearch(run.id, { reason: 'sufficient' });
+    const fixture = writerOf(DRAFT);
+    const providers = providersOf({ writers: writersOf(fixture.writer) });
+    const written = await synthesize(r, run.id, providers);
+    // On that worker the citation checks are the whole verification. The report is `verified` after them, with one completion.
+    const completion: Completion = { type: 'report.completed', version: 1, revised: false, verificationStatus: 'verified' };
+    expect(written).toMatchObject({ ok: true, result: { version: 1, origin: 'writer', completion: 'complete', verificationStatus: 'verified' } });
+    expect(completionsOf(await r.service.listEvents(OWNER, run.id))).toEqual([completion]);
+    expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 1, verificationStatus: 'verified' });
+    await r.service.advanceRun(run.id, { to: 'verifying' });
+    // The record of the verification reads the report that exists, and it adds no completion.
+    const checked = await verify(r, run.id, providers);
+    expect(checked.outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified' } });
+    expect(completionsOf(checked.events)).toEqual([completion]);
+    const ended = await round(r, checked.run, { checkClaims: false });
+    expect(ended.decision).toEqual({ action: 'finish' });
+    expect(ended.run.status).toBe('completed');
+    expect(completionsOf(ended.events)).toEqual([completion]);
+    expect(ended.events.at(-1)).toMatchObject({ type: 'run.terminal', status: 'completed' });
   });
 
   test('a run that ends partial keeps the stop reason of its research', async () => {

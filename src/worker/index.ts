@@ -4,6 +4,7 @@ import { PostgresRunStore, PostgresStore } from '../persistence/index';
 import { createResearchService, identityOf, type ResearchOperations, type ResearchService, type RunLoop, type StoredTask } from '../service/index';
 import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
+import { screensCitations } from './decisions';
 import { createJobHandler, type WorkerProviders } from './jobs';
 import { createResearchLoop } from './research-loop';
 import { searchProvidersOf } from './research-admission';
@@ -217,7 +218,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       searchProviders: searchProvidersOf(providers, options.providers?.retrievalConfiguration),
       verify: providers.decisions?.judgeClaims !== undefined,
       // ...and the job of the verification checks the claims of the report when the decisions can screen a citation.
-      checkClaims: providers.decisions?.checkCitations !== undefined || providers.decisions?.checkCitation !== undefined,
+      // The run then ends only when that pass stored the report of its draft.
+      checkClaims: screensCitations(providers.decisions),
     }),
     settings,
     log,

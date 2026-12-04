@@ -103,7 +103,10 @@ Each case has three files:
 - `<case>.md` holds the report.
 - `<case>.usage.json` holds the status, the stop reason, the verification status of the
   report, the count of paid calls, and the usage of each call. The usage comes from the
-  prices of the fixture adapters. It is no spend.
+  prices of the fixture adapters. It is no spend. The verification status is `null` when
+  the run has no report, for example when a limit stopped the checks of the report. The
+  fixture adapters make the citation checks of a report alone, so `verified` means that
+  they passed.
 - `<case>.evidence.json` holds the counts of the frozen evidence ledger, the state of each
   required question, and a digest of the order of the sources and the claims.
 
