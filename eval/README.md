@@ -235,8 +235,8 @@ python3 -B -m eval.harness bench --api http://127.0.0.1:3001 \
    text. `--condition NAME=VALUE` records one more condition of the batch. Repeat the option
    for each condition.
 1. `--build` is the commit of the build under test, when the system runs from another tree
-   than this harness. Without it, the record states the commit of `HEAD` and a digest of the
-   changes that are not committed.
+   than this harness. Without it, the record states the build of the work tree of the harness.
+   See [The build record of a batch](#the-build-record-of-a-batch).
 1. `--output` is a new directory for the batch. Without it, the batch gets a new directory
    under `eval/out/bench/`. The name of that directory is the identifier of the batch.
 1. `--judge NAME` grades the stored reports after the research stage with that judge of
@@ -245,6 +245,33 @@ python3 -B -m eval.harness bench --api http://127.0.0.1:3001 \
 
 The exit status is 0 when each task is complete, and 1 when work is unfinished. A task whose
 grading is incomplete is unfinished work.
+
+### The build record of a batch
+
+Without `--build`, the build under test is the work tree of the harness. `build` in `run.json`
+then states `source tree` with these members:
+
+- `commit` is the commit of `HEAD`.
+- `changes` is the count of the changes that are not committed. `dirty` is `true` when that
+  count is above zero. A tree with no change gives `dirty false` and `changes 0`.
+- `changes_sha256` identifies those changes. It is `null` when there is no change.
+
+The digest is the SHA-256 of one record for each change. The records are sorted by the two
+status letters of `git status`, then by the path. A record holds these parts:
+
+1. The two status letters, a space, the path from the root of the work tree, and a NUL byte.
+   The path of a rename is the new path. The earlier path and a NUL byte follow it.
+1. When the path is a file, the SHA-256 digest of the bytes of the file in the work tree, as
+   32 bytes. A deleted path is not a file, so it adds nothing.
+
+Two trees with the same commit and with different bytes in a changed file give two digests.
+The tests of `build_of` in `eval/tests/test_bench.py` state the records of each case.
+
+The files of Looper (`to-do.json`, `to-do.schema.json` and `to-do.json.context/`) are not
+changes. The files that Git ignores stay out, as they stay out of a commit.
+
+With `--build`, `source` is `option`, `commit` is that commit, and the three other members
+are `null`.
 
 ### The research stage
 
@@ -412,9 +439,11 @@ batch creates it. A batch that ends before that prints no path.
 - `run.json` states the conditions of the batch: the build, the research mode, the depth, the
   writer mode, the limits, the retrieval conditions, the other conditions, the origin of the
   API with a digest of its OpenAPI document, the manifest with its digest, the tasks and the
-  budget. `legacy_baseline` names the legacy baseline that pairs with the batch. `judge` states
-  the judge of the last grading with the digest of its configuration. `judge_history` states
-  each earlier judge of another configuration with its spend.
+  budget. The build is `commit`, `dirty`, `changes` and `changes_sha256`
+  ([The build record of a batch](#the-build-record-of-a-batch)). `legacy_baseline` names the
+  legacy baseline that pairs with the batch. `judge` states the judge of the last grading with
+  the digest of its configuration. `judge_history` states each earlier judge of another
+  configuration with its spend.
 - `reports/BENCHMARK/TASK.md` is the report of a task. `TASK.usage.json` is its sidecar. It
   holds the identifier of the run, the idempotency key, the request, the status, the limits,
   the timings, the coverage, the `usage`, the stop and the latency. `TASK.progress.jsonl`

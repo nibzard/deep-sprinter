@@ -38,6 +38,37 @@ def problem(code, status, path=None, issues=None):
     return ApiProblem(status, body)
 
 
+def work_tree(prefix: str, files: dict[str, str]) -> Path:
+    """ A new Git work tree under the directory of the tests. Its first commit holds `files`. """
+    tree = Path(tempfile.mkdtemp(prefix=prefix))
+    for name, content in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(content, encoding="utf-8")
+    git = ["git", "-C", str(tree)]
+    subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "-m", "base"], check=True, capture_output=True)
+    return tree
+
+
+def status_of(tree: Path) -> list[str]:
+    """ The lines of the status of Git in its text format, sorted. Each path starts at the root of the work tree. Git quotes a name with characters that are not of ASCII, whatever the configuration of the machine. """
+    status = subprocess.run(["git", "-C", str(tree), "-c", "core.quotePath=true", "status", "--porcelain", "--untracked-files=all"], check=True, capture_output=True)
+    return sorted(status.stdout.decode("utf-8").splitlines())
+
+
+def changes_digest(changes: dict[bytes, bytes | None]) -> str:
+    """
+    The digest of the build for one change at each line of the status, in the order of the lines: the line and a NUL
+    byte, then the digest of the bytes of the file in the work tree. A deleted file adds nothing. The line of a rename
+    holds a NUL byte and the earlier path after the new path.
+    """
+    digest = hashlib.sha256()
+    for line, content in sorted(changes.items()):
+        digest.update(line + b"\0" + (hashlib.sha256(content).digest() if content is not None else b""))
+    return digest.hexdigest()
+
+
 class HelperTests(unittest.TestCase):
     def setUp(self):
         BatchWatchdog().install(self)
@@ -367,49 +398,100 @@ class HelperTests(unittest.TestCase):
         with outside_each_work_tree(root):
             self.assertEqual((batch.git_head(root), batch.git_head(root / "checkout")), (None, None))
 
-    def test_the_build_of_a_tree_counts_and_hashes_each_change_that_is_not_the_backlog(self):
-        tree = Path(tempfile.mkdtemp(prefix="t031-tree-"))
+    def test_the_build_of_a_tree_with_no_change_is_not_dirty_from_each_directory_of_the_work_tree(self):
+        # The harness is in `eval/`, below the root of its work tree, and it gives that directory to `build_of`.
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n", "src/main.ts": "before\n"})
         self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
-        (tree / "eval" / "harness").mkdir(parents=True)
-        (tree / "old.txt").write_text("before\n", encoding="utf-8")
-        (tree / "eval" / "harness" / "batch.py").write_text("print(1)\n", encoding="utf-8")
-
-        def git_run(*arguments):
-            return subprocess.run(["git", "-C", str(tree), *arguments], check=True, capture_output=True).stdout.decode("utf-8")
-
-        git_run("init", "-q")
-        git_run("add", "-A")
-        git_run("-c", "user.name=tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "-m", "base")
-        head = batch.git_head(tree)
-        clean = {"commit": head, "dirty": False, "changes": 0, "changes_sha256": None}
-        self.assertEqual((batch.build_of(tree), batch.build_record(tree)), (clean, {"source": "tree", **clean}))
-        self.assertEqual(batch.build_record(tree, "abc123"), {"source": "option", "commit": "abc123", "dirty": None, "changes": None, "changes_sha256": None})
+        clean = {"commit": batch.git_head(tree), "dirty": False, "changes": 0, "changes_sha256": None}
+        self.assertEqual([batch.build_of(at) for at in (tree, tree / "eval", tree / "eval" / "harness", tree / "src")], [clean] * 4)
+        self.assertEqual(batch.build_record(tree / "eval"), {"source": "tree", **clean})
+        self.assertEqual(batch.build_record(tree / "eval", "abc123"), {"source": "option", "commit": "abc123", "dirty": None, "changes": None, "changes_sha256": None})
         with mock.patch.object(batch, "git_head", return_value=None), self.assertRaisesRegex(ValueError, "is not a Git work tree. Give the commit of the build with --build."):
-            batch.build_record(tree)
-        # One new file makes the tree dirty.
-        (tree / "Zones.txt").write_text("a new file\n", encoding="utf-8")
-        one = hashlib.sha256(b"?? Zones.txt" + b"a new file\n").hexdigest()
-        self.assertEqual(batch.build_of(tree), {"commit": head, "dirty": True, "changes": 1, "changes_sha256": one})
-        # A file that changed, a file with a new name, and a file of the backlog. The backlog is not part of the build.
-        (tree / "eval" / "harness" / "batch.py").write_text("print(2)\n", encoding="utf-8")
-        (tree / "to-do.json").write_text("[]\n", encoding="utf-8")
-        git_run("mv", "old.txt", "new.txt")
-        lines = [" M eval/harness/batch.py", "?? Zones.txt", "?? to-do.json", "R  old.txt -> new.txt"]
-        self.assertEqual(sorted(git_run("status", "--porcelain", "--untracked-files=all").splitlines()), lines)
-        # The digest covers each line of the status, and the content of the file at its new path.
-        digest = hashlib.sha256()
-        for line, content in zip(lines, [b"print(2)\n", b"a new file\n", None, b"before\n"]):
-            if content is not None:
-                digest.update(line.encode("utf-8") + content)
-        changed = {"commit": head, "dirty": True, "changes": 3, "changes_sha256": digest.hexdigest()}
-        self.assertEqual(batch.build_of(tree), changed)
-        (tree / "new.txt").write_text("after a change\n", encoding="utf-8")
-        before = batch.build_of(tree)["changes_sha256"]
-        self.assertNotEqual(before, digest.hexdigest())
-        # The line of the status is part of the digest. Another path with the same content gives another digest.
+            batch.build_record(tree / "eval")
+        # A repository with a commit and without a work tree has no tree to build. Git states no status there, so the
+        # record must not state a tree with no change.
+        subprocess.run(["git", "-C", str(tree), "config", "core.bare", "true"], check=True, capture_output=True)
+        with self.assertRaisesRegex(ValueError, "is not a Git work tree. Give the commit of the build with --build."):
+            batch.build_record(tree / "eval")
+
+    def test_the_digest_of_the_build_holds_the_bytes_of_each_changed_file_from_the_root_of_the_work_tree(self):
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n", "src/changed.ts": "before\n", "src/deleted.ts": "gone\n", "old.txt": "before\n"})
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        head = batch.git_head(tree)
+
+        def put(name: str, content: str) -> None:
+            (tree / name).write_text(content, encoding="utf-8")
+
+        # One new file makes the tree dirty. Its bytes are a part of the digest.
+        put("Zones.txt", "a new file\n")
+        one = changes_digest({b"?? Zones.txt": b"a new file\n"})
+        self.assertEqual(batch.build_of(tree / "eval"), {"commit": head, "dirty": True, "changes": 1, "changes_sha256": one})
+        # A file below `eval/` and a file outside it change, a file has a new name, and a file is gone. The paths of the
+        # status start at the root of the work tree, so the harness reads each file from that root and not from `eval/`.
+        put("eval/harness/batch.py", "print(2)\n")
+        put("src/changed.ts", "A\n")
+        (tree / "src" / "deleted.ts").unlink()
+        subprocess.run(["git", "-C", str(tree), "mv", "old.txt", "new.txt"], check=True, capture_output=True)
+        self.assertEqual(status_of(tree), [" D src/deleted.ts", " M eval/harness/batch.py", " M src/changed.ts", "?? Zones.txt", "R  old.txt -> new.txt"])
+        changes = {
+            b" M eval/harness/batch.py": b"print(2)\n",
+            b" M src/changed.ts": b"A\n",
+            b" D src/deleted.ts": None,
+            b"R  new.txt\0old.txt": b"before\n",
+            b"?? Zones.txt": b"a new file\n",
+        }
+        first = batch.build_of(tree / "eval")
+        self.assertEqual((first, batch.build_of(tree)), ({"commit": head, "dirty": True, "changes": 5, "changes_sha256": changes_digest(changes)},) * 2)
+        # The same paths with other bytes give another digest.
+        put("eval/harness/batch.py", "print(3)\n")
+        put("src/changed.ts", "B\n")
+        other = {**changes, b" M eval/harness/batch.py": b"print(3)\n", b" M src/changed.ts": b"B\n"}
+        second = batch.build_of(tree / "eval")["changes_sha256"]
+        self.assertEqual((second, second != first["changes_sha256"]), (changes_digest(other), True))
+        # The line of the status is a part of the digest. Another path with the same bytes gives another digest.
         (tree / "Zones.txt").rename(tree / "Zones2.txt")
-        self.assertEqual(batch.build_of(tree)["changes"], 3)
-        self.assertNotEqual(batch.build_of(tree)["changes_sha256"], before)
+        moved = dict(other)
+        moved[b"?? Zones2.txt"] = moved.pop(b"?? Zones.txt")
+        self.assertEqual(batch.build_of(tree / "eval")["changes_sha256"], changes_digest(moved))
+        # The text format of the status quotes some names, and it states a new directory as one line. The bytes of a file
+        # with such a name, in a new directory, are a part of the digest too.
+        (tree / "src" / "new").mkdir()
+        put('src/new/Zon"sé.md', "A\n")
+        self.assertEqual(
+            status_of(tree),
+            [' D src/deleted.ts', ' M eval/harness/batch.py', ' M src/changed.ts', '?? "src/new/Zon\\"s\\303\\251.md"', '?? Zones2.txt', 'R  old.txt -> new.txt'],
+        )
+        self.assertEqual(batch.build_of(tree / "eval"), {"commit": head, "dirty": True, "changes": 6, "changes_sha256": changes_digest({**moved, b"?? " + os.fsencode('src/new/Zon"sé.md'): b"A\n"})})
+
+    def test_the_files_of_looper_are_not_changes_of_the_build(self):
+        tree = work_tree("t031-tree-", {"eval/harness/batch.py": "print(1)\n"})
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        looper = {"to-do.json": "[]\n", "to-do.schema.json": "{}\n", "to-do.json.context/work-00-session-1/backlog.json": "[]\n"}
+        for name, content in looper.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(content, encoding="utf-8")
+        head = batch.git_head(tree)
+        self.assertEqual(status_of(tree), ["?? to-do.json", "?? to-do.json.context/work-00-session-1/backlog.json", "?? to-do.schema.json"])
+        # A work tree of Looper with no change of the project is a tree with no change.
+        clean = {"commit": head, "dirty": False, "changes": 0, "changes_sha256": None}
+        self.assertEqual((batch.build_of(tree / "eval"), batch.build_record(tree / "eval")), (clean, {"source": "tree", **clean}))
+        # With a change of the project, the files of Looper add nothing to the count and nothing to the digest.
+        (tree / "Zones.txt").write_text("a new file\n", encoding="utf-8")
+        zones = {b"?? Zones.txt": b"a new file\n"}
+        changed = {"commit": head, "dirty": True, "changes": 1, "changes_sha256": changes_digest(zones)}
+        self.assertEqual(batch.build_of(tree / "eval"), changed)
+        # Other bytes in a file of Looper, and one more file of Looper, give the same record.
+        more = {**looper, "to-do.json.context/work-00-session-1/task.json": "{}\n"}
+        for name in more:
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text("[{}]\n", encoding="utf-8")
+        self.assertEqual(batch.build_of(tree / "eval"), changed)
+        # The rule holds for the three names at the root of the work tree only. A file of the project with such a name
+        # below another directory is a change, and so is a file whose name starts with such a name.
+        (tree / "eval" / "to-do.json").write_text("[]\n", encoding="utf-8")
+        (tree / "to-do.json.bak").write_text("[]\n", encoding="utf-8")
+        project = {**zones, b"?? eval/to-do.json": b"[]\n", b"?? to-do.json.bak": b"[]\n"}
+        self.assertEqual(batch.build_of(tree / "eval"), {**changed, "changes": 3, "changes_sha256": changes_digest(project)})
 
     def test_an_output_directory_that_is_new_or_empty_is_accepted_and_one_that_holds_files_is_refused(self):
         root = Path(tempfile.mkdtemp(prefix="t031-output-"))
