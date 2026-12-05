@@ -1,0 +1,9 @@
+# Context
+
+Operator-ordered stop of the Looper run at ~08:45 UTC Dec 5 (drain;
+T143 finished and integrated during the drain, done 74, integrated 91).
+Push 7316614..d9dc4b3: merge 574fa64 carries the tree of the line tip
+fa87d6d (Integrate T143); d9dc4b3 records to-do.json (171 tasks) and
+its schema. Scan of the range found only fake test fixtures
+(sk-ant-0123..., golden-gate-secret-value-0001) in redaction-refusal
+tests. The later milestone review of aaf0782 passed verify 3,176.
