@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as nodeTimers from 'node:timers/promises';
@@ -3411,6 +3411,124 @@ describe('the job adapter', () => {
     expect(outcome).toMatchObject({ ok: true, result: { outcome: 'applied', skipped: 4 } });
     expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: { skipped: 4 } });
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a branch of the live mode states one independence group for the sources of an answer that derive from one origin, and they count once as corroboration', async () => {
+    const fixture = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // The fixture mode has no judgment of dependence, so its acceptance does not depend on it.
+    expect(fixture.decisions?.judgeDependence).toBeUndefined();
+    // An answer of Parallel with four pages on four hosts: a release of Northwind, its syndicated copy, a report that
+    // derives from the release, and a note with a check of its own. No two pages have the same text.
+    const REVENUE = 'Northwind reported revenue of $4.2 billion for 2024.';
+    const QUOTE = 'Northwind reported revenue of $4.2 billion for 2024';
+    const RELEASE = 'https://ir.northwind.example/news/2024-results';
+    const COPY = 'https://www.citydaily.example.net/business/northwind-2024';
+    const MORNING = 'https://www.morningreport.example.org/markets/northwind-year';
+    const ANALYST = 'https://www.independent-research.example.edu/notes/northwind-2024';
+    const pages = [
+      { url: RELEASE, title: 'Northwind announces its 2024 results', excerpts: ['Northwind reported revenue of $4.2 billion for 2024, up 9 percent from 2023.'] },
+      { url: COPY, title: 'City Daily: Northwind results', excerpts: ['Northwind reported revenue of $4.2 billion for 2024, the company said on Tuesday, up 9 percent from 2023.'] },
+      { url: MORNING, title: 'Morning Report: the Northwind year', excerpts: ['In its 2024 accounts, Northwind reported revenue of $4.2 billion for 2024, a record for the company.'] },
+      { url: ANALYST, title: 'Analyst note on the Northwind accounts', excerpts: ['Our check of the filing confirms the figure: Northwind reported revenue of $4.2 billion for 2024.'] },
+    ];
+    // The titles of the pages that derive from the release.
+    const DERIVES: ReadonlySet<string> = new Set(['Northwind announces its 2024 results', 'City Daily: Northwind results', 'Morning Report: the Northwind year']);
+    /** Each request of the judgment of dependence, with its number of sources and of pairs. */
+    const dependence: { sources: number; pairs: number }[] = [];
+    let jevAvailable = true;
+    // The search of Parallel answers with the four pages. Jev answers that two pages derive from one origin when the
+    // release is the origin of both. Each other question gets the answer `yes`, or the relation `supports`.
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url !== MEASURED_JEV_CONFIGURATION.endpoint) return Response.json({ results: pages });
+      const body = JSON.parse(String(init?.body)) as { state: { items?: { title: string }[] }; questions: Record<string, { type: string; instructions?: string }> };
+      const derives = (question: { type: string; instructions?: string }): boolean => /derive from one origin/.test(question.instructions ?? '');
+      if (Object.values(body.questions).some(derives)) dependence.push({ sources: body.state.items?.length ?? 0, pairs: Object.keys(body.questions).length });
+      if (!jevAvailable) return new Response('The provider is not available.', { status: 503 });
+      const answers = Object.fromEntries(
+        Object.entries(body.questions).map(([id, question]) => {
+          if (derives(question)) {
+            const named = [...(question.instructions ?? '').matchAll(/state\.items\[(\d+)\]/g)].map((match) => Number(match[1]));
+            const dependent = named.every((at) => DERIVES.has(body.state.items?.[at]?.title ?? ''));
+            return [id, { type: 'noul', noul: dependent ? 0.9 : 0.1 }];
+          }
+          return question.type === 'choice'
+            ? [id, { type: 'choice', choice: 'supports', probabilities: { supports: 0.9, contradicts: 0.05, insufficient: 0.05 } }]
+            : [id, { type: 'noul', noul: 0.9 }];
+        }),
+      );
+      return new Response(JSON.stringify({ model: MEASURED_JEV_CALIBRATION.version, answers, usage: { input_tokens: 900, output_tokens: 90 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const live = makeProviders({ mode: 'live', environment: 'test', ledger: ledgerOf(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch });
+    // The adapters of the search and of the decisions are the adapters of the live mode. The research model is the model
+    // of the fixture mode. It states the claim for each passage that has the quote.
+    const research: WorkerProviders['research'] = {
+      ...fixture.research,
+      extract: async ({ passages }) => ({ claims: (passages ?? []).filter(({ text }) => text.includes(QUOTE)).map(({ sourceId }) => ({ text: REVENUE, quote: QUOTE, sourceId })) }),
+    };
+    const providers: WorkerProviders = { ...fixture, research, retrieval: live.retrieval, decisions: live.decisions, decisionsFor: live.decisionsFor };
+    /**
+     * A run with the policy of the live process and the plan of the fixture model. Its first branch searches one query.
+     * The round of the coordinator then consolidates the candidates of the branch into claims.
+     */
+    const search = async (): Promise<{ run: ResearchRun; task: StoredTask; outcome: TaskOutcome; ledger: EvidenceLedger }> => {
+      const run = await runOf((await createResearchService({ store, configuration: live.writerPolicy }).createRun(OWNER, requestOf())).id);
+      await service.advanceRun(run.id, { to: 'researching' });
+      const plan = await fixture.research.plan(run.request.topic, callContext(run.id));
+      await service.setPlan(run.id, { plan });
+      const branch = plan.branches[0] as ResearchPlan['branches'][number];
+      const work = { branchId: branch.id, objective: branch.objective, queries: ['Northwind revenue 2024'], round: 1 };
+      const params = await admitJob(run, 'research.branch', work, work);
+      const { handler } = jobHandler('research.branch', providers);
+      const outcome = await handler(params, fakeContext().ctx);
+      await service.consolidateEvidence(run.id);
+      const ledger = (await service.loadRun(run.id)).ledger as EvidenceLedger;
+      const task = (await store.tasks.get(run.id, params.taskKey)) as StoredTask;
+      await service.cancelRun(OWNER, run.id);
+      return { run, task, outcome, ledger };
+    };
+
+    // The live mode gives the run the decision provider of its calibration, and that provider judges the dependence of two sources.
+    const first = await search();
+    expect(first.run.configuration.calibration).toEqual(MEASURED_JEV_CALIBRATION);
+    const decisions = providers.decisionsFor?.({ calibration: first.run.configuration.calibration });
+    expect([typeof decisions?.judgeDependence, decisions === live.decisions]).toEqual(['function', true]);
+    expect(dependence).toEqual([{ sources: 4, pairs: 6 }]);
+    expect([first.outcome, first.task]).toMatchObject([{ ok: true, result: { outcome: 'applied', sources: 4, grouped: 3, dependence: { pairs: 6, unjudged: 0 } } }, { state: 'succeeded', result: { grouped: 3, dependence: { pairs: 6, unjudged: 0 } } }]);
+    // The name of the group is a digest of the canonical links of the set. The ledger of the store keeps it.
+    const group = `dep_${createHash('sha256').update([RELEASE, COPY, MORNING].sort().join('\n'), 'utf8').digest('hex').slice(0, 24)}`;
+    expect(first.ledger.sources.map(({ canonicalUrl, independenceGroup }) => [canonicalUrl, independenceGroup ?? null] as const).sort(([left], [right]) => left.localeCompare(right))).toEqual([
+      [RELEASE, group],
+      [COPY, group],
+      [ANALYST, null],
+      [MORNING, group],
+    ]);
+    // The consolidation made one claim of the four candidates. Four passages support it. Three of them belong to one
+    // group, so the claim has two independent sources.
+    expect([first.ledger.claims.length, first.ledger.links.length, first.ledger.claims[0]?.independentCorroboration]).toEqual([1, 4, 2]);
+    // One request judged the sources, and one judged the six pairs.
+    expect((await attemptsOf(first.run.id)).filter((row) => row.provider !== 'fixture').map((row) => `${row.provider}:${row.operation}:${row.status}`).sort()).toEqual([
+      'jev:judge:succeeded',
+      'jev:judge:succeeded',
+      'parallel:search:succeeded',
+    ]);
+
+    // The decision provider is down. The task succeeds, no source has a group, and the four pages count as four sources.
+    jevAvailable = false;
+    const failed = await search();
+    expect(dependence).toEqual([{ sources: 4, pairs: 6 }, { sources: 4, pairs: 6 }]);
+    // The result of the stored task says that no one judged the six pairs, so the absent group is not read as six independent pairs.
+    expect([failed.outcome, failed.task]).toMatchObject([{ ok: true, result: { outcome: 'applied', sources: 4, grouped: 0, dependence: { pairs: 6, unjudged: 6 } } }, { state: 'succeeded', result: { grouped: 0, dependence: { pairs: 6, unjudged: 6 } } }]);
+    expect([failed.ledger.sources.length, failed.ledger.sources.some(({ independenceGroup }) => independenceGroup !== undefined)]).toEqual([4, false]);
+    expect(failed.ledger.claims[0]?.independentCorroboration).toBe(4);
+    // The fallback recorded that no one judged the six pairs. It made no call to the research model: the ledger has no attempt of Cerebras.
+    const fallback = live.decisions as DecisionFallback;
+    expect(fallback.fallbacks(failed.run.id).filter(({ operation }) => operation === 'judgeDependence').map(({ coverage }) => coverage)).toEqual([{ deterministic_filter: 0, research_model: 0, skipped: 6 }]);
+    expect((await attemptsOf(failed.run.id)).filter((row) => row.provider !== 'fixture').map((row) => `${row.provider}:${row.operation}:${row.status}`).sort()).toEqual([
+      'jev:judge:failed',
+      'jev:judge:failed',
+      'parallel:search:succeeded',
+    ]);
   }, DATABASE);
 
   test('a crash after the commit of the batch leaves the record open, and the next delivery finds the batch and does no work again', async () => {

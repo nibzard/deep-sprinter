@@ -3,7 +3,7 @@ import type { JudgmentSource, Relation } from '../../research/evidence/index';
 import { INTENTS, COMPLEXITIES, RETRIEVAL_ROUTES } from '../../research/runs/intake';
 import { safeParseContract } from '../../service/validation/errors';
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
-import { text } from '../../service/validation/primitives';
+import { ruleIssue, text } from '../../service/validation/primitives';
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { CallContext, Decision, JudgmentInput } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
@@ -28,6 +28,8 @@ export const DECISION_TYPES = [
   'claim_relation',
   // Duplicate or redundant finding.
   'duplicate_finding',
+  // Dependence of two sources: a copy, a syndication or a report that derives from another source.
+  'source_dependence',
   // Gap importance and expected novelty.
   'gap_importance',
   'expected_novelty',
@@ -71,6 +73,10 @@ export const BINARY_LABELS = ['yes', 'no'] as const;
 /** The labels of the duplicate judgment of two statements. */
 export const DUPLICATE_LABELS = ['duplicate', 'distinct'] as const;
 export type DuplicateLabel = (typeof DUPLICATE_LABELS)[number];
+
+/** The labels of the judgment of the dependence of two sources. */
+export const DEPENDENCE_LABELS = ['dependent', 'independent'] as const;
+export type DependenceLabel = (typeof DEPENDENCE_LABELS)[number];
 
 /** The labels of the citation entailment screening. */
 export const ENTAILMENT_LABELS = ['entailed', 'not_entailed'] as const;
@@ -165,6 +171,28 @@ export type ClaimBatchInput = Readonly<{ pairs: readonly JudgmentInput[] }>;
 export const DuplicateInputSchema = z.object({ first: CLAIM, second: CLAIM });
 export type DuplicateInput = z.output<typeof DuplicateInputSchema>;
 
+/**
+ * Request of the judgment of the dependence of several pairs of sources in one call. A pair names two different items
+ * of `sources`, by their number from 0, the lower number first.
+ */
+export const DependenceBatchInputSchema = z
+  .object({
+    sources: z.array(z.object({ title: TITLE, snippet: PASSAGE })).min(2).max(PROVIDER_LIMITS.sourcesPerJudgment),
+    pairs: z.array(z.object({ first: z.int().min(0), second: z.int().min(0) })).min(1).max(PROVIDER_LIMITS.pairsPerJudgment),
+  })
+  .check(({ value, issues }) => {
+    for (const [index, pair] of value.pairs.entries()) {
+      if (pair.first >= pair.second || pair.second >= value.sources.length) {
+        issues.push(ruleIssue(pair, ['pairs', index], 'inconsistent_fields', 'A pair must name two different items of `sources`, by their number from 0, the lower number first.'));
+      }
+    }
+  });
+/** `sources` and `pairs` are `readonly`, so a caller can pass lists that are frozen. */
+export type DependenceBatchInput = Readonly<{
+  sources: readonly Pick<SourceInput, 'title' | 'snippet'>[];
+  pairs: readonly { readonly first: number; readonly second: number }[];
+}>;
+
 /** Request of the rating of a gap. `covered` states what the evidence already establishes. */
 export const GapInputSchema = z.object({ question: QUESTION, covered: PASSAGE, gap: QUESTION });
 export type GapInput = z.output<typeof GapInputSchema>;
@@ -225,6 +253,26 @@ export interface DuplicateJudgment extends JudgedByModel {
   readonly decision: Decision;
   readonly screen: DuplicateScreen;
   /** The probability that the two statements are duplicates. */
+  readonly probability?: number;
+}
+
+/**
+ * How the judgment of the dependence of two sources was made. `exact_text`: the two sources have the same normalized
+ * text. `decision_provider`: the decision provider judged the pair. `skipped`: the decision provider failed on that
+ * pair.
+ */
+export type DependenceScreen = 'exact_text' | 'decision_provider' | 'skipped';
+
+/**
+ * Response of the judgment of the dependence of two sources (spec.md §4.5: "syndicated copies and derivative
+ * reporting are not independent corroboration"). The judgment reads the title and the excerpt of each source. The
+ * label of `decision` is `dependent` when the two sources derive from one origin.
+ */
+export interface DependenceJudgment extends JudgedByModel {
+  readonly source: JudgmentSource;
+  readonly decision: Decision;
+  readonly screen: DependenceScreen;
+  /** The probability that the two sources are dependent. */
   readonly probability?: number;
 }
 
@@ -305,6 +353,8 @@ export interface ResearchDecisions {
   /** Judges several claim-passage pairs in one call. The results are in the order of `pairs`. */
   judgeClaims(input: ClaimBatchInput, context: CallContext): Promise<readonly ClaimRelation[]>;
   judgeDuplicate(input: DuplicateInput, context: CallContext): Promise<DuplicateJudgment>;
+  /** Judges several pairs of sources in one call. The results are in the order of `pairs`. */
+  judgeDependence(input: DependenceBatchInput, context: CallContext): Promise<readonly DependenceJudgment[]>;
   scoreGap(input: GapInput, context: CallContext): Promise<GapScore>;
   scoreGaps?(inputs: readonly GapInput[], context: CallContext): Promise<readonly GapScore[]>;
   screenAnswer(input: AnswerScreenInput, context: CallContext): Promise<AnswerScreening>;

@@ -13,6 +13,7 @@ import {
   type CitationInput,
   type ClaimRelation,
   type Complexity,
+  type DependenceJudgment,
   type DuplicateJudgment,
   type GapScore,
   type Intent,
@@ -279,6 +280,19 @@ export function duplicateByScreen(first: string, second: string): DuplicateJudgm
 }
 
 /**
+ * The judgment of the dependence of two sources by a comparison of their texts (spec.md §4.5). The sources are
+ * dependent when their normalized texts are the same: a copy. Each other pair stays for the decision provider, and
+ * only that provider can tell. No comparison of words can: the results of one query share a subject, so a derivative
+ * report and an unrelated page differ as little in their words as two unrelated pages. In the 16 answers of Parallel
+ * that tests/fixtures/parallel holds (865 pairs of results), 97 percent of the pairs share a subject word, and no
+ * two results have the same text.
+ */
+export function dependenceByScreen(first: Pick<SourceInput, 'title' | 'snippet'>, second: Pick<SourceInput, 'title' | 'snippet'>): DependenceJudgment | undefined {
+  if (normalizeClaimText(`${first.title} ${first.snippet}`) !== normalizeClaimText(`${second.title} ${second.snippet}`)) return undefined;
+  return deepFreeze({ source: 'deterministic_filter', decision: decisionOf('dependent', undefined, false), screen: 'exact_text' });
+}
+
+/**
  * The screening of an answer: a rule makes the judgment of relevance, and `correctness` is the judgment that the
  * caller supplies. `source` is `research_model` when the research model made that judgment. `researchModelChecked`
  * is `true` then, so the escalation does not send the answer to the research model again.
@@ -312,6 +326,11 @@ export function skippedCitation(): CitationCheck {
 /** The duplicate judgment that no one made: `distinct`. The two statements stay apart. */
 export function skippedDuplicate(): DuplicateJudgment {
   return deepFreeze({ source: 'skipped', decision: decisionOf('distinct', undefined, true), screen: 'skipped' });
+}
+
+/** The judgment of dependence that no one made: `independent`. The two sources get no group, and they count as they did without one. */
+export function skippedDependence(): DependenceJudgment {
+  return deepFreeze({ source: 'skipped', decision: decisionOf('independent', undefined, true), screen: 'skipped' });
 }
 
 /** The rating of a gap that no one made: two decisions without a score. */

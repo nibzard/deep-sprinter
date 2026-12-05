@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { proposeMergeCandidates } from '../src/research/evidence/index';
+import { contentWords, diceCoefficient, proposeMergeCandidates } from '../src/research/evidence/index';
 import { admitRun, type CalibrationSettings, type RunPolicy } from '../src/research/runs/index';
 import { parseContract } from '../src/service/validation/errors';
 import { DATA_RULE, dataOf } from '../src/providers/generation/prompts';
@@ -39,6 +39,7 @@ import {
   createProviderCaller,
   decided,
   decisionOf,
+  dependenceByScreen,
   duplicateByScreen,
   entailmentRequestOf,
   escalationOf,
@@ -48,6 +49,7 @@ import {
   relationRequestOf,
   relevantByTerms,
   skippedCitation,
+  skippedDependence,
   skippedDuplicate,
   skippedGap,
   skippedRating,
@@ -69,6 +71,8 @@ import {
   type BinaryJudgment,
   type DecisionThresholds,
   type DecisionType,
+  type DependenceBatchInput,
+  type DependenceJudgment,
   type FallbackNeed,
   type FallbackRecord,
   type FallbackUsage,
@@ -90,10 +94,12 @@ import {
   type ReservationAmounts,
   type RetrievalRoute,
   type ScoreInput,
+  type SearchResult,
   type SourceInput,
   type TokenUsage,
 } from '../src/providers/index';
 import { costOf, operationOf, outputTokensOf, reservationOf, thresholdOf, tokensOf, type JevPrices } from '../src/providers/jev/contract';
+import { searchAnswerOf, searchResultsOf } from '../src/providers/parallel/contract';
 import { failureTextOf, readEnvelope } from '../src/providers/jev/http';
 import {
   MOST_CHOICE_CRITERIA,
@@ -159,6 +165,30 @@ const UNRELATED: JudgmentInput = { claim: 'The bridge opened in 1937.', passage:
 const PAIRS = [PAIR, UNRELATED];
 /** A pair that the comparison of the texts finds plausible, so the adapter asks the provider. */
 const PLAUSIBLE = { first: 'The limit is 300 requests.', second: 'The limit is 300 requests in a minute.' };
+/**
+ * Five sources for the judgment of the dependence of two sources (spec.md §4.5): a release of Northwind, a report
+ * that derives from it, a page on another subject, a copy of the release with the same words in the other order, and
+ * the release in another case and with other spaces. The last source has the normalized text of the release.
+ */
+const RELEASE = { title: 'Northwind reports 2024 results', snippet: 'Northwind reported revenue of $4.2 billion for 2024, up 11 percent from 2023.' };
+const REPORT = { title: 'Northwind revenue for 2024', snippet: 'Northwind said that its revenue of 2024 was $4.2 billion, a rise of 11 percent over 2023.' };
+const TRAINS = { title: 'A blog about trains', snippet: 'The weather in Lisbon is mild in November.' };
+const COPY = { title: 'Northwind REPORTED revenue of $4.2 billion for 2024, up 11 percent from 2023.', snippet: 'Northwind reports 2024 results' };
+const RESTATED = { title: 'Northwind REPORTS 2024 results', snippet: '  northwind reported revenue of $4.2 billion for 2024, up 11 percent from 2023. ' };
+const DEPENDENCE_SOURCES = [RELEASE, REPORT, TRAINS, COPY, RESTATED];
+/**
+ * Four pairs of the sources above, by their number in rising order: the report and `COPY`, the release and the
+ * report, the release and `RESTATED`, and the release and `COPY`. The comparison of the texts decides the third pair,
+ * because `RESTATED` is a copy of the release. The three other pairs stay for the provider. No pair names the page
+ * on trains.
+ */
+const DEPENDENCE_PAIRS: readonly { readonly first: number; readonly second: number }[] = [
+  { first: 1, second: 3 },
+  { first: 0, second: 1 },
+  { first: 0, second: 4 },
+  { first: 0, second: 3 },
+];
+const DEPENDENCE_ANSWERS = { pair_0: noul(0.88), pair_1: noul(0.2), pair_2: noul(0.6) };
 const GAP = {
   question: 'cost of Jev 1.14',
   covered: 'Two pages state the price per million tokens.',
@@ -726,6 +756,26 @@ const DUPLICATE_BODY = {
   },
 };
 
+const DEPENDENT_QUESTION = (first: string, second: string): Record<string, unknown> => ({
+  type: 'noul',
+  instructions: `Do the sources at \`${first}\` and \`${second}\` derive from one origin?`,
+  criteria: {
+    true: 'One is a copy or a syndication of the other, or one repeats or rewords what the other states, as a report of a press release does',
+    false: 'Each states its own reporting, analysis or data, or they share only a subject',
+  },
+});
+
+// The pairs (report, COPY), (release, report) and (release, COPY) go to the provider. The state has their sources once, in the order of the first pair that names each. RESTATED and the page on trains are not in the state.
+const DEPENDENCE_BODY = {
+  model: MODEL,
+  state: { items: [REPORT, COPY, RELEASE] },
+  questions: {
+    pair_0: DEPENDENT_QUESTION('state.items[0]', 'state.items[1]'),
+    pair_1: DEPENDENT_QUESTION('state.items[2]', 'state.items[0]'),
+    pair_2: DEPENDENT_QUESTION('state.items[2]', 'state.items[1]'),
+  },
+};
+
 const GAP_BODY = {
   model: MODEL,
   state: GAP,
@@ -900,8 +950,8 @@ describe('configuration', () => {
     // The port `DecisionProvider`, the decisions of spec.md §5.2, `ask`, and the members that a caller reads.
     expect(Object.keys(provider).sort()).toEqual(
       [
-        'ask', 'calibration', 'checkCitation', 'checkCitations', 'classify', 'classifyIntent', 'judge', 'judgeClaim', 'judgeClaims', 'judgeDuplicate',
-        'judgeSource', 'judgeSources', 'ledger', 'model', 'provider', 'score', 'scoreGap', 'scoreGaps', 'screenAnswer',
+        'ask', 'calibration', 'checkCitation', 'checkCitations', 'classify', 'classifyIntent', 'judge', 'judgeClaim', 'judgeClaims', 'judgeDependence',
+        'judgeDuplicate', 'judgeSource', 'judgeSources', 'ledger', 'model', 'provider', 'score', 'scoreGap', 'scoreGaps', 'screenAnswer',
       ].sort(),
     );
   });
@@ -932,13 +982,15 @@ describe('configuration', () => {
     }
     expect([MEASURED_JEV_CALIBRATION.thresholds, Object.isFrozen(MEASURED_JEV_CALIBRATION.thresholds)]).toEqual([UNCALIBRATED_JEV_THRESHOLDS, true]);
     // The types of spec.md §5.2: `classify` and `score` of the port, and the seven decisions with their parts. `judge` of
-    // the port is the relation of a passage to a claim.
+    // the port is the relation of a passage to a claim. `duplicate_finding` and `source_dependence` compare two
+    // statements, and two sources.
     expect(DECISION_TYPES).toEqual([
       'classification', 'rating',
       'intent', 'complexity', 'retrieval_route',
       'source_relevance', 'primary_source_likelihood',
       'claim_relation',
       'duplicate_finding',
+      'source_dependence',
       'gap_importance', 'expected_novelty',
       'answer_relevance', 'answer_correctness',
       'citation_entailment',
@@ -1136,6 +1188,33 @@ describe('the decisions of spec.md §5.2: the request and the response of each o
     await expectAnswered(ledger, 'judge');
   });
 
+  test('judgeDependence sends each pair that is not a copy in one request, and returns the judgment of each pair in the order of the input', async () => {
+    answers(envelope(DEPENDENCE_ANSWERS));
+    const { provider, ledger } = jev();
+    const result = await provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: DEPENDENCE_PAIRS }, context());
+    // The state has the report, COPY and the release, in the order of the first pair that names each. No question names RESTATED or the page on trains, so they are not in the state.
+    expect(bodyOf(0)).toEqual(DEPENDENCE_BODY);
+    expect(result).toEqual([
+      { ...BY_PROVIDER, decision: { label: 'dependent', score: 0.88 }, screen: 'decision_provider', probability: 0.88 },
+      { ...BY_PROVIDER, decision: { label: 'independent', score: 0.8 }, screen: 'decision_provider', probability: 0.2 },
+      // The third pair is the release and RESTATED, a copy. The comparison of the texts decided it, and it states no strength and no model.
+      { source: 'deterministic_filter', decision: { label: 'dependent' }, screen: 'exact_text' },
+      // The threshold of the type is 0.7. A probability of 0.6 gives a judgment that is uncertain.
+      { ...BY_PROVIDER, decision: { label: 'dependent', score: 0.6, uncertain: true }, screen: 'decision_provider', probability: 0.6 },
+    ]);
+    expect([sent.length, isFrozenDeep(result)]).toEqual([1, true]);
+    await expectAnswered(ledger, 'judge');
+  });
+
+  test('judgeDependence makes no call when each pair is a copy', async () => {
+    // The second source states the text of the release in another case and with other spaces.
+    const { provider, ledger } = jev();
+    const result = await provider.judgeDependence({ sources: [RELEASE, RESTATED], pairs: [{ first: 0, second: 1 }] }, context());
+    expect(result).toEqual([{ source: 'deterministic_filter', decision: { label: 'dependent' }, screen: 'exact_text' }]);
+    // The comparison of the texts is a fact and not a judgment of a model: the adapter states no strength and no model.
+    expect([sent, await ledger.listAttempts(RUN_ID), isFrozenDeep(result)]).toEqual([[], [], true]);
+  });
+
   test('scoreGap sends the question, the evidence that it has and the gap with two score questions: importance and expected novelty', async () => {
     answers(envelope({ importance: score(2.5, spread(2), 0.75), novelty: score(3.25, spread(3), 0.6) }));
     const { provider, ledger } = jev();
@@ -1212,6 +1291,7 @@ describe('the decisions of spec.md §5.2: the request and the response of each o
       (provider, context) => provider.judgeClaim(PAIR, context),
       (provider, context) => provider.judgeClaims({ pairs: PAIRS }, context),
       (provider, context) => provider.judgeDuplicate(PLAUSIBLE, context),
+      (provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: DEPENDENCE_PAIRS }, context),
       (provider, context) => provider.scoreGap(GAP, context),
       (provider, context) => provider.screenAnswer(SCREEN, context),
       (provider, context) => provider.checkCitation(CITATION, context),
@@ -1263,6 +1343,8 @@ describe('batching', () => {
         'judge',
         { item_0_entailed: noul(0.98), item_1_entailed: noul(0.02) },
       ],
+      // The third pair is a copy. The comparison of the texts decides it, so three questions go in one request.
+      ['judgeDependence', (provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: DEPENDENCE_PAIRS }, context), 3, 'judge', DEPENDENCE_ANSWERS],
     ];
     for (const [index, [name, call, questions, operation, answer]] of batch.entries()) {
       answers(envelope(answer));
@@ -1821,6 +1903,27 @@ describe('the boundary of the adapter', () => {
     }
   });
 
+  test('judgeDependence states the side of the probability 0.5 and its distance from it: 0.5 is dependent, and a result below the threshold is uncertain', async () => {
+    const rows: readonly [number, Decision][] = [
+      [0.88, { label: 'dependent', score: 0.88 }],
+      [0.7, { label: 'dependent', score: 0.7 }],
+      [0.5, { label: 'dependent', score: 0.5, uncertain: true }],
+      [0.495, { label: 'independent', score: 0.505, uncertain: true }],
+      [0.3, { label: 'independent', score: 0.7 }],
+      [0.2, { label: 'independent', score: 0.8 }],
+    ];
+    const input: DependenceBatchInput = { sources: DEPENDENCE_SOURCES, pairs: [{ first: 0, second: 1 }] };
+    for (const [probability, decision] of rows) {
+      resetServer();
+      answers(envelope({ pair_0: noul(probability) }));
+      const { provider } = jev();
+      expect([probability, await provider.judgeDependence(input, context())]).toEqual([
+        probability,
+        [{ ...BY_PROVIDER, decision, screen: 'decision_provider', probability }],
+      ]);
+    }
+  });
+
   test('screenAnswer sends a pivotal answer with an uncertain judgment to the research model: the decision provider is not that model', async () => {
     // A call that repeats the request of an earlier call of one task gets the stored answer of that call. The calls
     // of this test are separate logical calls, so each has its own task.
@@ -2130,6 +2233,25 @@ describe('thresholds by model version and by decision type (spec.md §5.2)', () 
     expect(await provider.checkCitation(CITATION, own())).toEqual({ ...uncertainCitation, model: MODEL });
   });
 
+  test('a judgment of dependence is uncertain when no threshold of its type applies: a calibration without the type, or a response of another model', async () => {
+    // A call that repeats the request of an earlier call of one task gets the stored answer of that call.
+    let ownTask = 0;
+    const own = (): CallContext => context({ taskId: `task_of_the_test_${++ownTask}` });
+    // A run that admission sealed before the type `source_dependence` existed has a calibration without that type.
+    const withoutTheType: DecisionThresholds = Object.fromEntries(DECISION_TYPES.filter((type) => type !== 'source_dependence').map((type) => [type, 0.7]));
+    answers(envelope({ pair_0: noul(0.9) }), envelope({ pair_0: noul(0.9) }, { model: 'jev-1.15.0' }), envelope({ pair_0: noul(0.9) }));
+    const sealed = jev({ calibration: { ...MEASURED_JEV_CALIBRATION, thresholds: withoutTheType } });
+    const measured = jev();
+    const input: DependenceBatchInput = { sources: DEPENDENCE_SOURCES, pairs: [{ first: 0, second: 1 }] };
+    // Without a threshold, the judgment keeps its strength and is uncertain.
+    expect((await sealed.provider.judgeDependence(input, own()))[0]?.decision).toEqual({ label: 'dependent', score: 0.9, uncertain: true });
+    expect((await measured.provider.judgeDependence(input, own()))[0]?.decision).toEqual({ label: 'dependent', score: 0.9, uncertain: true });
+    // The calibration of the measurement states the threshold of the type, and the model of the response is its version.
+    expect(await measured.provider.judgeDependence(input, own())).toEqual([
+      { ...BY_PROVIDER, decision: { label: 'dependent', score: 0.9 }, screen: 'decision_provider', probability: 0.9 },
+    ]);
+  });
+
   test('each decision type has its own threshold, and the calibration of one type leaves the other types alone', async () => {
     answers(
       envelope(INTENT_ANSWERS),
@@ -2169,6 +2291,7 @@ describe('thresholds by model version and by decision type (spec.md §5.2)', () 
       ['judgeSource', (provider, context) => provider.judgeSource(SOURCE, context), ['source_relevance', 'primary_source_likelihood']],
       ['judgeClaim', (provider, context) => provider.judgeClaim(PAIR, context), ['claim_relation']],
       ['judgeDuplicate', (provider, context) => provider.judgeDuplicate(PLAUSIBLE, context), ['duplicate_finding']],
+      ['judgeDependence', (provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: [{ first: 0, second: 1 }] }, context), ['source_dependence']],
       ['scoreGap', (provider, context) => provider.scoreGap(GAP, context), ['gap_importance', 'expected_novelty']],
       ['screenAnswer', (provider, context) => provider.screenAnswer(SCREEN, context), ['answer_relevance', 'answer_correctness']],
       ['checkCitation', (provider, context) => provider.checkCitation(CITATION, context), ['citation_entailment']],
@@ -2571,6 +2694,11 @@ describe('requests with a defect', () => {
       ['judgeClaims: no pair', by((provider, context) => provider.judgeClaims({ pairs: [] }, context), 'judge_claims', 'input.pairs')],
       ['judgeClaims: 51 pairs', by((provider, context) => provider.judgeClaims({ pairs: manyOf(PAIR) }, context), 'judge_claims', 'input.pairs')],
       ['judgeDuplicate: an empty second statement', by((provider, context) => provider.judgeDuplicate({ first: 'a', second: '' }, context), 'judge_duplicate', 'input.second')],
+      ['judgeDependence: a pair that names the same source twice', by((provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: [{ first: 1, second: 1 }] }, context), 'judge_dependence', 'input.pairs[0]')],
+      ['judgeDependence: a pair that names no source', by((provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: [{ first: 0, second: 5 }] }, context), 'judge_dependence', 'input.pairs[0]')],
+      ['judgeDependence: no pair', by((provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: [] }, context), 'judge_dependence', 'input.pairs')],
+      ['judgeDependence: 51 pairs', by((provider, context) => provider.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: manyOf({ first: 0, second: 1 }) }, context), 'judge_dependence', 'input.pairs')],
+      ['judgeDependence: one source', by((provider, context) => provider.judgeDependence({ sources: [RELEASE], pairs: [{ first: 0, second: 0 }] }, context), 'judge_dependence', 'input.sources')],
       ['scoreGap: a blank gap', by((provider, context) => provider.scoreGap({ question: 'q', covered: 'c', gap: ' ' }, context), 'score_gap', 'input.gap')],
       ['screenAnswer: a pivotal flag that is text', by((provider, context) => provider.screenAnswer({ ...SCREEN, pivotal: 'true' } as unknown as AnswerScreenInput, context), 'screen_answer', 'input.pivotal')],
       ['screenAnswer: no pivotal flag', by((provider, context) => provider.screenAnswer({ question: 'q', answer: 'a', evidence: 'e' } as unknown as AnswerScreenInput, context), 'screen_answer', 'input.pivotal')],
@@ -2598,6 +2726,16 @@ describe('requests with a defect', () => {
       provider.checkCitations({ citations: Object.freeze([CITATION]) }, context()),
     ]);
     expect(one.map((results) => results.length)).toEqual([1, 1, 1]);
+    // The boundary admits 50 sources with 50 pairs in one request. Each page of the state differs from the others by its number.
+    const before = sent.length;
+    script.push({ status: 200, generic: true }, { status: 200, generic: true });
+    const pages = Array.from({ length: 50 }, (_, index) => ({ title: 'TypeSafe documentation: models', snippet: `Jev 1.14: Price $42 per Btok, which is $0.042 per Mtok. Page ${index + 1} of 50.` }));
+    const pairs = [...Array.from({ length: 49 }, (_, index) => ({ first: index, second: index + 1 })), { first: 0, second: 49 }];
+    const largest = await provider.judgeDependence({ sources: pages, pairs }, context());
+    expect([largest.length, Object.keys(bodyOf(before).questions).length, bodyOf(before).state.items.length]).toEqual([50, 50, 50]);
+    // The boundary admits lists that are frozen.
+    const frozen = await provider.judgeDependence({ sources: Object.freeze([RELEASE, REPORT]), pairs: Object.freeze([{ first: 0, second: 1 }]) }, context());
+    expect([frozen.length, frozen[0]?.source, isFrozenDeep(frozen)]).toEqual([1, 'decision_provider', true]);
   });
 
   test('the message of a request with a defect names the decision, the member and the first problem', async () => {
@@ -2958,6 +3096,54 @@ describe('the deterministic filters', () => {
     ]).toEqual([undefined, { source: 'deterministic_filter', decision: { label: 'distinct' }, screen: 'lexical' }]);
   });
 
+  test('dependenceByScreen decides a copy, and it keeps each other pair for the provider', () => {
+    const copy: DependenceJudgment = { source: 'deterministic_filter', decision: { label: 'dependent' }, screen: 'exact_text' };
+    // The same text in another case and with other spaces is a copy.
+    expect([dependenceByScreen(RELEASE, RESTATED), dependenceByScreen(RESTATED, RELEASE)]).toEqual([copy, copy]);
+    // The page on trains, a report that derives from the release, and COPY, which has the same words in the other order: only the provider can tell.
+    expect([dependenceByScreen(RELEASE, TRAINS), dependenceByScreen(RELEASE, REPORT), dependenceByScreen(RELEASE, COPY)]).toEqual([undefined, undefined, undefined]);
+    expect([isFrozenDeep(dependenceByScreen(RELEASE, RESTATED))]).toEqual([true]);
+  });
+
+  test('on the recorded answers of Parallel, no two results of one answer have the same text, and 97 percent of the pairs share a subject word', () => {
+    // The answers that T021 recorded from Parallel on 2026-11-29, as the adapter reads them: the title and the excerpt of each page.
+    const dir = join(import.meta.dir, 'fixtures', 'parallel');
+    const site = { provider: 'parallel', operation: 'search' } as const;
+    const resultsOf = new Map(
+      readdirSync(dir)
+        .filter((name) => name.endsWith('.json') && /^(fixed|search)-/.test(name))
+        .sort()
+        .map((name) => {
+          const body = (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { response: { body: unknown } }).response.body;
+          return [name, typeof body === 'object' && body !== null && 'results' in body ? searchResultsOf(searchAnswerOf(body, site), site).results : undefined] as const;
+        }),
+    );
+    const answers = [...resultsOf.values()].filter((results) => results !== undefined);
+    const pairsOf = (results: readonly SearchResult[]): readonly (readonly [SearchResult, SearchResult])[] =>
+      results.flatMap((first, at) => results.slice(at + 1).map((second) => [first, second] as const));
+    const pairs = answers.flatMap((results) => pairsOf(results!));
+    const wordsOf = (result: SearchResult): ReadonlySet<string> => new Set(contentWords(`${result.title} ${result.snippet}`));
+    // Eighteen files state an answer with results, and sixteen of them have two results or more.
+    expect([answers.length, answers.filter((results) => results!.length >= 2).length]).toEqual([18, 16]);
+    // The comparison of the texts decides no pair. Fifteen answers have 10 results and 45 pairs, and one has 20 results and 190 pairs: 19 requests of 50 pairs at most.
+    expect([pairs.length, pairs.filter(([first, second]) => dependenceByScreen(first, second) !== undefined).length, answers.reduce((sum, results) => sum + Math.ceil(pairsOf(results!).length / PROVIDER_LIMITS.pairsPerJudgment), 0)]).toEqual([
+      865,
+      0,
+      19,
+    ]);
+    // Almost each pair shares a subject word, so no comparison of words can separate a derivative report from a page that only shares the subject.
+    expect(pairs.filter(([first, second]) => [...wordsOf(first)].some((word) => wordsOf(second).has(word))).length).toBe(838);
+    // The documentation of the restrictions of logical replication and a guide of a third party on that subject have a Dice coefficient of 0.24. Words cannot tell whether the guide derives from the documentation, so no threshold on words sends the right pairs to the provider.
+    const pairIn = (name: string, titles: readonly [string, string]): readonly [SearchResult, SearchResult] =>
+      pairsOf(resultsOf.get(`${name}.json`)!).find(([first, second]) => [first, second].every((result, at) => (result.title ?? '').includes(titles[at]!)))!;
+    const [documentation, guide] = pairIn('search-max-results', ['29.9. Restrictions', 'First steps with Logical Replication']);
+    expect([documentation.title, guide.title, Number(diceCoefficient(wordsOf(documentation), wordsOf(guide)).toFixed(2))]).toEqual([
+      'PostgreSQL: Documentation: 19: 29.9. Restrictions',
+      'First steps with Logical Replication in PostgreSQL | boringSQL',
+      0.24,
+    ]);
+  });
+
   test('answerByFilter makes the relevance by a rule, and escalationOf escalates only a pivotal answer', () => {
     const certainYes = binaryOf(0.95, 0.7);
     const certainNo = binaryOf(0.05, 0.7);
@@ -3080,6 +3266,7 @@ describe('the results of a decision', () => {
     expect(skippedRelation()).toEqual({ source: 'skipped', relation: { decision: { label: 'insufficient', uncertain: true }, label: 'insufficient' } });
     expect(skippedCitation()).toEqual({ source: 'skipped', decision: { label: 'not_entailed', uncertain: true } });
     expect(skippedDuplicate()).toEqual({ source: 'skipped', decision: { label: 'distinct', uncertain: true }, screen: 'skipped' });
+    expect(skippedDependence()).toEqual({ source: 'skipped', decision: { label: 'independent', uncertain: true }, screen: 'skipped' });
     const gap = skippedGap();
     expect([gap.source, gap.importance.decision, gap.importance.levels, gap.novelty.levels]).toEqual([
       'skipped',
@@ -3264,6 +3451,22 @@ describe('the fallback (spec.md §5.2)', () => {
     expect([Object.isFrozen(fallback), Object.isFrozen(fallback.usageOf(RUN_ID))]).toEqual([true, true]);
   });
 
+  test('a judgment of dependence that the decision provider answers passes through it: no fallback, and no call to the research model', async () => {
+    answers(envelope(DEPENDENCE_ANSWERS));
+    const { fallback, ledger, calls } = fallbackOf();
+    const judged = await fallback.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: DEPENDENCE_PAIRS }, context());
+    expect(judged.map(({ source }) => source)).toEqual(['decision_provider', 'decision_provider', 'deterministic_filter', 'decision_provider']);
+    expect([judged[0], judged[2]]).toEqual([
+      { ...BY_PROVIDER, decision: { label: 'dependent', score: 0.88 }, screen: 'decision_provider', probability: 0.88 },
+      { source: 'deterministic_filter', decision: { label: 'dependent' }, screen: 'exact_text' },
+    ]);
+    expect([calls.length, fallback.fallbacks(RUN_ID), (await ledger.listAttempts(RUN_ID)).map((attempt) => `${attempt.provider}:${attempt.operation}:${attempt.status}`)]).toEqual([
+      0,
+      [],
+      ['jev:judge:succeeded'],
+    ]);
+  });
+
   test('the three requests of the port under a failure: the first label of the request, the research model or a rule, and a rating without a score', async () => {
     for (let count = 0; count < 4; count += 1) unavailable();
     const { fallback, calls } = fallbackOf();
@@ -3370,6 +3573,16 @@ describe('the fallback (spec.md §5.2)', () => {
         coverage: [0, 0, 1],
       },
       {
+        name: 'judgeDependence',
+        call: (fallback, context) => fallback.judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: [{ first: 0, second: 4 }, { first: 0, second: 1 }] }, context),
+        // The release and RESTATED have the same normalized text, so a rule decides that pair. The report derives from the release, and only the provider can tell: the pair gets no judgment, and the research model gets no call.
+        result: [dependenceByScreen(RELEASE, RESTATED), skippedDependence()],
+        decisionType: 'source_dependence',
+        operation: 'judgeDependence',
+        ledgerOperation: 'judge',
+        coverage: [1, 0, 1],
+      },
+      {
         name: 'scoreGap',
         call: (fallback, context) => fallback.scoreGap(GAP, context),
         result: skippedGap(),
@@ -3463,7 +3676,7 @@ describe('the fallback (spec.md §5.2)', () => {
     expect(needs.map((need) => need.decisionType)).toEqual(decisionTypes);
     expect(counted(fallback.usageOf(RUN_ID))).toEqual({
       fallbacks: rows.length,
-      judgments: { deterministic_filter: 14, research_model: 7, skipped: 6 },
+      judgments: { deterministic_filter: 15, research_model: 7, skipped: 7 },
       researchCalls: 7,
       researchCallsAnswered: 7,
       researchCallsFailed: 0,

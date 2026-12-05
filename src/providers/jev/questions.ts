@@ -137,6 +137,30 @@ export const duplicateRequest = (input: { first: string; second: string }): { st
   questions: [entry('duplicate', 'duplicate_finding', DUPLICATE)],
 });
 
+const DEPENDENT = (first: string, second: string): JevQuestion =>
+  noul(`Do the sources at \`${first}\` and \`${second}\` derive from one origin?`, [
+    'One is a copy or a syndication of the other, or one repeats or rewords what the other states, as a report of a press release does',
+    'Each states its own reporting, analysis or data, or they share only a subject',
+  ]);
+
+/**
+ * The state and the questions of the dependence judgment of pairs of sources (spec.md §4.5). The state has each source
+ * that a pair names, once, in the order of its first pair. A source in the state is its title and its excerpt. No
+ * measurement and no live smoke has read an answer to this question.
+ */
+export function dependenceRequest(
+  sources: readonly { title: string; snippet: string }[],
+  pairs: readonly { first: number; second: number }[],
+): { state: Record<string, unknown>; questions: JevQuestionEntry[] } {
+  const used = [...new Set(pairs.flatMap((pair) => [pair.first, pair.second]))];
+  const positionOf = new Map(used.map((at, position) => [at, position] as const));
+  const pathOf = (at: number): string => `state.items[${positionOf.get(at)}]`;
+  return {
+    state: { items: used.map((at) => ({ title: sources[at]!.title, snippet: sources[at]!.snippet })) },
+    questions: pairs.map((pair, index) => entry(`pair_${index}`, 'source_dependence', DEPENDENT(pathOf(pair.first), pathOf(pair.second)))),
+  };
+}
+
 // T004 measured the question of importance with these levels.
 const IMPORTANCE = {
   type: 'score',
