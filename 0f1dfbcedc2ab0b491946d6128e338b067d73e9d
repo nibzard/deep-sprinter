@@ -1,0 +1,13 @@
+# Todo
+
+After the commit 0f1dfbc (the clock of the timeline of a run), on
+2026-12-05:
+
+1. Decide whether the limits of a run must move to one clock
+   across two processes. A worker compares `createdAt` with its
+   own clock. The note of the decision has an analysis (its open
+   question 1).
+2. Decide whether the application sets the zone of its sessions
+   of PostgreSQL to UTC (open question 4 of the same note).
+3. Decide whether the contract states the clock of `timings` in
+   src/api/openapi.json (open question 2).
