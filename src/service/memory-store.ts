@@ -31,6 +31,8 @@ interface RunRecord {
   idempotencyKey: string;
   requestHash: string;
   createdAt: ISODateTime;
+  /** The time of the receipt of the run by the store, on the clock of the store. */
+  receivedAt: ISODateTime;
   updatedAt: ISODateTime;
   /** The last event sequence that the run allocated. */
   eventWatermark: number;
@@ -109,11 +111,18 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+/** The time of the store on the clock of the process that made the run. The store measures the time of a run on its own clock. */
+function stamped({ createdAt, receivedAt }: Pick<RunRecord, 'createdAt' | 'receivedAt'>, now: ISODateTime): ISODateTime {
+  return new Date(Date.parse(createdAt) + Date.parse(now) - Date.parse(receivedAt)).toISOString();
+}
+
 async function createRecord(
   records: Map<Id, RunRecord>,
   input: NewRunRecord,
   owner: Id | null,
   viewOf: (record: RunRecord) => Promise<RunView>,
+  /** The time of the receipt of the run, on the clock of the store. */
+  receivedAt: ISODateTime,
 ): Promise<CreateRunOutcome> {
   const { run } = input;
   if (owner !== null && owner !== run.ownerId) {
@@ -134,6 +143,7 @@ async function createRecord(
     idempotencyKey: input.idempotencyKey,
     requestHash: input.requestHash,
     createdAt: run.createdAt,
+    receivedAt,
     updatedAt: run.createdAt,
     eventWatermark: 0,
     events: NO_EVENTS,
@@ -178,7 +188,7 @@ export class InMemoryRunStore implements RunStore {
   ) {
     const viewOf = async (record: RunRecord): Promise<RunView> => {
       const { run, createdAt, updatedAt, eventWatermark, ledger, phase, stats, stageStarts } = record;
-      const now = Date.parse(this.shared.now());
+      const now = Date.parse(stamped(record, this.shared.now()));
       const usage = await (this.shared.usage?.summarize(run.id) ?? EMPTY_USAGE);
       // The store keeps the time at which a run enters each of its stages.
       return {
@@ -195,7 +205,7 @@ export class InMemoryRunStore implements RunStore {
       };
     };
     this.runs = {
-      create: (input) => this.exclusive((records) => createRecord(records, input, this.owner, viewOf)),
+      create: (input) => this.exclusive((records) => createRecord(records, input, this.owner, viewOf, this.shared.now())),
       find: async (runId) => {
         const record = this.readable(runId);
         return record === null ? null : viewOf(record);
@@ -237,7 +247,7 @@ export class InMemoryRunStore implements RunStore {
             const view = await viewOf(record);
             return { before: view, after: view };
           }
-          const updatedAt = this.shared.now();
+          const updatedAt = stamped(record, this.shared.now());
           // A run that enters a stage keeps the time of that change as the start of the stage.
           const entered = next.status !== record.run.status && (STAMPED_STAGES as readonly string[]).includes(next.status);
           const stageStarts = entered ? { ...record.stageStarts, [next.status as keyof RunTimings]: Date.parse(updatedAt) } : record.stageStarts;

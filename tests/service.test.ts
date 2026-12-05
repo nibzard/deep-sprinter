@@ -1323,6 +1323,29 @@ describe('the research service', () => {
       expect(r.calls.slice(reads)).not.toContain('events.latest');
     });
 
+    test('the store measures the time of a run on its own clock, and it writes that time on the clock of the service that made the run', async () => {
+      // The store reads the clock of the test. Each service reads a clock one minute from it.
+      const r = rig();
+      const MINUTE = 60;
+      const madeBy = async (offset: number) => {
+        const service = createResearchService({ store: r.store, configuration: CONFIGURATION, identity: { newRunId: () => `run_${offset}`, now: () => at(offset) } });
+        const input: CreateRunInput = { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: `key-clock-${offset}` };
+        const { id } = await service.createRun(OWNER, input);
+        const received = await r.service.getRun(OWNER, id);
+        r.tick(2_000);
+        await r.service.advanceRun(id, { to: 'researching' });
+        return { received, started: await r.service.getRun(OWNER, id) };
+      };
+      const behind = await madeBy(-MINUTE);
+      const ahead = await madeBy(MINUTE);
+      // The creation and the receipt of a run are at the same time on the clock of the service that made the run.
+      expect([behind.received.createdAt, behind.received.updatedAt, ahead.received.createdAt, ahead.received.updatedAt]).toEqual([at(-MINUTE), at(-MINUTE), at(MINUTE), at(MINUTE)]);
+      expect([behind.received.timings, ahead.received.timings]).toEqual([{ queued: 0 }, { queued: 0 }]);
+      // The store measured two seconds in the queue on its clock. Each time of the run is on the clock of its service.
+      expect([behind.started.timings, ahead.started.timings]).toEqual([{ queued: 2_000, researching: 0 }, { queued: 2_000, researching: 0 }]);
+      expect([behind.started.updatedAt, ahead.started.updatedAt]).toEqual([at(-MINUTE + 2), at(MINUTE + 2)]);
+    });
+
     test('a run with an attempt that ended with an uncertain charge states that charge apart in its usage', async () => {
       const attempts = new InMemoryProviderAttemptLedger();
       const r = rig(CONFIGURATION, { usage: { summarize: async (id) => runUsageOf(await attempts.summarize(id)) } });

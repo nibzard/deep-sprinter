@@ -28,8 +28,10 @@ type ViewRow = RunRow & Details;
  * The details of the view of a run, as columns of a statement that selects the row of the run with the alias `r`:
  * the last phase and the last stats at or below the watermark of the run, its coverage, the count of its sources,
  * its provider attempts and its cards. An event above the watermark is in none of them.
+ * `now` is the time of the statement on the clock of the process that made the run: the store measures the time of a
+ * run on its own clock. The epochs keep that time exact in a zone of the session that changes its hour.
  */
-const VIEW_COLUMNS = `statement_timestamp() as now,
+const VIEW_COLUMNS = `to_timestamp(extract(epoch from r.created_at) + extract(epoch from statement_timestamp()) - extract(epoch from r.received_at)) as now,
   (select payload ->> 'phase' from research_run_events
    where run_id = r.id and event_type = 'run.phase' and seq <= r.event_seq order by seq desc limit 1) as phase,
   (select payload from research_run_events

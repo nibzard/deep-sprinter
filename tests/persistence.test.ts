@@ -124,6 +124,7 @@ const MIGRATION_IDS = [
   '0004_run_snapshot',
   '0005_evidence_verdicts',
   '0006_provider_responses',
+  '0007_run_received_at',
 ];
 
 const SPEC_TABLES = [
@@ -908,8 +909,8 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth, fifth, sixth] = readMigrations(MIGRATIONS);
-    expect([first, second, third, fourth, fifth, sixth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
+    const [first, second, third, fourth, fifth, sixth, seventh] = readMigrations(MIGRATIONS);
+    expect([first, second, third, fourth, fifth, sixth, seventh].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -920,6 +921,7 @@ describe('the migration runner', () => {
       { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
       { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
       { id: sixth.id, checksum: sixth.checksum, execution_ms: expect.any(Number) },
+      { id: seventh.id, checksum: seventh.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -4197,11 +4199,12 @@ describe('the adapter of the service port', () => {
     await pool.query("update research_runs set stage_starts = '{}' where id = $1", [id]);
     const stored = (await fresh.runs.find(id))!;
     expect(stored.stageStarts).toEqual({});
-    const before = Date.now();
     const researching = await service.getRun(CLIENT, id);
-    // The stage in course starts at the last change of the run, and it follows the clock.
+    // The stage in course starts at the last change of the run, and it follows the clock of the run.
     expect(researching.timings.queued).toBe(Date.parse(stored.updatedAt) - Date.parse(stored.createdAt));
-    expect(researching.timings.researching).toBeGreaterThanOrEqual(before - Date.parse(stored.updatedAt));
+    await Bun.sleep(25);
+    const later = await service.getRun(CLIENT, id);
+    expect(later.timings.researching! - researching.timings.researching!).toBeGreaterThanOrEqual(20);
     // A run in `synthesizing` without a stored start starts its synthesis at its last change. The head states that time.
     await service.stopResearch(id, { reason: 'sufficient' });
     await pool.query("update research_runs set stage_starts = '{}' where id = $1", [id]);
@@ -4259,13 +4262,52 @@ describe('the adapter of the service port', () => {
     });
   });
 
-  it('a run created ahead of the clock of the database shows no negative time', async () => {
-    // The service and the database can read different clocks. The clock of this service is 60 seconds ahead.
-    const ahead = serviceOn(PostgresRunStore.open(pool), { now: () => new Date(Date.now() + 60_000).toISOString() });
-    const { id } = await ahead.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-clock-ahead' });
-    expect(await ahead.getRun(CLIENT, id)).toMatchObject({ status: 'queued', timings: { queued: 0 } });
-    await ahead.advanceRun(id, { to: 'researching' });
-    expect((await ahead.getRun(CLIENT, id)).timings).toEqual({ queued: 0, researching: 0 });
+  it('the store measures the time of a run on its own clock, and it writes that time on the clock of the service that made the run', async () => {
+    // The service and the database can read different clocks. One service is 60 seconds behind the database, and one is 60 seconds ahead.
+    const MINUTE = 60_000;
+    const serviceAt = (offset: number) => serviceOn(PostgresRunStore.open(pool), { now: () => new Date(Date.now() + offset).toISOString() });
+    for (const [name, service] of [['behind', serviceAt(-MINUTE)], ['ahead', serviceAt(MINUTE)]] as const) {
+      const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: `key-service-clock-${name}` });
+      await Bun.sleep(100);
+      // A run in the queue shows the time of the store. The minute between the two clocks is not in it.
+      const { timings } = await service.getRun(CLIENT, id);
+      expect(timings.queued, `${name}, in the queue`).toBeGreaterThanOrEqual(50);
+      expect(timings.queued!, `${name}, in the queue`).toBeLessThan(MINUTE);
+      // The store writes the start of the research on the clock of the service, 100 milliseconds at the least after the creation.
+      await service.advanceRun(id, { to: 'researching' });
+      const stored = (await fresh.runs.find(id))!;
+      const waited = stored.stageStarts.researching! - Date.parse(stored.createdAt);
+      expect(waited, `${name}, after the start`).toBeGreaterThanOrEqual(50);
+      expect(waited, `${name}, after the start`).toBeLessThan(MINUTE);
+      expect(Date.parse(stored.updatedAt) - Date.parse(stored.createdAt), `${name}, after the start`).toBe(waited);
+      // The store keeps the time of the receipt of the run on its own clock. That time is one minute from the time of the service.
+      const skew = Math.abs(Date.parse(stored.createdAt) - Date.parse(stored.receivedAt));
+      expect(Math.abs(skew - MINUTE), name).toBeLessThan(5_000);
+    }
+  });
+
+  it('the time of a run does not depend on the zone of the session', async () => {
+    // A session has the zone of the server. The zone `Europe/Zagreb` changes its hour in March and in October, so it
+    // changed it one time in the last 120 days. An interval and a timestamp give a time one hour away then.
+    const zoned = new pg.Pool({ connectionString: database.url });
+    zoned.on('connect', (client) => void client.query("set timezone = 'Europe/Zagreb'"));
+    try {
+      const service = serviceOn(PostgresRunStore.open(zoned), { now: () => new Date().toISOString() });
+      const { id } = await service.createRun(CLIENT, { ...REQUEST, idempotencyKey: 'key-service-zone' });
+      // The store received the run 120 days ago. The epochs set that instant, because the days of an interval follow the calendar of the zone.
+      const DAYS = 120 * 86_400_000;
+      await zoned.query('update research_runs set received_at = to_timestamp(extract(epoch from received_at) - 120 * 86400) where id = $1', [id]);
+      const inQueue = (await service.getRun(CLIENT, id)).timings;
+      await service.advanceRun(id, { to: 'researching' });
+      const started = (await service.getRun(CLIENT, id)).timings;
+      // The hour that the zone lost or won is in neither time: in the queue and after the start of the research.
+      for (const queued of [inQueue.queued, started.queued]) {
+        expect(queued).toBeGreaterThanOrEqual(DAYS);
+        expect(queued!).toBeLessThan(DAYS + 60_000);
+      }
+    } finally {
+      await zoned.end();
+    }
   });
 
   it('the status of a run and the event of the change commit in one transaction', async () => {

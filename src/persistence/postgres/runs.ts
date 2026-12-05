@@ -22,12 +22,15 @@ export interface StoredRun {
   readonly run: ResearchRun;
   readonly idempotencyKey: string;
   readonly requestHash: string;
-  /** The time of the creation of the run, in the form of `Date.toISOString()`. */
+  /** The time of the creation of the run, on the clock of the process that made it. The form is that of `Date.toISOString()`. */
   readonly createdAt: string;
-  /** The time of the last change of the run, in the form of `Date.toISOString()`. */
+  /** The time of the receipt of the run by the store, on the clock of the store. The form is that of `Date.toISOString()`. */
+  readonly receivedAt: string;
+  /** The time of the last change of the run, on the clock of the process that made the run. The form is that of `Date.toISOString()`. */
   readonly updatedAt: string;
   /** The last event sequence that the run allocated. A reader that has this sequence has each event of the run. */
   readonly eventWatermark: number;
+  /** The time at which the run entered each stage, on the clock of the process that made the run. */
   readonly stageStarts: RunTimings;
   readonly coordinator: CoordinatorState;
 }
@@ -132,6 +135,7 @@ export interface RunRow extends QueryResultRow {
   request_hash: string;
   created_at: Date;
   updated_at: Date;
+  received_at: Date;
   event_seq: string;
   stage_starts: RunTimings;
   coordinator_cursor: string;
@@ -143,8 +147,8 @@ export interface RunRow extends QueryResultRow {
 
 /** Each column of a row of the table `research_runs`. */
 export const RUN_COLUMNS = `id, owner_id, status, topic, mode, optimize_for, report_writer_mode, requested_limits, configuration,
-  stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at, updated_at, event_seq, stage_starts,
-  coordinator_cursor, coordinator_wake_generation, coordinator_epoch, coordinator_status, coordinator_deadline_at`;
+  stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at, updated_at, received_at, event_seq,
+  stage_starts, coordinator_cursor, coordinator_wake_generation, coordinator_epoch, coordinator_status, coordinator_deadline_at`;
 
 /** `RUN_COLUMNS` with the alias `r` of the table, for a statement that joins another table that has a column of the same name. */
 export const RUN_COLUMNS_OF_R = RUN_COLUMNS.split(',').map((column) => `r.${column.trim()}`).join(', ');
@@ -194,6 +198,7 @@ export function storedOf(row: RunRow): StoredRun {
     idempotencyKey: row.idempotency_key,
     requestHash: row.request_hash,
     createdAt: row.created_at.toISOString(),
+    receivedAt: row.received_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     eventWatermark: Number(row.event_seq),
     stageStarts: row.stage_starts,
@@ -226,8 +231,9 @@ export class RunRepository {
       const createdAt = new Date(run.createdAt);
       const inserted = await tx.query(
         `insert into research_runs (id, owner_id, status, topic, mode, optimize_for, report_writer_mode, requested_limits,
-            configuration, stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15, $15)
+            configuration, stop_reason, finalize_requested, retry_of_run_id, idempotency_key, request_hash, created_at,
+            updated_at, received_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15, $15, clock_timestamp())
          on conflict do nothing`,
         [
           run.id,
@@ -344,8 +350,10 @@ export class RunRepository {
         return { before: storedOf(row), after: storedOf(row) };
       }
       if (next.status !== current.status) await lockRunBudget(tx, runId);
+      // The store measures the time of the run on its own clock, and it writes the stamp on the clock of the process
+      // that made the run. The epochs keep the stamp exact in a zone of the session that changes its hour.
       const result = await tx.query<RunRow>(
-        `with stamp as (select greatest($6::timestamptz, clock_timestamp()) as at)
+        `with stamp as (select greatest($6::timestamptz, to_timestamp(extract(epoch from $8::timestamptz) + extract(epoch from clock_timestamp()) - extract(epoch from $9::timestamptz))) as at)
          update research_runs r
          set status = $3::varchar, stop_reason = $4, finalize_requested = $5, updated_at = stamp.at,
              stage_starts = case when r.status <> $3::varchar and $3::varchar = any($7::varchar[])
@@ -354,7 +362,7 @@ export class RunRepository {
          from stamp
          where r.id = $2 and ${OWNED_RUN}
          returning ${RUN_COLUMNS}`,
-        [tx.owner, runId, next.status, stopReason, next.finalizeRequested, row.updated_at, STAMPED_STAGES],
+        [tx.owner, runId, next.status, stopReason, next.finalizeRequested, row.updated_at, STAMPED_STAGES, row.created_at, row.received_at],
       );
       return { before: storedOf(row), after: storedOf(result.rows[0]) };
     });

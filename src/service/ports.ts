@@ -38,12 +38,13 @@ export interface RunView {
   readonly run: ResearchRun;
   readonly phase?: RunPhase;
   readonly stats: RunStats;
+  /** The time of each stage of the run, in milliseconds on the clock of the process that made the run. */
   readonly timings: RunTimings;
   readonly coverage: RunCoverage;
   readonly usage: RunUsage;
-  /** The time of the creation of the run, in the form of `Date.toISOString()`. */
+  /** The time of the creation of the run, on the clock of the process that made it. The form is that of `Date.toISOString()`. */
   readonly createdAt: ISODateTime;
-  /** The time of the last change of the status, of the stop reason or of the request to finalize the run. */
+  /** The time of the last change of the status, of the stop reason or of the request to finalize the run, on the clock of `createdAt`. */
   readonly updatedAt: ISODateTime;
   /** The last event sequence that the run allocated. A reader that has this sequence has each event of the run. */
   readonly eventWatermark: number;
