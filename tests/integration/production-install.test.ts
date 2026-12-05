@@ -7,9 +7,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import pg from 'pg';
 import { WORKER_TASK_TYPES } from '../../src/worker/keys';
-import { createPrivateDatabase, type PrivateDatabase } from '../../spikes/absurd-coordinator/testing/pg';
+import { clientWithErrorListener, createPrivateDatabase, type PrivateDatabase } from '../../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../../spikes/absurd-coordinator/testing/repair';
 import { registerProcessCleanup } from '../../spikes/absurd-coordinator/testing/resources';
 import { interruptedScratch } from '../../spikes/absurd-coordinator/testing/scratch-check';
 import { createScratch, leftScratch, removeScratch } from '../../spikes/absurd-coordinator/testing/scratch';
@@ -57,10 +57,19 @@ const SCRATCH_LIMIT = 60_000;
 let database: PrivateDatabase;
 let outcome: Run;
 
+/** Runs the install of production on `next`. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  // The scratch directory of the run before must be gone before the last hook `afterAll` of the file runs.
+  if (outcome !== undefined) await removeScratch(outcome.directory);
+  database = next;
+  outcome = await run({ DATABASE_URL: database.url });
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP_MS + 180_000 });
+
 beforeAll(async () => {
   registerProcessCleanup(PREFIX);
-  database = await createPrivateDatabase({ suffix: 'integration_production' });
-  outcome = await run({ DATABASE_URL: database.url });
+  await open(await createPrivateDatabase({ suffix: 'integration_production' }));
 }, SETUP_MS + 180_000);
 
 afterAll(async () => {
@@ -81,7 +90,7 @@ test('the install of production has no package of development, and it runs the m
   console.log(outcome.output.trimEnd());
 
   // The migration of the copy made the schema, and the first start of the worker made the five queues.
-  const client = new pg.Client({ connectionString: database.url });
+  const client = clientWithErrorListener({ connectionString: database.url });
   await client.connect();
   try {
     expect((await client.query<{ version: string }>('select absurd.get_schema_version() as version')).rows).toEqual([{ version: '0.5.1' }]);

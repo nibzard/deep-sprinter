@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import pg from 'pg';
 import { deploymentCapabilities } from '../src/api/configuration';
 import { migrate } from '../src/persistence/index';
 import { RESEARCH_MODE_PRESETS } from '../src/research/runs/index';
@@ -10,6 +9,7 @@ import { parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { RunCapabilitiesSchema } from '../src/service/validation/schemas';
 import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { registerCleanup, resourcePrefix, sh } from '../spikes/absurd-coordinator/testing/resources';
 import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
 import { createScratch, leftScratch, removeScratch, scratchPrefix } from '../spikes/absurd-coordinator/testing/scratch';
@@ -75,10 +75,10 @@ let database: PrivateDatabase;
 /** Each stream of each child of the test. A hook reads them after the end of the process. */
 const processes: { child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>; directory: string; stdout: string[]; stderr: string[] }[] = [];
 
-/** The variables of the process: the few variables of the test runner that it needs to start, the database, then `variables`. */
-function environmentOf(variables: Record<string, string>): Record<string, string> {
+/** The variables of the process: the few variables of the test runner that it needs to start, the database, then `variables`. The database is `databaseUrl`. */
+function environmentOf(variables: Record<string, string>, databaseUrl = database.url): Record<string, string> {
   const inherited = Object.fromEntries(INHERITED.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
-  return { ...inherited, DATABASE_URL: database.url, ...variables };
+  return { ...inherited, DATABASE_URL: databaseUrl, ...variables };
 }
 
 /** The start of the name of each temporary directory of a process of the entry point. */
@@ -101,12 +101,12 @@ done
 }
 
 /** Starts the entry point. Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of the test. */
-async function spawnEntry(variables: Record<string, string>) {
+async function spawnEntry(variables: Record<string, string>, databaseUrl = database.url) {
   const directory = await createScratch('api');
   const child = Bun.spawn({
     cmd: ['bun', 'run', ENTRY_POINT],
     cwd: directory,
-    env: environmentOf(variables),
+    env: environmentOf(variables, databaseUrl),
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -140,8 +140,8 @@ async function startApi(variables: Record<string, string>, port = 0): Promise<Ru
 }
 
 /** Runs the entry point once and gives how it ended. A process that runs after the limit fails the test. */
-async function runEntry(variables: Record<string, string>): Promise<{ status: number; stdout: string; stderr: string }> {
-  const record = await spawnEntry(variables);
+async function runEntry(variables: Record<string, string>, databaseUrl = database.url): Promise<{ status: number; stdout: string; stderr: string }> {
+  const record = await spawnEntry(variables, databaseUrl);
   const status = await Promise.race([record.child.exited, Bun.sleep(REFUSAL_LIMIT).then(() => 'timeout' as const)]);
   if (status === 'timeout') {
     record.child.kill(9);
@@ -172,15 +172,22 @@ const held = LINUX
   ? Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('another process') })
   : undefined;
 
-beforeAll(async () => {
-  registerEntryCleanup();
-  database = await createPrivateDatabase({ suffix: 'api_listen' });
-  const pool = new pg.Pool({ connectionString: database.url });
+/** Sets the database of the file to `next`, with each migration. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  database = next;
+  const pool = repair.pool({ connectionString: database.url });
   try {
     await migrate(pool);
   } finally {
     await pool.end();
   }
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: READY_MS + 30_000 });
+
+beforeAll(async () => {
+  registerEntryCleanup();
+  await open(await createPrivateDatabase({ suffix: 'api_listen' }));
 }, READY_MS + 30_000);
 
 afterAll(async () => {
@@ -247,16 +254,14 @@ describe('the listen address of the API', () => {
 
   for (const { name, variables, error, bareDatabase } of REFUSALS) {
     test(`the entry does not start ${name}`, async () => {
-      const saved = database;
-      if (bareDatabase) database = await createPrivateDatabase({ suffix: 'api_bare' });
+      // The test does not put its own database in `database`. A test at its limit runs no block `finally`, so the
+      // tests after it would get that database.
+      const bare = bareDatabase ? await createPrivateDatabase({ suffix: 'api_bare' }) : undefined;
       let ended: { status: number; stdout: string; stderr: string };
       try {
-        ended = await runEntry(variables);
+        ended = await runEntry(variables, bare?.url);
       } finally {
-        if (bareDatabase) {
-          await database.close();
-          database = saved;
-        }
+        await bare?.close();
       }
       expect([ended.status, ended.stdout], ended.stderr).toEqual([1, '']);
       // The line has each part in its order, and no line after it.

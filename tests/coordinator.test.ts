@@ -100,6 +100,7 @@ import { finalizationDeadlineOf, synthesisDeadlineOf } from '../src/research/run
 import { SPECULATIVE_BRANCH_ID, type BranchInput, type JobHandlerDependencies } from '../src/worker/jobs';
 import type { TaskParameters } from '../src/worker/pools';
 import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { registerProcessCleanup, resourcePrefix } from '../spikes/absurd-coordinator/testing/resources';
 
 // Each test of this file runs on a private PostgreSQL database. The name of the database starts with the resource
@@ -412,16 +413,25 @@ interface Child {
   output(): string;
 }
 
-beforeAll(async () => {
-  registerProcessCleanup(PREFIX);
-  database = await createPrivateDatabase({ suffix: 'coordinator' });
-  admin = new pg.Pool({ connectionString: database.url, max: 12 });
+/** Builds again the pool, the stores and the service from `next`. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  // The cluster of the database before stopped, so nobody waits for the end of its pool.
+  void admin?.end().catch(() => undefined);
+  database = next;
+  admin = repair.pool({ connectionString: database.url, max: 12 });
   await migrate(admin);
   // The tests of the kernel call Absurd with no worker: the queue of the coordinator must exist.
   await admin.query('select absurd.create_queue($1::text)', [COORDINATOR_QUEUE]);
   store = PostgresRunStore.open(admin);
   signalStore = PostgresRunStore.open(admin, { signalQueue: COORDINATOR_QUEUE });
   service = createResearchService({ store, configuration: DEPLOYMENT });
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP });
+
+beforeAll(async () => {
+  registerProcessCleanup(PREFIX);
+  await open(await createPrivateDatabase({ suffix: 'coordinator' }));
 }, SETUP);
 
 afterEach(async () => {

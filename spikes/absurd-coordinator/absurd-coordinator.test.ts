@@ -17,6 +17,7 @@ import {
   type Style,
 } from "./lib/store";
 import { applyAbsurdSchema, createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from "./testing/pg";
+import { repairAfterALimit } from "./testing/repair";
 import { registerProcessCleanup, resourcePrefix } from "./testing/resources";
 
 const PROCESS = resolve(import.meta.dir, "lib/process.ts");
@@ -69,6 +70,19 @@ interface TaskRow {
   completed_payload: unknown;
 }
 
+/** Applies the schema of Absurd to `next`, then builds again the pool and the seeder from it. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  // The cluster of the database before stopped, so nobody waits for the end of its pool.
+  void pool?.end().catch(() => undefined);
+  database = next;
+  await applyAbsurdSchema(database, SCHEMA);
+  pool = repair.pool({ connectionString: database.url, max: 12 });
+  await installAppSchema(pool);
+  seeder = new Absurd({ db: pool });
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: 60_000 });
+
 // Each statement which creates or drops a database has the time of a stall of the disk in the limit of a hook.
 // The cause of a long duration is that stall, and not a defect of the coordinator. `testing/pg.test.ts` has
 // the cause, and `testing/pg.ts` has the time.
@@ -76,11 +90,7 @@ interface TaskRow {
 // The wait for the first connection of the server is `READY_MS`.
 beforeAll(async () => {
   registerProcessCleanup(resourcePrefix());
-  database = await createPrivateDatabase();
-  await applyAbsurdSchema(database, SCHEMA);
-  pool = new pg.Pool({ connectionString: database.url, max: 12 });
-  await installAppSchema(pool);
-  seeder = new Absurd({ db: pool });
+  await open(await createPrivateDatabase());
 }, READY_MS + 60_000 + 2 * STALL_MS);
 
 // One statement: `drop database if exists` at `close`.

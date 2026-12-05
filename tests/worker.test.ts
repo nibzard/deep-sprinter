@@ -96,6 +96,7 @@ import { Lease } from '../src/worker/lease';
 import { cancelInQueue, spawnTask } from '../src/worker/reconcile';
 import { TaskParameters } from '../src/worker/pools';
 import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { registerProcessCleanup, resourcePrefix } from '../spikes/absurd-coordinator/testing/resources';
 
 // Each test of this file that needs a queue runs on a private PostgreSQL database. The name of the database starts
@@ -221,17 +222,26 @@ interface Child {
   output(): string;
 }
 
-// The time `SETUP` of the hook has the wait for the first connection of the server, which is `READY_MS`.
-beforeAll(async () => {
-  registerProcessCleanup(PREFIX);
-  database = await createPrivateDatabase({ suffix: 'worker' });
-  admin = testPool(database.url, 12);
+/** Builds again the pool, the stores and the service from `next`. A hook of the repair calls it with a database on a new cluster. */
+async function openDatabase(next: PrivateDatabase): Promise<void> {
+  // The cluster of the database before stopped, so nobody waits for the end of its pool.
+  void admin?.end().catch(() => undefined);
+  database = next;
+  admin = repair.pool({ connectionString: database.url, max: 12 });
   await migrate(admin);
   // The tests of the kernel and of the signal call Absurd with no worker: the queue of the coordinator must exist.
   await admin.query('select absurd.create_queue($1::text)', [COORDINATOR_QUEUE]);
   store = PostgresRunStore.open(admin);
   signalStore = PostgresRunStore.open(admin, { signalQueue: COORDINATOR_QUEUE });
   service = createResearchService({ store, configuration: DEPLOYMENT });
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: openDatabase, rebuildMs: SETUP });
+
+// The time `SETUP` of the hook has the wait for the first connection of the server, which is `READY_MS`.
+beforeAll(async () => {
+  registerProcessCleanup(PREFIX);
+  await openDatabase(await createPrivateDatabase({ suffix: 'worker' }));
 }, SETUP);
 
 afterEach(async () => {
@@ -258,20 +268,6 @@ afterAll(async () => {
   await Promise.race([admin?.end(), sleep(20_000)]);
   await database?.close();
 }, SETUP);
-
-/**
- * A pool of connections of a test. The hook `afterAll` ends its pools and then stops the server of the database. `end`
- * of a pool does not wait for the end of each connection, so a connection can receive the stop of its server
- * (`57P01`). That error is not an error of a test. Each other error of a connection is not handled, as in a pool
- * that has no listener: the process of the test fails then.
- */
-function testPool(connectionString: string, max: number): pg.Pool {
-  const pool = new pg.Pool({ connectionString, max });
-  pool.on('error', (error: Error & { code?: string }) => {
-    if (error.code !== '57P01') throw error;
-  });
-  return pool;
-}
 
 /** A log that keeps each line, so that a test reads what the worker wrote. */
 function captureLog(): Log {
@@ -4533,8 +4529,8 @@ describe('the shared pools of the worker', () => {
     const opened: WorkerPools[] = [];
     let release: () => void = () => undefined;
     try {
-      const firstPool = testPool(fresh.url, 4);
-      const secondPool = testPool(fresh.url, 4);
+      const firstPool = repair.pool({ connectionString: fresh.url, max: 4 });
+      const secondPool = repair.pool({ connectionString: fresh.url, max: 4 });
       pools.push(firstPool, secondPool);
       await migrate(firstPool);
       const open = (pool: pg.Pool, workerName: string, options: { created: string[]; pauseAfterRead?: Promise<void> }) =>

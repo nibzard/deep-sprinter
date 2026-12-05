@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import pg, { type Pool } from 'pg';
+import type { Pool } from 'pg';
 import { z } from 'zod';
 import openapiDocument from '../src/api/openapi.json';
 import { createApiHandler } from '../src/api/index';
@@ -50,6 +50,7 @@ import { parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { RunCapabilitiesSchema, STOP_REASONS } from '../src/service/validation/schemas';
 import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { reportArtifactFixture } from './fixtures/contracts';
 
 type Json = Record<string, any>;
@@ -1913,11 +1914,20 @@ describe('a string of a client that PostgreSQL cannot keep', () => {
   let database: PrivateDatabase;
   let pool: Pool;
 
+  /** Builds again the pool from `next`. A hook of the repair calls it with a database on a new cluster. */
+  async function open(next: PrivateDatabase): Promise<void> {
+    // The cluster of the database before stopped, so nobody waits for the end of its pool.
+    void pool?.end().catch(() => undefined);
+    database = next;
+    pool = repair.pool({ connectionString: database.url, max: 4 });
+    await migrate(pool);
+  }
+
+  const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP });
+
   // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
   beforeAll(async () => {
-    database = await createPrivateDatabase({ suffix: 'api_http' });
-    pool = new pg.Pool({ connectionString: database.url, max: 4 });
-    await migrate(pool);
+    await open(await createPrivateDatabase({ suffix: 'api_http' }));
   }, SETUP + 2 * STALL_MS);
 
   // One statement: `drop database if exists` at `close`.

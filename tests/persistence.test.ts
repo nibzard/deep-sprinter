@@ -84,6 +84,7 @@ import {
 } from '../src/persistence/index';
 import { insertForRun } from '../src/persistence/postgres/internal';
 import { createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
 import { createScratch, leftScratch, removeScratch } from '../spikes/absurd-coordinator/testing/scratch';
 import { runEventFixtures } from './fixtures/contracts';
@@ -270,16 +271,26 @@ let system: PostgresStore;
 let fresh: PostgresStore;
 let appliedInSetup: readonly string[] = [];
 
+/** Builds again the pools and the stores from `next`. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  // The cluster of the database before stopped, so nobody waits for the end of its pools.
+  void pool?.end().catch(() => undefined);
+  void fresh?.pool.end().catch(() => undefined);
+  database = next;
+  pool = repair.pool({ connectionString: database.url, max: 12 });
+  system = PostgresStore.open(pool);
+  fresh = PostgresStore.open(repair.pool({ connectionString: database.url, max: 4 }));
+  appliedInSetup = (await migrate(pool)).applied.map((item) => item.id);
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP });
+
 // Each statement which creates or drops a database has the time of a stall of the disk in the limit of a hook.
 // The base time of a hook is `SETUP`, and `limitFor` above has the cause of a long duration. That base time has
 // the wait for the first connection of the server, which is `READY_MS`.
 // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
 beforeAll(async () => {
-  database = await createPrivateDatabase({ suffix: 'persistence' });
-  pool = new pg.Pool({ connectionString: database.url, max: 12 });
-  system = PostgresStore.open(pool);
-  fresh = PostgresStore.open(new pg.Pool({ connectionString: database.url, max: 4 }));
-  appliedInSetup = (await migrate(pool)).applied.map((item) => item.id);
+  await open(await createPrivateDatabase({ suffix: 'persistence' }));
 }, SETUP + 2 * STALL_MS);
 
 // One statement: `drop database if exists` at `close`.
@@ -952,7 +963,7 @@ describe('the migration runner', () => {
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
       expect(second.stdout).toContain(`The database schema is up to date: ${MIGRATION_IDS.length} migrations.`);
-      const cliPool = new pg.Pool({ connectionString: cli.url });
+      const cliPool = repair.pool({ connectionString: cli.url });
       try {
         expect((await cliPool.query('select absurd.get_schema_version() as version')).rows[0].version).toBe('0.5.1');
         const applied = await cliPool.query<{ id: string }>('select id from schema_migrations order by id');
@@ -994,7 +1005,7 @@ describe('the migration runner', () => {
   // `drop database` at `close`.
   it('runners that start at the same time apply each migration once', async () => {
     const race = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_race' });
-    const racePool = new pg.Pool({ connectionString: race.url, max: 8 });
+    const racePool = repair.pool({ connectionString: race.url, max: 8 });
     try {
       const reports = await Promise.all(Array.from({ length: 8 }, () => migrate(racePool)));
       expect(reports.flatMap((report) => report.applied.map((item) => item.id)).sort()).toEqual(MIGRATION_IDS);
@@ -1012,7 +1023,7 @@ describe('the migration runner', () => {
   // `drop database` at `close`.
   it('a migration that fails leaves the database as it was, and the next run applies the migrations', async () => {
     const atomic = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_atomic' });
-    const atomicPool = new pg.Pool({ connectionString: atomic.url, max: 2 });
+    const atomicPool = repair.pool({ connectionString: atomic.url, max: 2 });
     try {
       const [first, second, third] = readMigrations(MIGRATIONS);
       const broken: Migration = {
@@ -1041,7 +1052,7 @@ describe('the migration runner', () => {
   it('a directory gives the migrations in the order of the names, and two files with one number are an error', async () => {
     const directory = await createScratch('migrations');
     const order = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_order' });
-    const orderPool = new pg.Pool({ connectionString: order.url, max: 2 });
+    const orderPool = repair.pool({ connectionString: order.url, max: 2 });
     try {
       // The files are written in another order than the order of their names. Each file makes one table.
       const names = ['0006_f', '0001_a', '0008_h', '0003_c', '0010_j', '0002_b', '0009_i', '0005_e', '0004_d', '0007_g'];
@@ -2370,8 +2381,8 @@ describe('the ledger of the provider attempts', () => {
 
   it('a pending attempt keeps its reservation in the budget after a restart of the process', async () => {
     const id = (await storeRun(system, newRun())).run.id;
-    const before = new pg.Pool({ connectionString: database.url, max: 2 });
-    const after = new pg.Pool({ connectionString: database.url, max: 2 });
+    const before = repair.pool({ connectionString: database.url, max: 2 });
+    const after = repair.pool({ connectionString: database.url, max: 2 });
     try {
       const old = PostgresStore.open(before).providerAttempts;
       const started = await old.startAttempt({ ...START, runId: id, reservationId: 'reservation_settled', reservation: RESERVATION });
@@ -2937,8 +2948,8 @@ describe('the order of the rows that a reader gives', () => {
     // A database with the rows of this test only. The rows of each table are on one page, and a statement that writes a
     // row again keeps that row on the page, after the other rows.
     const own = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_rows' });
-    const writer = new pg.Pool({ connectionString: own.url, max: 4 });
-    const reader = new pg.Pool({ connectionString: own.url, max: 2 });
+    const writer = repair.pool({ connectionString: own.url, max: 4 });
+    const reader = repair.pool({ connectionString: own.url, max: 2 });
     try {
       await migrate(writer);
       const store = PostgresStore.open(writer);
@@ -3537,7 +3548,7 @@ describe('the transactions and the errors of the store', () => {
   });
 
   it('tells when the database is not available', async () => {
-    const offline = new pg.Pool({ connectionString: 'postgresql://postgres@127.0.0.1:1/postgres', connectionTimeoutMillis: 3_000 });
+    const offline = repair.pool({ connectionString: 'postgresql://postgres@127.0.0.1:1/postgres', connectionTimeoutMillis: 3_000 });
     try {
       const store = PostgresStore.open(offline);
       const error = await refused(() => store.runs.list());
@@ -3999,7 +4010,7 @@ describe('the adapter of the service port', () => {
   /** A pool that keeps the text of each statement that runs on its connections. */
   function countingPool(url: string): { pool: Pool; texts: string[] } {
     const texts: string[] = [];
-    const pool = new pg.Pool({ connectionString: url, max: 2 });
+    const pool = repair.pool({ connectionString: url, max: 2 });
     // The pool tells its listeners of each connection one time. A statement of the pool and a statement of a
     // transaction both run on a connection.
     pool.on('connect', (client: InstanceType<typeof pg.Client>) => {

@@ -2,8 +2,9 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import pg, { type Pool } from 'pg';
+import type { Pool } from 'pg';
 import { createPrivateDatabase, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { migrate, PostgresRunStore, PostgresStore } from '../src/persistence/index';
 import type { BudgetedProviderAttempts } from '../src/persistence/postgres/run-budget';
 import { InMemoryProviderAttemptLedger, type ProviderAttempt } from '../src/providers/attempt-ledger';
@@ -31,13 +32,22 @@ let database: PrivateDatabase;
 let pool: Pool;
 let store: PostgresStore;
 
+/** Builds again the pool and the store from `next`. A hook of the repair calls it with a database on a new cluster. */
+async function open(next: PrivateDatabase): Promise<void> {
+  // The cluster of the database before stopped, so nobody waits for the end of its pool.
+  void pool?.end().catch(() => undefined);
+  database = next;
+  pool = repair.pool({ connectionString: database.url });
+  await migrate(pool);
+  store = PostgresStore.open(pool);
+}
+
+const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: 180_000 });
+
 const API_KEY = 'test-key-not-a-secret';
 
 beforeAll(async () => {
-  database = await createPrivateDatabase({ suffix: 'budgets' });
-  pool = new pg.Pool({ connectionString: database.url });
-  await migrate(pool);
-  store = PostgresStore.open(pool);
+  await open(await createPrivateDatabase({ suffix: 'budgets' }));
 }, 180_000);
 
 afterAll(async () => {

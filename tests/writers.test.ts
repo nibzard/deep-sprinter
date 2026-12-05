@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import pg, { type Pool } from 'pg';
+import type { Pool } from 'pg';
 import { z } from 'zod';
 import {
   citationIndexFor,
@@ -76,6 +76,7 @@ import { costOf, promptTokensOf } from '../src/providers/cerebras/contract';
 import { createEventSplitter, createStreamAnswer, streamAnswerOf, streamChunkOf } from '../src/providers/cerebras/http';
 import { DATA_RULE, dataOf } from '../src/providers/generation/prompts';
 import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 
 // The report writers (spec.md §2.3, §5.3, §7.3): the default writer on the research model and the SOTA writer on the
 // frontier model. No test reaches a provider. A writer runs on a fake model that writes text. The adapter of Cerebras
@@ -3516,11 +3517,20 @@ describe('the chunks of a draft on PostgreSQL', () => {
   let pool: Pool;
   let count = 0;
 
+  /** Builds again the pool from `next`. A hook of the repair calls it with a database on a new cluster. */
+  async function open(next: PrivateDatabase): Promise<void> {
+    // The cluster of the database before stopped, so nobody waits for the end of its pool.
+    void pool?.end().catch(() => undefined);
+    database = next;
+    pool = repair.pool({ connectionString: database.url, max: 4 });
+    await migrate(pool);
+  }
+
+  const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP });
+
   // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
   beforeAll(async () => {
-    database = await createPrivateDatabase({ suffix: 'writers' });
-    pool = new pg.Pool({ connectionString: database.url, max: 4 });
-    await migrate(pool);
+    await open(await createPrivateDatabase({ suffix: 'writers' }));
   }, SETUP + 2 * STALL_MS);
 
   // One statement: `drop database if exists` at `close`.
@@ -3579,7 +3589,7 @@ describe('the chunks of a draft on PostgreSQL', () => {
       { type: 'report.completed', artifactId: artifact.id, version: artifact.version, revised: artifact.revised, verificationStatus: artifact.verificationStatus },
     ]);
     // A new connection reads the events and keeps the artifact.
-    const other = new pg.Pool({ connectionString: database.url, max: 2 });
+    const other = repair.pool({ connectionString: database.url, max: 2 });
     try {
       const store = PostgresRunStore.open(other);
       const events = await store.events.listAfter(runId, 0, 100);
@@ -3627,7 +3637,7 @@ describe('the chunks of a draft on PostgreSQL', () => {
       { type: 'report.completed', artifactId: artifact.id, version: artifact.version, revised: artifact.revised, verificationStatus: artifact.verificationStatus },
     ]);
     // A new connection reads the two events and keeps the artifact. The text comes back exact: the store wrote no U+FFFD.
-    const other = new pg.Pool({ connectionString: database.url, max: 2 });
+    const other = repair.pool({ connectionString: database.url, max: 2 });
     let read: Awaited<ReturnType<ResearchService['getReport']>>;
     try {
       const store = PostgresRunStore.open(other);

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
-import pg, { type Pool } from 'pg';
+import type { Pool } from 'pg';
 import { createApiHandler } from '../src/api/index';
 import { ResearchEventSchema, RUNS_PATH, type ApiResearchEvent, type ApiResearchRun } from '../src/api/responses';
 import { eventStream, STREAM_TIMING, type StreamSource, type StreamTiming } from '../src/api/stream';
@@ -23,6 +23,7 @@ import {
 } from '../src/service/index';
 import { parseContract } from '../src/service/validation/errors';
 import { createPrivateDatabase, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { repairAfterALimit } from '../spikes/absurd-coordinator/testing/repair';
 import { reportArtifactFixture } from './fixtures/contracts';
 
 const ORIGIN = 'http://api.test';
@@ -1234,11 +1235,20 @@ describe('the stream on PostgreSQL', () => {
   let database: PrivateDatabase;
   let pool: Pool;
 
+  /** Builds again the pool from `next`. A hook of the repair calls it with a database on a new cluster. */
+  async function open(next: PrivateDatabase): Promise<void> {
+    // The cluster of the database before stopped, so nobody waits for the end of its pool.
+    void pool?.end().catch(() => undefined);
+    database = next;
+    pool = repair.pool({ connectionString: database.url, max: 4 });
+    await migrate(pool);
+  }
+
+  const repair = repairAfterALimit({ current: () => database, rebuild: open, rebuildMs: SETUP });
+
   // Two statements: `create database`, and the `drop database` of a database that an interrupted run left.
   beforeAll(async () => {
-    database = await createPrivateDatabase({ suffix: 'api_stream' });
-    pool = new pg.Pool({ connectionString: database.url, max: 4 });
-    await migrate(pool);
+    await open(await createPrivateDatabase({ suffix: 'api_stream' }));
   }, SETUP + 2 * STALL_MS);
 
   // One statement: `drop database if exists` at `close`.
