@@ -125,6 +125,8 @@ export interface RunRecords {
   update(runId: Id, mutate: (run: ResearchRun) => ResearchRun): Promise<{ before: RunView; after: RunView }>;
   /** Deletes the run with each record that belongs to it: events, sources, evidence, artifacts and tasks. */
   delete(runId: Id): Promise<void>;
+  /** Takes the lock of the owner until the transaction ends. Call it before `countActive` when the transaction makes a run below a limit. */
+  lockOwner(): Promise<void>;
   /** Number of active (non-terminal) runs visible to this store. */
   countActive(): Promise<number>;
   /** Deletes terminal runs updated before `cutoff` along with their events, sources, evidence, artifacts and tasks. */

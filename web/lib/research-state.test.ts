@@ -53,6 +53,16 @@ test('applies events idempotently and rejects stale card versions after removal'
   expect(researchReducer(removed, eventOf(8, 'finding.upserted', { finding: card(4) })).findings).toEqual([card(4)]);
 });
 
+test('orders the cards of a list that cannot change, and keeps that list as it is', () => {
+  const findings = [card(1, 'finding_03', 3), card(1, 'finding_02', 1), card(1, 'finding_01', 2)];
+  Object.freeze(findings);
+
+  const state = stateFromSnapshot(snapshot({ findings }));
+  expect(state.findings.map(({ id }) => id)).toEqual(['finding_02', 'finding_01', 'finding_03']);
+  expect(state.findings).not.toBe(findings);
+  expect(findings.map(({ id }) => id)).toEqual(['finding_03', 'finding_02', 'finding_01']);
+});
+
 test('starts the run at run.started and replaces the phase and the counts with their events', () => {
   const running = researchReducer(stateFromSnapshot(snapshot({ status: 'queued' })), eventOf(1, 'run.started', { startedAt }));
   expect(running).toMatchObject({ phase: 'live', status: 'running', startedAt });

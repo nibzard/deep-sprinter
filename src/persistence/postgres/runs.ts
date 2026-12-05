@@ -15,7 +15,7 @@ import type {
 } from '../../research/runs/index';
 import { PersistenceError } from '../errors';
 import { refuseSecrets } from '../guards';
-import { lockRunBudget, notFound, OWNED, OWNED_RUN } from './internal';
+import { lockOwner, lockRunBudget, notFound, OWNED, OWNED_RUN } from './internal';
 import type { PostgresStore } from './store';
 
 export interface StoredRun {
@@ -379,6 +379,11 @@ export class RunRepository {
   async delete(runId: Id): Promise<void> {
     const result = await this.store.query(`delete from research_runs where id = $2 and ${OWNED}`, [this.store.owner, runId]);
     if (result.rowCount === 0) throw notFound(runId);
+  }
+
+  /** Takes the lock of the owner of the store until the transaction ends. A store of the system locks nothing. */
+  async lockOwner(): Promise<void> {
+    await lockOwner(this.store, this.store.owner);
   }
 
   /** Counts active (non-terminal) runs visible to this store. */

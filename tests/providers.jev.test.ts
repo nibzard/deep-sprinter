@@ -12,6 +12,7 @@ import {
   COMPLEXITIES,
   DECISION_TYPES,
   DEFAULT_DECISION_FALLBACK_LIMITS,
+  FALLBACK_RECORDED_RUNS,
   GAP_IMPORTANCE_LEVELS,
   GAP_NOVELTY_LEVELS,
   INTENTS,
@@ -2083,6 +2084,9 @@ describe('the boundary of the adapter', () => {
     ]);
     expect(checkAnswer(choiceQuestion, { type: 'noul', choice: 'a' })).toEqual({ ok: false, problem: `${form}type Invalid input: expected "choice".` });
     expect(checkAnswer(choiceQuestion, { choice: 'c' })).toEqual({ ok: false, problem: 'The choice "c" is not a criterion of its question.' });
+    // A name of the prototype of the object is no criterion, although `in` finds it there.
+    expect(checkAnswer(choiceQuestion, { type: 'choice', choice: 'constructor' })).toEqual({ ok: false, problem: 'The choice "constructor" is not a criterion of its question.' });
+    expect(checkAnswer(choiceQuestion, { type: 'choice', choice: 'toString' })).toEqual({ ok: false, problem: 'The choice "toString" is not a criterion of its question.' });
     expect(checkAnswer(choiceQuestion, { type: 'choice', choice: '' })).toEqual({ ok: false, problem: `${form}choice Too small: expected string to have >=1 characters.` });
     expect(checkAnswer(choiceQuestion, 'a')).toEqual({ ok: false, problem: 'The provider stated no answer object for the question.' });
     expect(checkAnswer(choiceQuestion, ['a'])).toEqual({ ok: false, problem: 'The provider stated no answer object for the question.' });
@@ -3388,6 +3392,7 @@ function fallbackOf(
     script?: readonly unknown[];
     /** Runs in the fake research model before it answers. */
     beforeAnswer?: () => Promise<void>;
+    onFallback?: (record: FallbackRecord) => void;
   } = {},
 ): FallbackBuilt {
   const ledger = new InMemoryProviderAttemptLedger();
@@ -3399,6 +3404,7 @@ function fallbackOf(
     now: () => NOW_MS,
     ...(research === undefined ? {} : { research: { model: research, reserve: options.reserve ?? researchHook(needs) } }),
     ...(options.limits === undefined ? {} : { limits: options.limits }),
+    ...(options.onFallback === undefined ? {} : { onFallback: options.onFallback }),
   });
   return { fallback, ledger, calls: research?.calls ?? [], needs };
 }
@@ -3465,6 +3471,48 @@ describe('the fallback (spec.md §5.2)', () => {
       [],
       ['jev:judge:succeeded'],
     ]);
+  });
+
+  test('the sink receives each record of the fallback when the fallback makes it, and an error of the sink changes no judgment', async () => {
+    unavailable();
+    unavailable();
+    const received: FallbackRecord[] = [];
+    let failures = 0;
+    const { fallback } = fallbackOf({
+      onFallback: (record) => {
+        received.push(record);
+        // The sink fails for the second record.
+        if (received.length === 2) {
+          failures += 1;
+          throw new Error('The sink is down.');
+        }
+      },
+    });
+    expect([await fallback.classify(CLASSIFICATION, context()), await fallback.score(RATING, context())]).toEqual([
+      { label: 'schedule', uncertain: true },
+      { label: 'score', uncertain: true },
+    ]);
+    // Each record reaches the sink, frozen and whole. The error of the sink changed the second judgment in no way.
+    expect([received.length, failures, Object.isFrozen(received[1]), received.map(({ runId, operation, coverage }) => [runId, operation, coverage])]).toEqual([
+      2,
+      1,
+      true,
+      [
+        [RUN_ID, 'classify', { ...NO_COVERAGE, skipped: 1 }],
+        [RUN_ID, 'score', { ...NO_COVERAGE, skipped: 1 }],
+      ],
+    ]);
+    expect(fallback.fallbacks(RUN_ID)).toEqual(received);
+  });
+
+  test('the fallback keeps the records of a bounded number of runs, so its memory ends: the records of the run that came first leave', async () => {
+    const { fallback } = fallbackOf();
+    for (let count = 0; count <= FALLBACK_RECORDED_RUNS; count += 1) {
+      unavailable();
+      await fallback.classify(CLASSIFICATION, context({ runId: `run_${count}` }));
+    }
+    const last = `run_${FALLBACK_RECORDED_RUNS}`;
+    expect([fallback.fallbacks('run_0'), fallback.usageOf('run_0').fallbacks, fallback.fallbacks(last).length, fallback.usageOf(last).fallbacks]).toEqual([[], 0, 1, 1]);
   });
 
   test('the three requests of the port under a failure: the first label of the request, the research model or a rule, and a rating without a score', async () => {

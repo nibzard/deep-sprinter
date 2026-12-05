@@ -16,6 +16,7 @@ const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 const MAX_CONFIGURABLE_BODY_BYTES = 16 * 1_048_576;
 const BODY_LIMIT_DIGITS = /^\d{1,9}$/;
 const PROBLEM_TYPE_BASE = 'https://durable-researcher.local/problems';
+const PASSED_RESPONSE_HEADERS: readonly string[] = ['Retry-After', 'Location'];
 
 function maxBodyBytesOf(): number | null {
   const value = process.env[MAX_BODY_VARIABLE]?.trim();
@@ -79,17 +80,16 @@ function isAllowedHost(host: string | null): host is string {
   const authority = /^(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::([0-9]+))?$/i.exec(host);
   if (!authority || Number(authority[2] ?? 0) > 65535) return false;
 
+  // A host name can have a final dot: `localhost.` and `localhost` are the same host.
   const name = authority[1].toLowerCase();
+  const dnsName = name.replace(/\.$/, '');
   if (name.startsWith('[')) {
     if (isIP(name.slice(1, -1)) !== 6) return false;
-  } else {
-    const dnsName = name.replace(/\.$/, '');
-    if (dnsName.length > 253 || dnsName.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-      return false;
-    }
+  } else if (dnsName.length > 253 || dnsName.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return false;
   }
-  if (name === 'localhost' || name === '[::1]' || (name.startsWith('127.') && isIP(name) === 4)) return true;
-  return (process.env.DEEP_SPRINTER_WEB_HOSTS ?? '').split(',').some((entry) => entry.trim().toLowerCase() === name);
+  if (dnsName === 'localhost' || name === '[::1]' || (dnsName.startsWith('127.') && isIP(dnsName) === 4)) return true;
+  return (process.env.DEEP_SPRINTER_WEB_HOSTS ?? '').split(',').some((entry) => entry.trim().toLowerCase().replace(/\.$/, '') === dnsName);
 }
 
 /** The paths of the API that the web client uses, with the methods of each. A path outside this list gives `null`. */
@@ -183,6 +183,11 @@ async function proxy(request: Request, route: Route): Promise<Response> {
       'X-Content-Type-Options': 'nosniff',
     });
     if (stream && upstream.ok) responseHeaders.set('X-Accel-Buffering', 'no');
+    // The other headers of the answer of the API are for this server only.
+    for (const name of PASSED_RESPONSE_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) responseHeaders.set(name, value);
+    }
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return problem(502, 'The connection to the research API failed.');

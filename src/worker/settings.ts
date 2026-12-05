@@ -141,8 +141,9 @@ export function consoleLog(secrets: readonly LogSecret[] = []): WorkerLog {
 }
 
 /**
- * The settings of the worker pools. The values of the lease and of the attempts are the values that the spike of the
- * coordinator (T005) proved on `absurd-sdk` 0.5.1 (`spikes/absurd-coordinator/lib/settings.ts`).
+ * The settings of the worker pools on `absurd-sdk` 0.5.1. The lease and the poll interval are the values of the spike
+ * of the coordinator (T005), and the two limits of the attempts are its constants for the crash tests
+ * (`spikes/absurd-coordinator/README.md`). No measurement supports the other values: they are defaults.
  */
 export interface WorkerSettings {
   /** The lease of a claim, in seconds. A handler sends a heartbeat in each half of the lease while it works. */

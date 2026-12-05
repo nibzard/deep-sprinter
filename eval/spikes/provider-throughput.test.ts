@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { interruptedScratch } from "../../spikes/absurd-coordinator/testing/scratch-check";
@@ -840,8 +840,12 @@ describe("command line end to end against offline copies", () => {
 
     // The provider changes its behavior, and the phase runs again.
     fake.state.ignoreEffortNone = true;
+    // The descriptor keeps the earlier file in place, so its number differs from the number of the new file at the path.
+    const earlier = openSync(data, "r");
     const again = await cli(["run", "--phases", "capabilities", "--data", data], env);
     expect(again.code).toBe(0);
+    expect(statSync(data).ino).not.toBe(fstatSync(earlier).ino);
+    closeSync(earlier);
     const rerun = (await Bun.file(data).json()) as RunDataLike;
     expect(rerun.runs).toHaveLength(2);
     expect(rerun.superseded).toHaveLength(1);
@@ -864,6 +868,34 @@ describe("command line end to end against offline copies", () => {
     expect(second.code).toBe(1);
     expect(second.stderr).toContain(`STOPPED: another run (process ${process.pid}) writes this data file`);
     expect((await Bun.file(data).json() as RunDataLike).runs).toHaveLength(2);
+    // The rename moved each temporary file, so no temporary file stays next to the data file.
+    expect(readdirSync(folder).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      await removeScratch(folder);
+    }
+  }, 60_000);
+
+  test("a data file that is there and does not parse stops the run and the report, and the file stays", async () => {
+    const fake = track(startFakeCerebras({}));
+    const folder = await createScratch("spike");
+    const data = `${folder}/data.json`;
+    const env = { CEREBRAS_API_KEY: FAKE_CEREBRAS_KEY, CEREBRAS_BASE_URL: fake.baseUrl };
+    try {
+      // An interrupt during a write leaves a part of the file, or an empty file.
+      for (const content of ['{"schemaVersion": 1, "runs": [', "", "[]", '{"schemaVersion": 2, "runs": []}']) {
+        writeFileSync(data, content);
+        const run = await cli(["run", "--phases", "capabilities", "--data", data], env);
+        expect(run.code).toBe(1);
+        expect(run.stderr).toContain(`STOPPED: The data file ${data} exists`);
+        expect(readFileSync(data, "utf8")).toBe(content);
+        const reported = await cli(["report", "--data", data, "--report", `${folder}/report.md`], env);
+        expect(reported.code).toBe(1);
+        expect(reported.stderr).toContain(`STOPPED: The data file ${data} exists`);
+        expect(existsSync(`${folder}/report.md`)).toBe(false);
+        expect(existsSync(lockPath(data))).toBe(false);
+      }
+      // The command stopped before it sent a request to the provider.
+      expect(fake.state.requests).toBe(0);
     } finally {
       await removeScratch(folder);
     }

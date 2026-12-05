@@ -3,7 +3,7 @@ import { unstorableTextPath } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import type { StoredTask, TaskIntent, TaskState } from '../../service/index';
 import { PersistenceError } from '../errors';
-import { refuseSecrets } from '../guards';
+import { GuardedValueError, refuseSecrets } from '../guards';
 import { notFound, OWNED, OWNED_RUN } from './internal';
 import type { PostgresStore } from './store';
 
@@ -288,10 +288,10 @@ async function readTask(tx: PostgresStore, runId: Id, taskKey: string): Promise<
 /**
  * The rule of the store for the data of a record of a task (spec.md §8.1): a value of JSON has no text with U+0000 or a
  * lone surrogate. PostgreSQL refuses such a value with an error of its own, and the record would stay as it is. The
- * store refuses it here with `invalid`, before the statement.
+ * store refuses it here, before the statement.
  */
 function refuseUnstorable(value: Readonly<Record<string, unknown>>, what: string): void {
   const location = unstorableTextPath(value);
   if (location === null) return;
-  throw new PersistenceError('invalid', `${what} has a text with U+0000 or a lone surrogate, at "${location}". A store cannot keep it as it is.`);
+  throw new GuardedValueError(`${what} has a text with U+0000 or a lone surrogate, at "${location}". A store cannot keep it as it is.`);
 }

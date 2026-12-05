@@ -98,7 +98,7 @@ export const MEASURED_CEREBRAS_CONFIGURATION: CerebrasConfiguration = Object.fre
     // $0.99 for one million input tokens and $1.49 for one million output tokens.
     tokens: Object.freeze({ input: 990_000, output: 1_490_000 }),
   }),
-  // T004 measured 3,584 ms at most for one answer of the nine role groups, with 71 ms at most in the queue.
+  // T004 measured 3,584 ms at most for one answer of the nine role groups, with 190 ms at most in the queue (`eval/reports/data/pre-m1-provider-throughput.json`).
   timeouts: Object.freeze({ completionMs: 30_000 }),
 });
 
@@ -114,7 +114,7 @@ export function effortOf(efforts: CerebrasConfiguration['efforts'], role: Resear
  * The body of a request to the chat completions. The API refuses a member that it does not name (T004), so the body
  * has only these members. `reasoning_effort` must be there: without it the model reasons at the effort `high`, and
  * most answers then stop at the limit of the completion tokens. The API refuses `enable_thinking`,
- * `thinking_budget`, `preserve_thinking` and `disable_reasoning`, and the adapter never sends them.
+ * `thinking_budget` and `preserve_thinking`. It accepts `disable_reasoning` alone and refuses it with `reasoning_effort`. The adapter sends none.
  */
 export function chatBodyOf(
   configuration: CerebrasConfiguration,

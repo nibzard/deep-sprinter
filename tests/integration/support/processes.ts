@@ -122,7 +122,10 @@ export async function until<T>(read: () => T | undefined | null | false, timeout
 export async function started<T extends string>(child: Child, started: (output: string) => T | null | undefined, label: string): Promise<T> {
   try {
     return await until(() => {
-      if (child.proc.exitCode !== null) throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode}.\n${child.stdout()}${child.stderr()}`);
+      // A signal also ends the wait: `exitCode` of Bun stays `null` after a signal, as the comment above says.
+      if (child.proc.exitCode !== null || child.proc.signalCode !== null) {
+        throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode} and the signal ${child.proc.signalCode}.\n${child.stdout()}${child.stderr()}`);
+      }
       return started(child.stdout());
     }, START_MS, label);
   } catch (error) {

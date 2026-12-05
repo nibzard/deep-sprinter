@@ -35,12 +35,13 @@ interface Run {
   cleanup: string;
 }
 
-/** Runs the script as the step of CI runs it. `variables` come above the environment that a process inherits. */
-async function run(variables: Record<string, string>): Promise<Run> {
+/** Runs the script as the step of CI runs it, with `variables` above the inherited environment and without the variables in `without`. */
+async function run(variables: Record<string, string>, without: readonly string[] = []): Promise<Run> {
   const directory = await createScratch('production-install');
   const inherited = environmentOf('', {});
   // `environmentOf` names the database of a child. The variables of the call decide whether the script gets one.
   delete inherited.DATABASE_URL;
+  for (const name of without) delete inherited[name];
   const child = Bun.spawn(['bash', '-c', 'exec bash "$0" 2>&1', SCRIPT], {
     cwd: ROOT,
     env: { ...inherited, TMPDIR: directory, LOOPER_RESOURCE_PREFIX: PREFIX, LOOPER_RESOURCE_CLEANUP_FILE: join(directory, 'cleanup.sh'), ...variables },
@@ -120,6 +121,17 @@ test('without DATABASE_URL the script ends with the status 1 and names the varia
     // The script ended before it made a copy, so it left no file and no block.
     expect(readdirSync(refused.directory)).toEqual([]);
     expect(refused.cleanup).toBe('');
+  } finally {
+    await removeScratch(refused.directory);
+  }
+});
+
+test('without DATABASE_URL and without HOME, the script ends with the status 1 and names the variable', async () => {
+  // The script runs under `set -u`. A read of `$HOME` without a value stopped it before the check of `DATABASE_URL`.
+  const refused = await run({}, ['HOME']);
+  try {
+    expect(refused.status).toBe(1);
+    expect(refused.output).toBe('FAIL: DATABASE_URL is not set. The script migrates that database and starts the worker and the API on it.\n');
   } finally {
     await removeScratch(refused.directory);
   }

@@ -18,6 +18,10 @@ Run the commands from the repository root.
 
 Each `run` call adds its spend to the data file. The script stops before the total spend reaches the budget. A phase that runs again replaces its earlier result. The data file keeps the earlier result under `superseded`.
 
+Each save writes a temporary file next to the data file and renames it over the data file. An interrupt during a write leaves the earlier file or the new file, and never a part of a write. A file that ends in `.tmp` next to the data file is the temporary file of a run that an interrupt stopped. You can delete that file.
+
+The data file holds the ledger of the spend. A data file that is there and does not parse as JSON, or that is of another version, stops the `run` command and the `report` command with the message `STOPPED: The data file ... exists`. The command keeps that file and sends no request. Repair the file, or move it away to start a new ledger.
+
 Two runs must not write the same data file at the same time. Each run keeps the whole data file in memory. Thus a save of one run removes the record of the other run. The script stops the second run with the message `STOPPED: another run ... writes this data file`. The lock file is in the temporary directory of the system and holds the process number of the run.
 
 For a short trial run, lower the counts, for example `--per-level 16 --samples 4`.
@@ -68,7 +72,7 @@ Rules for the product:
 
 Each probe of the `capabilities` phase sends a completion limit. The three probes of the group "Completion limit omitted" send no limit and document this case.
 
-The exit code is 0 for success, 1 for an error and 2 for a blocked run. A run is blocked when a credential is missing or when the provider does not serve the model.
+The exit code is 0 for success, 1 for an error and 2 for a blocked run. A data file that the command cannot read is an error. A run is blocked when a credential is missing or when the provider does not serve the model.
 
 ## Checks
 

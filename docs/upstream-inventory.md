@@ -519,8 +519,8 @@ Tasks T009 and T015 keep the upstream field names and the `after` semantics (`sp
 | Omitted `harness` | `campaign_pulses` for every depth | T009 documents the behavior |
 | Harness that a deployment cannot run | Not a case upstream | A clear error (T009 acceptance 5) |
 | Unknown request fields | The validator ignores them. The OpenAPI schema forbids them. | Not defined in `spec.md`. T009 publishes the schema. |
-| Unknown `/v1` route | 400 `bad_request` | The local stub returns a plain 404 |
-| Problem `type` | `https://durable-researcher.local/problems/<code>` | The local stub returns `about:blank`. T009 sets a stable type for each error class. |
+| Unknown `/v1` route | 400 `bad_request` | The same since T009: 400 `bad_request` (`badRequest('Route not found', ...)` in `src/api/router.ts`). At T006, the local stub returned a plain 404. |
+| Problem `type` | `https://durable-researcher.local/problems/<code>` | The same since T009: `PROBLEM_TYPE_BASE` in `src/api/problems.ts` is that base, with the code of the error. At T006, the local stub returned `about:blank`. |
 | Type of the 405 response | The type of `bad_request` | A stable type for each error class (T009 acceptance 3) |
 | Run status values | `queued`, `running`, `paused`, `finalizing`, `completed`, `failed`, `cancelled` | `queued`, `researching`, `synthesizing`, `verifying`, `completed`, `partial`, `failed`, `cancelled` |
 | Event cursor | Global event identifier | Per-run `seq` (`spec.md` §8.2) |

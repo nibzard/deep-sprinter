@@ -58,3 +58,73 @@ test('renders report headings, paragraphs, emphasis, lists, tables, quotes and c
   expect(view.getByText('Escaped *stars* and <strong>.')).toBeTruthy();
   expect(view.container.querySelector('script')).toBeNull();
 });
+
+test('renders the lines that follow an item of a list as a part of that item', () => {
+  const markdown = [
+    '1. First item',
+    '   - A sub-point at three spaces.',
+    '',
+    '    - A sub-point at four spaces.',
+    '',
+    '   The item continues with a paragraph.',
+    '',
+    '       let code = 1;',
+    '',
+    '2. Second item',
+    '   that continues on its second line.',
+    '',
+    '- A parent',
+    '  - A child at two spaces',
+    '- Another parent',
+  ].join('\n');
+  const view = render(<ReportMarkdown markdown={markdown} sources={new Set()} />);
+
+  // A blank line between two items of a list does not end the list.
+  const [ordered, nested, unordered, children] = view.getAllByRole('list');
+  expect(Array.from(view.getAllByRole('list'), (list) => list.tagName)).toEqual(['OL', 'UL', 'UL', 'UL']);
+  expect(within(nested).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['A sub-point at three spaces.', 'A sub-point at four spaces.']);
+  expect(ordered.children).toHaveLength(2);
+  expect(ordered.firstElementChild!.contains(nested)).toBe(true);
+  expect(within(ordered).getByText('The item continues with a paragraph.').tagName).toBe('P');
+  expect(within(ordered).getByText('let code = 1;').tagName).toBe('CODE');
+  expect(ordered.children[1]!.textContent).toBe('Second item\nthat continues on its second line.');
+  expect(unordered.children).toHaveLength(2);
+  expect(unordered.firstElementChild!.contains(children)).toBe(true);
+  expect(unordered.children[1]!.textContent).toBe('Another parent');
+  expect(within(children).getAllByRole('listitem')).toHaveLength(1);
+  // An indented line is code only when no item of a list takes it.
+  expect(Array.from(view.container.querySelectorAll('pre'), (pre) => pre.textContent)).toEqual(['let code = 1;']);
+});
+
+test('renders a thematic break as a rule that ends the paragraph before it', () => {
+  const markdown = ['Before the break.', '---', 'After the break.', '* * *', '- - -', 'The end.'].join('\n');
+  const view = render(<ReportMarkdown markdown={markdown} sources={new Set()} />);
+
+  expect(view.getAllByRole('separator')).toHaveLength(3);
+  expect(Array.from(view.container.firstElementChild!.children, (block) => [block.tagName, block.textContent])).toEqual([
+    ['P', 'Before the break.'], ['HR', ''], ['P', 'After the break.'], ['HR', ''], ['HR', ''], ['P', 'The end.'],
+  ]);
+  expect(view.queryByRole('list')).toBeNull();
+});
+
+test('opens a code span at the first backtick of a run and an emphasis with an underscore after a non-word character only', () => {
+  const lines = [
+    'A backtick in a run: ``b` c.',
+    'Emphasis in a run: ``*a*` x.',
+    'Code in emphasis *`b`* and a backtick in code ``a`b``.',
+    'No emphasis in snake_case_name, but _this_ is emphasis.',
+    'A star before a space *a * is text.',
+  ];
+  const view = render(<ReportMarkdown markdown={lines.join('\n')} sources={new Set()} />);
+  const paragraph = view.container.querySelector('p')!;
+
+  expect(Array.from(paragraph.querySelectorAll('code'), (code) => code.textContent)).toEqual(['b', 'a`b']);
+  expect(Array.from(paragraph.querySelectorAll('em'), (em) => em.textContent)).toEqual(['a', 'b', 'this']);
+  expect(paragraph.textContent).toBe([
+    'A backtick in a run: ``b` c.',
+    'Emphasis in a run: ``a` x.',
+    'Code in emphasis b and a backtick in code a`b.',
+    'No emphasis in snake_case_name, but this is emphasis.',
+    'A star before a space *a * is text.',
+  ].join('\n'));
+});

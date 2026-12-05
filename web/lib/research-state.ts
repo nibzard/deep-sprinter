@@ -93,7 +93,7 @@ export function phaseOf(status: RunStatus): ResearchViewPhase {
 }
 
 function orderFindings(findings: readonly FindingCard[]): FindingCard[] {
-  return findings.toSorted((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
+  return [...findings].sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
 }
 
 export function stateFromSnapshot(snapshot: ResearchRun): ResearchState {

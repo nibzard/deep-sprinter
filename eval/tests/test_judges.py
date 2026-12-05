@@ -158,22 +158,22 @@ class ChatJudgeTests(AdapterCase):
         self.assertIn("**Category**: References & Citation Quality\n**Weight**: 0.5\n", stub.bodies()[1]["messages"][1]["content"])
 
     def test_each_status_of_the_two_benchmarks_and_a_code_fence(self):
+        # Each case states its confidence and its reasoning: outside 0 to 1 the confidence is absent, and an absent reasoning is `None`.
         cases = [
-            ("draco", '{"explanation": "a", "criterion_status": "UNMET"}', False),
-            ("draco", '{"explanation": "a", "criterion_status": " met "}', True),
-            ("draco", '```json\n{"explanation": "No toll.", "criterion_status": "UNMET"}\n```', False),
-            ("draco", '{"criterion_status": "UNMET"}', False),
-            ("researchrubrics", '{"verdict": "Not Satisfied", "score": 0.0, "confidence": 0.8, "reasoning": "r", "evidence_quotes": [], "missing_elements": ["The toll"]}', False),
-            ("researchrubrics", '{"verdict": "satisfied", "confidence": 2}', True),
+            ("draco", '{"explanation": "a", "criterion_status": "UNMET"}', False, (None, "a")),
+            ("draco", '{"explanation": "a", "criterion_status": " met "}', True, (None, "a")),
+            ("draco", '```json\n{"explanation": "No toll.", "criterion_status": "UNMET"}\n```', False, (None, "No toll.")),
+            ("draco", '{"criterion_status": "UNMET"}', False, (None, None)),
+            ("researchrubrics", '{"verdict": "Not Satisfied", "score": 0.0, "confidence": 0.8, "reasoning": "r", "evidence_quotes": [], "missing_elements": ["The toll"]}', False, (0.8, "r")),
+            ("researchrubrics", '{"verdict": "satisfied", "confidence": 2}', True, (None, None)),
         ]
-        for benchmark, content, met in cases:
+        for benchmark, content, met, judged in cases:
             with self.subTest(content=content):
                 judge, _, _, _ = self.judge("gpt-5-nano", {CHAT: [chat_answer(content)]})
                 task = draco_task() if benchmark == "draco" else rr_task()
                 verdict = judge.judge(task, task.criteria[0], REPORT)
                 self.assertEqual((verdict.met, verdict.known_usd), (met, CHAT_CHARGE))
-                # A confidence outside the range from 0 to 1 is absent, and a reasoning that is absent is `None`.
-                self.assertIn(verdict.confidence, (None, 0.8))
+                self.assertEqual((verdict.confidence, verdict.reasoning), judged)
 
     def test_a_response_that_is_not_a_verdict_is_an_error_after_the_attempts_and_never_a_verdict(self):
         bad = [

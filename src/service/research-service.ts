@@ -107,6 +107,7 @@ import type {
 import type { RunHead, RunIdentity, RunScheduling, RunStore, RunView, StoredTask, TaskOutcome } from './ports';
 import { deadlineOf } from './snapshot';
 import { parseContract, safeParseContract } from './validation/errors';
+import { isCredentialValue } from './validation/credentials';
 import { CONTRACT_LIMITS, STORE_LIMITS } from './validation/limits';
 import { CountSchema, IdSchema, text } from './validation/primitives';
 import {
@@ -344,12 +345,18 @@ class DefaultResearchService {
         createdAt: this.identity.now(),
       });
       if (!admitted.success) throw admissionRefusal(admitted.error);
+      // The store refuses a topic that is only a credential as the input of a task in each round (spec.md §11), so the service refuses it.
+      if (isCredentialValue(admitted.run.request.topic)) {
+        throw new ServiceError('invalid_request', 'The topic has the form of a credential. Send a research question, and no key and no token.', { path: 'topic' });
+      }
       const idempotencyKey = this.parse(CreateRunInputSchema.shape.idempotencyKey, input.idempotencyKey, 'idempotencyKey');
       // The hash covers the effective request, so that a repeated request finds the run of its first delivery.
       const requestHash = requestHashOf(paramsOf(admitted.run));
       const record = { run: admitted.run, idempotencyKey, requestHash };
       const scheduling = this.scheduling;
       const created = await store.transaction(async (tx) => {
+        // The lock of the owner keeps two requests of one owner from counting the active runs before either makes its run.
+        if (this.maxActiveRunsPerOwner !== undefined) await tx.runs.lockOwner();
         const activeBefore = this.maxActiveRunsPerOwner === undefined ? 0 : await tx.runs.countActive();
         const outcome = await tx.runs.create(record);
         if (outcome.outcome === 'conflict') return { ...outcome, snapshot: null, firstTask: null };

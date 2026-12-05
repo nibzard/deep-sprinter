@@ -205,6 +205,11 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
 
   async finishAttempt(id: Id, outcome: AttemptOutcome): Promise<ProviderAttempt> {
     return this.store.transaction(async (tx) => {
+      // The run row comes first, as in each writer of a run, because `deleteRun` locks the run row and then each attempt.
+      await tx.query(
+        `select r.id from research_runs r where r.id = (select run_id from provider_attempts where id = $2) and ${OWNED_RUN} for key share`,
+        [tx.owner, id],
+      );
       // The row lock makes two callers settle an attempt once: the second caller reads the status that the first wrote.
       const locked = await tx.query<AttemptRow>(
         `select ${COLUMNS} from provider_attempts where id = $2 and ${OWNED} for update`,

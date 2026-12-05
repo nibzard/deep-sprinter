@@ -2,6 +2,7 @@
 // Measures Cerebras qwen-3.8-27b and TypeSafe Jev for the pre-Milestone 1 spike (spec.md §14).
 // See eval/spikes/README.md for the options.
 
+import { rename, unlink } from "node:fs/promises";
 import { cpus, loadavg } from "node:os";
 import { CerebrasClient } from "./lib/cerebras";
 import { lockData, type PhaseResult, type RunData, type RunRecord } from "./lib/data";
@@ -111,14 +112,39 @@ const usageText = () =>
 const log = (line: string) => console.log(line);
 const absolute = (file: string) => (file.startsWith("/") ? file : `${process.cwd()}/${file}`);
 
+/** Prints why the command stops before it does its work, and gives the exit code of an error. */
+function stopped(error: unknown): number {
+  console.error(`STOPPED: ${error instanceof Error ? error.message : String(error)}`);
+  return EXIT_ERROR;
+}
+
+/** Reads the data file, or `null` when no file is there. A file that is there and cannot be read is an error: the command must not replace the ledger. */
 async function loadData(file: string): Promise<RunData | null> {
-  const json = await Bun.file(absolute(file)).json().catch(() => null);
-  return json && json.schemaVersion === 1 ? (json as RunData) : null;
+  const path = absolute(file);
+  if (!(await Bun.file(path).exists())) return null;
+  const keep = "The command stops and keeps that file. Repair the file, or move it away to start a new ledger.";
+  let reason = "";
+  const json = await Bun.file(path).json().catch((error: Error) => {
+    reason = ` (${error.message})`;
+    return undefined;
+  });
+  if (json === undefined) throw new Error(`The data file ${file} exists and cannot be read as JSON${reason}. ${keep}`);
+  if (typeof json !== "object" || json === null || json.schemaVersion !== 1) throw new Error(`The data file ${file} exists and is not a data file of version 1. ${keep}`);
+  return json as RunData;
 }
 
 async function saveData(file: string, data: RunData): Promise<void> {
   data.updatedAt = new Date().toISOString();
-  await Bun.write(absolute(file), `${JSON.stringify(data)}\n`);
+  const path = absolute(file);
+  // The rename puts the whole file in place at once, so an interrupt leaves the earlier file or the new one.
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    await Bun.write(temporary, `${JSON.stringify(data)}\n`);
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 function newPlan(options: Options): Plan {
@@ -209,7 +235,12 @@ async function run(options: Options): Promise<number> {
   const typesafe = new TypesafeClient({ baseUrl: typesafeBaseUrl, apiKey: process.env.TYPESAFE_API_KEY ?? "" });
 
   const now = () => new Date().toISOString();
-  const previous = await loadData(options.data);
+  let previous: RunData | null;
+  try {
+    previous = await loadData(options.data);
+  } catch (error) {
+    return stopped(error);
+  }
   const data: RunData = previous ?? {
     schemaVersion: 1,
     createdAt: now(),
@@ -257,9 +288,8 @@ async function run(options: Options): Promise<number> {
   let unlock: () => void;
   try {
     unlock = lockData(absolute(options.data));
-  } catch (e) {
-    console.error(`STOPPED: ${e instanceof Error ? e.message : String(e)}`);
-    return EXIT_ERROR;
+  } catch (error) {
+    return stopped(error);
   }
 
   // The run record enters the ledger before the first request, so that the guard and the report count every request.
@@ -276,7 +306,13 @@ async function run(options: Options): Promise<number> {
     log,
     sleep: (ms) => Bun.sleep(ms),
   };
-  const save = () => saveData(options.data, data);
+  // The saves run one at a time: two writes to the same temporary file can mix their bytes.
+  let saving: Promise<void> = Promise.resolve();
+  const save = () => {
+    const next = saving.then(() => saveData(options.data, data));
+    saving = next.catch(() => {});
+    return next;
+  };
 
   // One small request per provider proves the credential and the model before the phases start.
   let bucketCapacity = 150_000;
@@ -353,9 +389,14 @@ async function run(options: Options): Promise<number> {
 }
 
 async function report(options: Options): Promise<number> {
-  const data = await loadData(options.data);
+  let data: RunData | null;
+  try {
+    data = await loadData(options.data);
+  } catch (error) {
+    return stopped(error);
+  }
   if (!data) {
-    console.error(`No valid data file at ${options.data}. Run the "run" command first.`);
+    console.error(`No data file at ${options.data}. Run the "run" command first.`);
     return EXIT_ERROR;
   }
   const existing = await Bun.file(absolute(options.report)).text().catch(() => null);

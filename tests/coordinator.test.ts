@@ -536,7 +536,10 @@ async function runEntry(env: Record<string, string>): Promise<{ status: number; 
 const ready = (child: Child): Promise<true> =>
   until(
     () => {
-      if (child.proc.exitCode !== null) throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode}.\n${child.output()}`);
+      // A signal also ends the wait: `exitCode` of Bun stays `null` after a signal.
+      if (child.proc.exitCode !== null || child.proc.signalCode !== null) {
+        throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode} and the signal ${child.proc.signalCode}.\n${child.output()}`);
+      }
       return child.output().includes('"event":"ready"') ? true : undefined;
     },
     20_000,
@@ -4375,9 +4378,10 @@ describe('the rule of the store: the record of a task, the error of an attempt a
       ['lone', LONE_SURROGATE],
     ] as const) {
       const input = { branchId: `b-${name}`, objective: `Find the cost of a run ${character} today.`, queries: ['deep research cost model'], round: 1 };
-      await expect(store.tasks.admit({ ...base, taskKey: `rule-input-${name}`, input })).rejects.toMatchObject({ name: 'PersistenceError', code: 'invalid' });
+      // The class of the error lets the coordinator tell a refusal of the store from a failure of the database.
+      await expect(store.tasks.admit({ ...base, taskKey: `rule-input-${name}`, input })).rejects.toMatchObject({ name: 'GuardedValueError', code: 'invalid' });
       await expect(store.tasks.admit({ ...base, taskKey: `rule-input-deep-${name}`, input: { branchId: 'b', objective: 'Find the cost.', queries: ['a query'], extra: { nested: [character] } } })).rejects.toMatchObject({
-        name: 'PersistenceError',
+        name: 'GuardedValueError',
         code: 'invalid',
       });
     }
@@ -4399,7 +4403,7 @@ describe('the rule of the store: the record of a task, the error of an attempt a
       await expect(service.endTask(run.id, task.taskKey, outcome)).rejects.toMatchObject({ name: 'ServiceError', code: 'invalid_request', path: expect.stringMatching(new RegExp(`^${member}(\\[|\\.|$)`)) });
       // The service refuses the value before the store. The store refuses it too, on its own.
       const value = outcome.ok ? outcome.result : outcome.error;
-      await expect(outcome.ok ? store.tasks.complete(run.id, task.taskKey, value) : store.tasks.fail(run.id, task.taskKey, value)).rejects.toMatchObject({ name: 'PersistenceError', code: 'invalid' });
+      await expect(outcome.ok ? store.tasks.complete(run.id, task.taskKey, value) : store.tasks.fail(run.id, task.taskKey, value)).rejects.toMatchObject({ name: 'GuardedValueError', code: 'invalid' });
       const record = await store.tasks.get(run.id, task.taskKey);
       expect(record).toMatchObject({ state: 'running' });
       expect([record?.result ?? null, record?.error ?? null]).toEqual([null, null]);

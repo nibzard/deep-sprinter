@@ -358,6 +358,32 @@ test.each(['localhost:65535', '127.0.0.1', '[::1]', 'research.example.org:443'])
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+test.each(['localhost.:3000', '127.0.0.1.:3000', 'research.example.org.:3000', 'RESEARCH.example.org.:443'])('accepts the Host %s with a final dot', async (host: string) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'research.example.org';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test.each(['example.org.:3000', 'localhost.evil.example.:3000', '127.0.0.1.evil.example.:3000'])('refuses the Host %s with a final dot', async (host: string) => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'research.example.org';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(403);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('accepts a configured name with a final dot for a Host with the dot and for a Host without it', async () => {
+  process.env.DEEP_SPRINTER_WEB_HOSTS = 'research.example.org.';
+  const fetch = spyOnFetch().mockImplementation(async () => Response.json({}));
+
+  for (const host of ['research.example.org.:3000', 'research.example.org:3000']) {
+    expect((await GET(serverRequest('/api/v1/capabilities', undefined, host), context('capabilities'))).status).toBe(200);
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 test('accepts a configured name of 253 characters, the longest name of DNS, and refuses a longer one', async () => {
   const labels = Array<string>(62).fill('aaa');
   const longest = [...labels, 'aaaaa'].join('.');
@@ -413,6 +439,37 @@ test('sets the header that disables buffering on a successful stream only', asyn
   expect(problem.status).toBe(410);
   expect(problem.headers.get('Content-Type')).toBe('application/problem+json');
   expect(problem.headers.has('X-Accel-Buffering')).toBe(false);
+});
+
+test('passes Retry-After and Location from the answer of the API to the client, and no other header', async () => {
+  spyOnFetch().mockImplementation(async () => Response.json({ id: 'run_001' }, {
+    status: 202,
+    headers: { Location: '/v1/research-runs/run_001', 'Retry-After': '30', 'Set-Cookie': 'server=1', 'X-Upstream-Only': '1', 'Cache-Control': 'max-age=60' },
+  }));
+
+  const created = await POST(serverRequest('/api/v1/research-runs', { method: 'POST', headers: { Origin: site } }), context('research-runs'));
+  expect(created.status).toBe(202);
+  expect(created.headers.get('Location')).toBe('/v1/research-runs/run_001');
+  expect(created.headers.get('Retry-After')).toBe('30');
+  // The client gets the two headers above and the three headers of this route.
+  expect([...created.headers.keys()].map((name) => name.toLowerCase()).sort()).toEqual(['cache-control', 'content-type', 'location', 'retry-after', 'x-content-type-options']);
+  expect(created.headers.get('Cache-Control')).toBe('no-store');
+});
+
+test('passes Retry-After of a problem of the API, and passes no header when the answer has none', async () => {
+  let limited = false;
+  spyOnFetch().mockImplementation(async () => limited
+    ? Response.json({ title: 'Too Many Requests', status: 429 }, { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '60' } })
+    : Response.json({}));
+
+  const allowed = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(allowed.headers.has('Retry-After')).toBe(false);
+  expect(allowed.headers.has('Location')).toBe(false);
+  limited = true;
+  const problem = await GET(serverRequest('/api/v1/capabilities'), context('capabilities'));
+  expect(problem.status).toBe(429);
+  expect(problem.headers.get('Retry-After')).toBe('60');
+  expect(problem.headers.has('Location')).toBe(false);
 });
 
 test('refuses a POST with Content-Length above API_MAX_REQUEST_BODY_BYTES before reading the body or calling upstream', async () => {

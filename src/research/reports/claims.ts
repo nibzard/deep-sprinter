@@ -1,5 +1,5 @@
 import type { DerivedCalculation, JudgmentSource, ResearchDossier } from '../evidence/index';
-import { REPORT_HEADINGS, isNoticeSection, isSection } from './artifact';
+import { REPORT_HEADINGS, isNoticeSection, sectionIndex } from './artifact';
 import { claimLinksByClaim, sourcesFromDossier } from './fallback';
 import { codeBlockLines, inlineCodeSpans, outline, type Heading } from './markdown';
 import type { ClaimVerdict, DraftStatement, StatementKind, UnsupportedClaim } from './types';
@@ -65,6 +65,21 @@ const SENTENCE = new RegExp(String.raw`${INSIDE}*(?<!${ABBREVIATION})[.!?]["')\]
 const LEADING_JUNK = /^[\s,;:–—-]+/;
 const CONNECTIVE = /^(?:and|or|but|while|whereas|which|so|yet|though|although|because|since|as)[ \t]+/i;
 const HAS_CONTENT = /[\p{L}\p{N}]/u;
+const LIST_ITEM = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/;
+// A line in emphasis, as `**Key finding:**`, opens no sentence.
+const LABEL = /^(\*\*|\*|__|_)[^\n]+?\1[:.!?]?$/;
+// A clause separator in a text.
+const SEPARATOR = /[,;:]/;
+// Text that goes on after a space: the next character is no clause separator and no terminator.
+const GOES_ON = /^[ \t]*(?![,;:.!?])/;
+// A terminator or a clause separator at the end of a text, with its closing quote or bracket.
+const SENTENCE_MARK = /[.!?;:]["')\]]?$/;
+const REPORTED = String.raw`reported|stated|noted|shown|described|documented|suggested|found|mentioned|indicated|observed|measured|estimated|confirmed|published`;
+/** A phrase that names the source of a statement and states nothing, as `According to the district` or `As the district reports`. */
+const LEAD_IN = new RegExp(
+  String.raw`^(?:according to|as (?:(?:${REPORTED})\b|[\p{L}.'-]+(?: [\p{L}.'-]+){0,4} (?:reports?|states?|notes?|writes|explains?|finds|shows|suggests|confirms|documents|mentions|indicates|observes)\b)|based on|citing|cited in|per)\b`,
+  'iu',
+);
 // A number with its currency and its scale, as `$9.75`, `20%`, `$120 million` or `2019`.
 const NUMBER = /[\p{Sc}]?\d[\d,]*(?:\.\d+)?(?:[ \t]?(?:%|percent|million|billion|trillion|thousand))?/giu;
 const YEAR = /^(?:1[5-9]|20)\d{2}$/;
@@ -113,10 +128,13 @@ function sectionSpans(text: string): { summary: Span | undefined; answer: Span |
   let summary: Span | undefined;
   let answer: Span | undefined;
   const notices: Span[] = [];
+  // The title of the draft can start with the name of a section. A later heading with that name is the section.
+  const summaryAt = sectionIndex(headings, REPORT_HEADINGS.executiveSummary, true);
+  const answerAt = sectionIndex(headings, REPORT_HEADINGS.directAnswer, true);
   headings.forEach((heading, index) => {
     const span: Span = [heading.lineEnd, sectionEnd(headings, index, text.length)];
-    if (summary === undefined && isSection(heading.text, REPORT_HEADINGS.executiveSummary, true)) summary = span;
-    else if (answer === undefined && isSection(heading.text, REPORT_HEADINGS.directAnswer, true)) answer = span;
+    if (index === summaryAt) summary = span;
+    else if (index === answerAt) answer = span;
     else if (isNoticeSection(heading.text)) notices.push(span);
   });
   return { summary, answer, notices };
@@ -132,13 +150,13 @@ export interface StatementLine {
   readonly lineStart: number;
   /** The position after the last character of the line. The line break is not included. */
   readonly lineEnd: number;
-  /** The statement from the end of the sentence before it to its citations, as `[start, end)`. A removal takes this span. */
+  /** The statement, as `[start, end)`. A removal takes this span. */
   readonly start: number;
   /** The first character of the text of the statement. A hedge goes here. */
   readonly textStart: number;
-  /** The position after the last citation of the statement. */
+  /** The position after the last citation of the statement, and after the text of the statement that follows them. */
   readonly end: number;
-  /** `true` when the statement is a sentence of its own: it starts a sentence and a terminator follows its citations. */
+  /** `true` when the statement is a sentence of its own: it starts a sentence, and a terminator follows its text. */
   readonly removable: boolean;
 }
 
@@ -177,13 +195,33 @@ function statesNoClaim(line: string): boolean {
   return line.trim() === '' || HEADING_LINE.test(line) || TABLE_ROW.test(line) || HTML_COMMENT.test(line) || RECOMMENDATION.test(line.slice(contentStart(line)));
 }
 
+/** The text after the citations of a statement, to the end of its sentence or to `limit`, where the next citations of the line start. */
+function sentenceAfter(text: string, limit: number): string {
+  const part = text.slice(0, limit);
+  for (const match of part.matchAll(SENTENCE_END)) {
+    if (HAS_CONTENT.test(part.slice((match.index ?? 0) + match[0].length))) return part.slice(0, (match.index ?? 0) + match[0].length);
+  }
+  return part;
+}
+
+/** The text that follows citations, without the marks at its two ends, and `at`, its position in `tail`. */
+function statementAfter(tail: string): { readonly text: string; readonly at: number } {
+  const text = tail.slice(spacesBefore(tail)).replace(LEADING_JUNK, '').trimEnd().replace(SENTENCE_MARK, '');
+  return { text, at: tail.indexOf(text) };
+}
+
 /**
  * The text of the line before a statement that starts a line, when that line cuts the sentence of the statement. The
- * statement then reads with it. `undefined` when no line of text comes before, or when that line ends a sentence.
+ * statement then reads with it. `undefined` when no text comes before, when that line ends a sentence, is a label or is another item of a list.
  */
 function openingOf(lines: readonly string[], inCode: readonly boolean[], index: number): string | undefined {
   const previous = lines[index - 1];
+  const current = lines[index] ?? '';
   if (previous === undefined || inCode[index - 1] || statesNoClaim(previous)) return undefined;
+  // Two items of a list are two statements, also when the first does not end its sentence.
+  if (LIST_ITEM.test(previous) && LIST_ITEM.test(current)) return undefined;
+  // A label opens no sentence.
+  if (LABEL.test(previous.slice(contentStart(previous)).trim())) return undefined;
   const groups = citationGroups(previous);
   const last = groups[groups.length - 1];
   // The line ends with citations and a terminator. The statement of the next line opens a sentence of its own.
@@ -201,8 +239,9 @@ function openingOf(lines: readonly string[], inCode: readonly boolean[], index: 
 
 /**
  * Finds the statements of a draft that cite their evidence. A statement is the text from the start of its sentence to
- * its citations. A bullet that ends with its citations is one statement with all its sentences. The lines of a code
- * block, a table, a heading, a recommendation and a section of caveats state no claim.
+ * its citations, or the text after them when the citations start the sentence or follow a phrase that names the source.
+ * A bullet that ends with its citations is one statement with all its sentences. The lines of a code block, a table, a
+ * heading, a recommendation and a section of caveats state no claim.
  *
  * The same statement with the same citations on several lines is one claim with one line for each. A claim of the
  * fallback report stands under each question that it answers and in the executive summary, so one judgment covers
@@ -224,7 +263,10 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
     const at = lineStart;
     lineStart = lineEnd + 1;
     if (inCode[index] || notices.some((span) => within(span, at)) || statesNoClaim(line)) return;
-    citationGroups(line).forEach((group, position, groups) => {
+    const groups = citationGroups(line);
+    // `true` when the citations of a lead-in joined the citations of the group that the loop reads next.
+    let carried = false;
+    groups.forEach((group, position) => {
       const after = line.slice(group.end);
       // `true` when a sentence terminator and spaces are all that follow the citations.
       const closes = after.replace(TERMINATOR, '').trim() === '';
@@ -232,16 +274,24 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
       const whole = position === 0 && closes;
       const floor = position === 0 ? contentStart(line) : (groups[position - 1] as Group).end;
       const before = line.slice(floor, group.start);
+      // The text after the citations ends where its sentence ends, or where the citations of the next statement start.
+      const limit = position === groups.length - 1 ? after.length : (groups[position + 1] as Group).start - group.end;
+      const tail = closes ? '' : sentenceAfter(after, limit);
+      const following = statementAfter(tail);
+      const continues = HAS_CONTENT.test(following.text);
       let boundary = 0;
       if (!whole) {
         for (const match of before.matchAll(SENTENCE_END)) {
-          if (HAS_CONTENT.test(before.slice((match.index ?? 0) + match[0].length))) boundary = (match.index ?? 0) + match[0].length;
+          const end = (match.index ?? 0) + match[0].length;
+          // A sentence ends where a terminator or a clause separator stands and text comes after it.
+          if (HAS_CONTENT.test(before.slice(end)) || (continues && before.slice(end).trim() === '')) boundary = end;
         }
       }
       const rest = before.slice(boundary);
       const trimmed = rest.trimStart();
+      const plain = trimmed.replace(LEADING_JUNK, '');
       // A statement that follows another in the same sentence starts with its conjunction, as ", while revenue fell".
-      const stripped = trimmed.replace(LEADING_JUNK, '').replace(CONNECTIVE, '');
+      const stripped = plain.replace(CONNECTIVE, '');
       const body = stripped.trim();
       // The statement opens a sentence, and its sentence can leave the line: it starts the content of the line, or it
       // follows the citations of the statement before it and the end of that sentence. After a sentence with no
@@ -250,7 +300,22 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
       // A line break cuts the sentence of the statement: the text of the line before completes it. The hedge and the
       // removal stay on the line of the citations.
       const opening = position === 0 && boundary === 0 && HAS_CONTENT.test(body) ? openingOf(lines, inCode, index) : undefined;
-      const text = opening === undefined ? body : `${opening} ${body}`;
+      // The text of the statement before the citations, with the text of the line before when it completes the sentence.
+      const phrase = opening === undefined ? plain : `${opening} ${plain}`;
+      // After a phrase that names the source, or at the start of the sentence, the statement is the text after the citations.
+      const leadIn = !closes && continues && (carried || body === '' || (!SEPARATOR.test(phrase) && LEAD_IN.test(phrase)));
+      const next = groups[position + 1];
+      carried = false;
+      // A conjunction continues a lead-in, as `According to the district [S1] and the state [S2],`: the two groups state one statement.
+      if (leadIn && next !== undefined && tail.length === limit && CONNECTIVE.test(following.text)) {
+        groups[position + 1] = { ...next, citations: [...group.citations, ...next.citations] };
+        carried = true;
+        return;
+      }
+      // The citations stand inside the statement. The statement goes on after them, to the end of its sentence.
+      const inside = !leadIn && !closes && continues && position === groups.length - 1 && GOES_ON.test(tail);
+      const head = opening === undefined ? body : `${opening} ${body}`;
+      const text = leadIn ? following.text : inside ? `${head} ${following.text}` : head;
       if (!HAS_CONTENT.test(text) || text.length > STATEMENT_UNITS) return;
       const citations = [...new Set(group.citations)];
       const kind: StatementKind = calculations.some((calculation) => statesOutput(text, calculation))
@@ -258,6 +323,10 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
         : citations.length > 1 ? 'synthesis' : 'single';
       const key = `${text}\u0000${citations.join(' ')}`;
       const start = at + floor + boundary + spacesBefore(rest);
+      const textStart = leadIn ? at + group.end + following.at : start + (trimmed.length - stripped.length);
+      const end = leadIn || inside ? at + group.end + following.at + following.text.length : at + group.end;
+      // The statement is a sentence of its own: it opens a sentence, and a terminator follows its text. Its removal must leave no lead-in.
+      const own = leadIn ? body === '' : opens && opening === undefined;
       const previous = located.get(key);
       located.set(key, {
         statement: previous?.statement ?? { text, citations, kind, material: false, conclusion: false },
@@ -266,12 +335,11 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
           {
             lineStart: at,
             lineEnd,
-            start,
-            textStart: start + (trimmed.length - stripped.length),
-            end: at + group.end,
-            // The statement is a sentence of its own: it opens a sentence, and a terminator follows its citations.
-            // Then its sentence can leave the line.
-            removable: opens && opening === undefined && (closes || TERMINATOR.test(after)),
+            // A statement that can leave its line starts where its removal starts, after the citations when they come first.
+            start: leadIn && body !== '' ? textStart : start,
+            textStart,
+            end,
+            removable: own && (closes || TERMINATOR.test(line.slice(end - at))),
           },
         ],
       });
@@ -447,7 +515,8 @@ function identifiersOf(numbers: readonly string[]): readonly string[] {
 
 /** `true` when a sentence or a row repeats a patched statement: it states the statement, or each number that identifies it. */
 function repeats(text: string, target: Target): boolean {
-  if (normalize(text) === normalize(target.statement.text)) return true;
+  // A sentence that repeats the statement by its text ends with its terminator.
+  if (normalize(text).replace(SENTENCE_MARK, '') === normalize(target.statement.text).replace(SENTENCE_MARK, '')) return true;
   if (target.identifiers.length === 0) return false;
   const numbers = numbersOf(text);
   return target.identifiers.every((number) => numbers.has(number));
@@ -475,7 +544,7 @@ const REQUIRED_SECTIONS = [REPORT_HEADINGS.executiveSummary, REPORT_HEADINGS.dir
 function requiredSectionBlank(text: string): boolean {
   const { headings } = outline(text);
   return REQUIRED_SECTIONS.some((name) => {
-    const index = headings.findIndex((heading) => isSection(heading.text, name, true));
+    const index = sectionIndex(headings, name, true);
     return index >= 0 && text.slice(headings[index].lineEnd, headings[index + 1]?.start ?? text.length).trim() === '';
   });
 }

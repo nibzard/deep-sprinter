@@ -250,6 +250,8 @@ afterEach(async () => {
     'drop trigger if exists durability_refuse_card on research_run_events',
     'drop trigger if exists durability_gate_evidence_batches on evidence_batches',
     'drop trigger if exists durability_gate_evidence_ledgers on evidence_ledgers',
+    'drop trigger if exists durability_gate_research_runs on research_runs',
+    'drop trigger if exists durability_gate_provider_responses on provider_responses',
   ]) {
     await admin.query(trigger);
   }
@@ -693,7 +695,7 @@ const draftOf = (runId: string, version: number, text: string): ReportDraft => (
  * A statement trigger that stops the transaction of a statement at a gate: the statement waits for the advisory lock
  * that the test holds, and its transaction stays open with its locks. `reached` gives the backend that waits.
  */
-async function holdStatementsAt(table: 'evidence_batches' | 'evidence_ledgers'): Promise<{ reached(): Promise<number>; release(): Promise<void>; end(): Promise<void> }> {
+async function holdStatementsAt(table: 'evidence_batches' | 'evidence_ledgers' | 'research_runs' | 'provider_responses'): Promise<{ reached(): Promise<number>; release(): Promise<void>; end(): Promise<void> }> {
   await admin.query(`create trigger durability_gate_${table} before insert on ${table} for each statement execute function durability_wait_at_gate()`);
   const holder = await admin.connect();
   await holder.query('select pg_advisory_lock($1::bigint)', [GATE_LOCK]);
@@ -1696,6 +1698,47 @@ describe('locks and provider calls: acceptance item 6', () => {
     expect(model.calls).toBe(1);
     await drive(run.id, providers);
   }, SLOW);
+
+  test('the end of a call of a provider and a deletion of its run take the lock of the run row first, so the two do not deadlock', async () => {
+    const run = await newRun();
+    const ledger = PostgresStore.open(admin).providerAttempts;
+    const startedAtMs = Date.now();
+    const started = await ledger.startAttempt({
+      runId: run.id,
+      taskId: 'task_deletion',
+      traceId: 'trace_deletion',
+      reservationId: 'reservation_deletion',
+      provider: 'fixture',
+      model: 'model-1',
+      operation: 'extract_claims',
+      startedAtMs,
+      deadlineMs: startedAtMs + 30_000,
+      timeoutMs: 30_000,
+      reservation: RESERVATIONS.extract_claims,
+    });
+    // The transaction holds the attempt when it waits at the gate, and it needs the lock of the run row after the gate.
+    const gate = await holdStatementsAt('provider_responses');
+    try {
+      const ended = ledger.finishAttempt(started.id, {
+        status: 'succeeded',
+        endedAtMs: startedAtMs + 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        charge: { kind: 'reported', costMicroUsd: 1 },
+        response: { request: { question: 'deletion' }, value: { claims: [] } },
+      });
+      const atGate = await gate.reached();
+      // The deletion waits for the transaction of the attempt, which holds the lock of the run row.
+      const deletion = store.runs.delete(run.id);
+      expect(await waiterBlockedBy(atGate)).toBeGreaterThan(0);
+      await gate.release();
+      expect(await ended).toMatchObject({ id: started.id, status: 'succeeded' });
+      await deletion;
+      expect(await store.runs.head(run.id)).toBeNull();
+      expect(await ledger.getAttempt(started.id)).toBeNull();
+    } finally {
+      await gate.end();
+    }
+  }, DATABASE);
 });
 
 describe('the event projection: acceptance item 7', () => {
@@ -1823,4 +1866,29 @@ describe('the state of the process: acceptance item 8', () => {
       expect(await queueTasks(COORDINATOR_QUEUE, run.id)).toMatchObject([{ state: 'completed' }]);
     }
   }, SLOW * 2);
+
+  test('two requests of one owner that make a run at the same time cannot both pass the limit of the active runs of the owner', async () => {
+    const limited = createResearchService({ store, configuration: DEPLOYMENT, maxActiveRunsPerOwner: 1 });
+    // An owner of this test alone: the count of its runs is exact.
+    const sole = 'owner_active_limit';
+    // No request makes its run before the gate opens, so each request counts the active runs first.
+    const gate = await holdStatementsAt('research_runs');
+    try {
+      const settled = Promise.allSettled([limited.createRun(sole, requestOf()), limited.createRun(sole, requestOf())]);
+      // Each request of the two waits for a lock of the database: one at the gate, and one for the lock of the owner.
+      await until(
+        async () => (await admin.query<{ count: number }>(`select count(*)::int as count from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and wait_event_type = 'Lock'`)).rows[0]?.count === 2,
+        10_000,
+        'the two requests that wait for a lock',
+      );
+      await gate.release();
+      // The request that made its run counted no active run. The other request counted that run after the commit of the first.
+      const results = await settled;
+      expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code: 'too_many_requests', message: expect.stringContaining('already has 1 active research runs (limit 1)') } });
+      expect((await limited.listRuns(sole)).runs).toHaveLength(1);
+    } finally {
+      await gate.end();
+    }
+  }, DATABASE);
 });

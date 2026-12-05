@@ -157,7 +157,8 @@ export function checkAnswer(question: JevQuestion, raw: unknown): AnswerCheck {
     const result = safeParseContract(ChoiceAnswerSchema, raw);
     if (!result.success) return malformed(result.error);
     const { choice, confidence, probabilities } = result.data;
-    if (!(choice in question.criteria)) return refused(`The choice "${choice}" is not a criterion of its question.`);
+    // `hasOwn` and not `in`: a name that the prototype of the object has, as `constructor`, is no criterion.
+    if (!Object.hasOwn(question.criteria, choice)) return refused(`The choice "${choice}" is not a criterion of its question.`);
     // A member that the provider did not state is absent, and it is not a member with the value `undefined`.
     return {
       ok: true,

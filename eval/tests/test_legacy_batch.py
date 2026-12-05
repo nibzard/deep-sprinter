@@ -230,8 +230,9 @@ class LegacyBatchTests(LegacyBatchCase):
     @unittest.skipUnless(Path("/proc/self").exists(), "This test reads the state of a process from the proc file system.")
     def test_a_timed_out_child_is_stopped_before_the_batch_reports_spend_and_unfinished_work(self):
         self.dataset(["hang"])
-        summary, results, output = self.run_batch(timeout_seconds=2)
+        # The summary must come into being soon after the start of the batch. The clock is read before the batch starts.
         started = time.time()
+        summary, results, output = self.run_batch(timeout_seconds=2)
         result = results[0]
         self.assertEqual((result["status"], result["reason"], result["detail"], result["report"]), ("timed_out", "timeout", "Timed out after 2 seconds.", None))
         self.assertEqual(result["spend"], CHARGED)

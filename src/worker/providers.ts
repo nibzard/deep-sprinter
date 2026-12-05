@@ -24,7 +24,9 @@ import {
   withDecisionFallback,
   type CerebrasConfiguration,
   type DecisionFallback,
+  type DecisionFallbackOptions,
   type ExaConfiguration,
+  type FallbackRecord,
   type JevConfiguration,
   type ParallelConfiguration,
   type PolicyProvider,
@@ -33,6 +35,7 @@ import {
   type RetrievalConfiguration,
   type RetrievalPolicy,
   type TextModel,
+  usageTotalsOf,
 } from '../providers/index';
 import { isProviderApiKey } from '../providers/http';
 import type { CalibrationSettings, RunPolicy } from '../research/runs/index';
@@ -133,6 +136,8 @@ export interface WorkerProviderOptions {
    * process admits no call, and the fallback uses its rules only.
    */
   readonly reserveDecisionFallback?: ResearchFallback['reserve'];
+  /** The sink of the records of the fallback of the decisions: the process writes each record to its log. */
+  readonly onDecisionFallback?: DecisionFallbackOptions['onFallback'];
   /** A configuration of the search provider from the deployment settings. Without it: `DOCUMENTED_PARALLEL_CONFIGURATION`. */
   readonly parallelConfiguration?: ParallelConfiguration;
   /** A configuration of the complementary search provider from the deployment settings. Without it: `DOCUMENTED_EXA_CONFIGURATION`. */
@@ -199,6 +204,24 @@ function retrievalOf(
  */
 function writerPolicyOf(provider: string, model: string, calibration: CalibrationSettings): RunPolicy {
   return { writerModes: ['default'], research: { provider, model }, frontier: null, calibration };
+}
+
+/** The fields of the log for one record of the fallback of the decisions (spec.md §5.2), with the cost of its calls to the research model. */
+export function fallbackLogFields(record: FallbackRecord): Readonly<Record<string, unknown>> {
+  const { reportedCostMicroUsd, estimatedCostMicroUsd, uncertainCostMicroUsd } = usageTotalsOf(record.researchCalls.flatMap((call) => call.attempts));
+  return {
+    runId: record.runId,
+    taskId: record.taskId,
+    operation: record.operation,
+    cause: record.cause,
+    coverage: record.coverage,
+    researchCalls: record.researchCalls.length,
+    researchCallsFailed: record.researchCalls.filter((call) => call.outcome === 'failed').length,
+    researchCallsRefused: record.refused,
+    // The known charge, as `estimatedCostUsd` of the usage of a run states it.
+    researchCostMicroUsd: reportedCostMicroUsd + estimatedCostMicroUsd,
+    researchUncertainCostMicroUsd: uncertainCostMicroUsd,
+  };
 }
 
 /**
@@ -321,7 +344,13 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       if (isDeepStrictEqual(sealed, calibration)) return known;
     }
     const primary = createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(jevConfiguration === undefined ? {} : { configuration: jevConfiguration }), calibration, ...fetch });
-    const made = withDecisionFallback({ primary, research: { model: research, reserve }, ledger, now });
+    const made = withDecisionFallback({
+      primary,
+      research: { model: research, reserve },
+      ledger,
+      now,
+      ...(options.onDecisionFallback === undefined ? {} : { onFallback: options.onDecisionFallback }),
+    });
     byCalibration.set(primary.calibration, made);
     return made;
   };

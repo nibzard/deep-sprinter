@@ -99,6 +99,15 @@ class HelperTests(unittest.TestCase):
         for usage in ({"estimatedCostUsd": 0.2}, {"pendingReservationCostUsd": 0.01}, {"estimatedCostUsd": "0.2"}, {"estimatedCostUsd": -1}, {"estimatedCostUsd": True, "pendingReservationCostUsd": False}):
             self.assertEqual(runner.charge_of({"usage": usage}), (None, 0.0), usage)
 
+    def test_the_usage_of_the_stand_in_states_each_member_that_the_contract_requires(self):
+        # The runner reads a member of the usage with a default, so a member that the stand-in does not state causes no error in a test.
+        contract = json.loads((Path(__file__).resolve().parents[2] / "src" / "api" / "openapi.json").read_text(encoding="utf-8"))
+        required = contract["components"]["schemas"]["RunUsage"]["required"]
+        with ApiStub(delay=0) as stub:
+            run = Client(stub.origin, attempts=1).create_run({"topic": "a question", "harness": {"type": "massively_parallel"}}, "usage-members-key")
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(sorted(set(required) - set(run["usage"])), [])
+
     def test_the_seconds_between_two_times_of_the_api(self):
         self.assertEqual(runner.seconds_between("2026-12-01T10:00:00.000Z", "2026-12-01T10:00:01.500Z"), 1.5)
         self.assertEqual(runner.seconds_between("2026-12-01T10:00:00Z", "2026-12-01T10:00:02.250Z"), 2.25)
@@ -630,6 +639,18 @@ class HttpBatchTests(BenchCase):
         self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"], spend["total_usd"]), (0.0375, 0.0015, 0, 0.039))
         stored = json.loads((output / batch.BUDGET_FILE).read_text(encoding="utf-8"))
         self.assertEqual((stored["limit_usd"], stored["spent_usd"], stored["available_usd"], stored["reserved_usd"]), (6.0, 0.039, 5.961, 0.0))
+
+    def test_the_uncertain_charge_that_the_api_states_is_a_part_of_the_spend_that_is_not_known(self):
+        # A call of the first run reached its provider and stated no charge. The API states that charge as `uncertainCostUsd`.
+        self.api(delay=0.06, spend={"first question": (0.0125, 0.0005, 0.002)})
+        summary, results, output = self.run_batch()
+        spend = {result["request"]["topic"]: result["spend"] for result in results}
+        self.assertEqual(spend["first question"], {"known_usd": 0.0125, "unknown_usd": 0.0025, "reservation_usd": 0.35})
+        self.assertEqual([spend[topic] for topic in ("second question", "third question")], [FAST_USAGE] * 2)
+        usage = json.loads((output / "reports" / "draco" / "d-0.usage.json").read_text(encoding="utf-8"))["usage"]
+        self.assertEqual((usage["estimatedCostUsd"], usage["uncertainCostUsd"], usage["pendingReservationCostUsd"]), (0.0125, 0.002, 0.0005))
+        spend = summary["research"]["spend"]
+        self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"], spend["total_usd"]), (0.0375, 0.0035, 0, 0.041))
 
     def test_a_run_without_usage_keeps_its_reservation_charged_and_the_spend_is_not_known(self):
         # The API of the build of 2026-12-01 states no `usage`. The runner then charges the reservation of each run.
@@ -1717,6 +1738,28 @@ class GradingTests(BenchCase):
         self.assertEqual([result["grading"]["status"] for result in graded], ["graded"] * 3)
         record = json.loads((output / "verdicts" / "draco" / "d-0.jsonl").read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual((record["met"], record["known_cost_usd"], record["estimated_cost_usd"], record["duration_seconds"]), (False, 0.01, None, 0.123))
+
+    def test_the_duration_of_a_verdict_does_not_contain_the_wait_for_the_budget(self):
+        _, results, output = self.run_batch()
+        now = [100.0]
+        admit = batch.admit
+
+        def slow_admit(*arguments, **members):
+            # Another call of the batch holds the budget for 30 seconds before each admission.
+            now[0] += 30.0
+            return admit(*arguments, **members)
+
+        class Timed(JudgeStub):
+            # Each call of the judge takes 2 seconds.
+            def judge(self, task, criterion, report):
+                now[0] += 2.0
+                return super().judge(task, criterion, report)
+
+        with mock.patch.object(batch, "admit", slow_admit):
+            graded = grading.grade_batch(Timed(), self.entries(), output, BatchBudget(1.0), results, stop=batch.Stopped(), concurrency=1, clock=lambda: now[0])
+        self.assertEqual([result["grading"]["status"] for result in graded], ["graded"] * 3)
+        durations = [json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["duration_seconds"] for path in sorted((output / "verdicts").glob("*/*.jsonl"))]
+        self.assertEqual(durations, [2.0, 2.0, 2.0])
 
     def test_a_verdict_file_that_is_not_valid_is_an_error_of_its_task_that_states_no_spend(self):
         self.dataset(["first question"])

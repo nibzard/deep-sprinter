@@ -843,41 +843,49 @@ describe('T055 §11 criterion 3: API keys stay server-side, and no secret is in 
 
   test('a value that has the form of a credential is refused before the store writes it, and research text is not', () => {
     const credential = 'sk-ant-0123456789abcdef0123456789abcdef0123456789';
-    const refused = (value: unknown): { code: string } => {
+    const token = 'Bearer abcdefghijklmnopqrstuvwxyz0123456789';
+    const refused = (value: unknown): { code: string; name: string } => {
       try {
         refuseSecrets(value, 'request');
       } catch (error) {
-        return error as { code: string };
+        return error as { code: string; name: string };
       }
       throw new Error('The guard accepted the value.');
     };
-    // A member whose name is a secret or a prompt is refused, whatever its value.
+    // A member whose name is a secret or a prompt is refused, whatever its value. The message names the member.
     expect(refused({ apiKey: 'anything' }).code).toBe('invalid');
-    expect(refused({ harness: { type: 'massively_parallel', authorization: 'Bearer abc' } }).code).toBe('invalid');
+    expect(refused({ harness: { type: 'massively_parallel', authorization: token } })).toMatchObject({ code: 'invalid', message: 'request has the member "harness.authorization". A run row does not store a secret or a prompt.' });
     expect(refused({ nested: { accessToken: 'x' } }).code).toBe('invalid');
     expect(refused({ systemPrompt: 'You are...' }).code).toBe('invalid');
     expect(refused({ messages: [{ role: 'system', content: 'x' }] }).code).toBe('invalid');
-    // A value that is a credential is refused.
-    expect(refused({ topic: credential }).code).toBe('invalid');
+    // Each other name of a secret is refused, also a compound name and a name that ends in `key`.
+    for (const name of ['passphrase', 'passcode', 'pwd', 'jwt', 'privateKey', 'signing_key', 'encryption-key', 'Key']) {
+      expect(refused({ [name]: 'x' }).code).toBe('invalid');
+    }
+    // A value that is a credential is refused. The class of the error tells the refusal from an error of the database.
+    expect(refused({ topic: credential })).toMatchObject({ code: 'invalid', message: 'request has a value that has the form of a credential, at "topic". The store does not write it.' });
+    expect(refused(token)).toMatchObject({ code: 'invalid', name: 'GuardedValueError', message: 'request has a value that has the form of a credential. The store does not write it.' });
     expect(refused({ note: 'https://user:password@example.test/page' }).code).toBe('invalid');
-    expect(refused('Bearer abc').code).toBe('invalid');
     expect(refused(['fine', 'AKIA0123456789ABCDEF']).code).toBe('invalid');
     expect(refused(['fine', 'eyJ0123456789abcdef.ABCDEFGHIJKLMNOPQRSTUVWXYZ.abcdefghijk']).code).toBe('invalid');
     // A count of tokens is not a credential, and research text can quote a key: the guard reads a value as a
-    // credential only when the whole value is one.
+    // credential only when the whole value is one. A topic that starts with the word `Bearer` is research text.
     expect(() => refuseSecrets({ maxTokens: 500, inputTokens: 10, topic: 'The Golden Gate Bridge toll' }, 'request')).not.toThrow();
     expect(() => refuseSecrets({ topic: `The page states ${credential} in its text.` }, 'request')).not.toThrow();
+    for (const topic of ['Bearer bonds vs registered bonds for a treasury hedge', 'Bearer token header format in OAuth 2.0', 'Bearer tokens compared with cookies for browser sessions']) {
+      expect(() => refuseSecrets({ question: topic }, 'request')).not.toThrow();
+    }
   });
 
   test('a request whose member is a credential is refused at the API, and the run keeps no key of the deployment', async () => {
     const store = InMemoryRunStore.open();
     const service = createResearchService({ store, configuration: CONFIGURATION });
     const handle = createApiHandler({ service, apiKey: API_KEY, environment: 'test' });
-    // The topic is the only text that a client sends. A topic that is only a credential is refused by the contract
-    // of the topic: a topic needs a question.
+    // The topic is the only text that a client sends. The service refuses a topic that is only a credential, so the store makes no run.
     const credential = 'sk-ant-0123456789abcdef0123456789abcdef0123456789';
     const response = await handle(createHttpRequest('security-credential-01', JSON.stringify({ topic: credential, depth: 'quick', optimizeFor: 'balanced', harness: { type: 'massively_parallel', reportWriterMode: 'default' } })));
-    expect([202, 400]).toContain(response.status);
+    expect(response.status).toBe(400);
+    expect(await problem(response)).toMatchObject({ status: 400, path: 'topic' });
     // Each answer of the API for the key that the deployment configures states that key nowhere.
     const accepted = await handle(createHttpRequest('security-credential-02'));
     expect(accepted.status).toBe(202);

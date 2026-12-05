@@ -180,7 +180,6 @@ def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, prev
                 continue
             # The call of the last criterion ended, so no reservation is in flight here.
             admission = None
-            started = clock()
             try:
                 estimate = judge.estimate_usd(task, criterion)
                 admission, _ = batch.admit(budget, estimate, GRADING, f"{label}:{criterion.id}", stop=stop)
@@ -198,6 +197,8 @@ def grade_task(judge: Judge, entry, output, budget, *, stop: batch.Stopped, prev
                     else f"The available budget ({budget.available_usd:.6f} USD) is below the estimate {estimate:.6f} USD of the next grading call.",
                 )
                 break
+            # The duration is the time of the call of the judge. The admission can wait for the budget of other calls.
+            started = clock()
             try:
                 verdict = judge.judge(task, criterion, text)
                 met, known = _checked(verdict)

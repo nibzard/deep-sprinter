@@ -8,7 +8,7 @@ import { createJobHandler, type WorkerProviders } from './jobs';
 import { createResearchLoop } from './research-loop';
 import { searchProvidersOf } from './research-admission';
 import { WorkerPools, type TaskHandlerOf } from './pools';
-import { makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
+import { fallbackLogFields, makeProviders, providerModeOf, type ProviderMode, type WorkerProviderOptions } from './providers';
 import { cancelInQueue, firstCoordinatorTaskOf, reconcile, spawnTask, type Reconciliation } from './reconcile';
 import { OPERATIONS_CONFIGURATION, WORKER_ENVIRONMENT, WORKER_SETTINGS, consoleLog, type WorkerLog, type WorkerSettings } from './settings';
 
@@ -177,6 +177,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(decisionApiKey === undefined ? {} : { decisionApiKey }),
       ...(given.jevConfiguration === undefined ? {} : { jevConfiguration: given.jevConfiguration }),
       ...(given.reserveDecisionFallback === undefined ? {} : { reserveDecisionFallback: given.reserveDecisionFallback }),
+      // The log of the process keeps each record of the fallback (spec.md §5.2); the memory of the process keeps a bounded number.
+      onDecisionFallback: (record) => log.warn('A call of the decision provider failed, and the fallback made its judgment.', fallbackLogFields(record)),
       ...(given.parallelConfiguration === undefined ? {} : { parallelConfiguration: given.parallelConfiguration }),
       ...(given.exaConfiguration === undefined ? {} : { exaConfiguration: given.exaConfiguration }),
       ...(given.retrievalConfiguration === undefined ? {} : { retrievalConfiguration: given.retrievalConfiguration }),

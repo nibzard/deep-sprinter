@@ -72,6 +72,8 @@ export interface DecisionFallbackLimits {
 
 /** The limits of the fallback when the caller states none. */
 export const DEFAULT_DECISION_FALLBACK_LIMITS: DecisionFallbackLimits = Object.freeze({ maxResearchCallsPerRun: 8 });
+/** The most runs of which the fallback keeps its records in memory: the records of the run that came first leave. */
+export const FALLBACK_RECORDED_RUNS = 1_000;
 
 /** Why the fallback made no call to the research model for an essential judgment. */
 export type ResearchRefusal = 'no_research_model' | 'limit' | 'budget';
@@ -146,6 +148,8 @@ export interface DecisionFallbackOptions {
   readonly limits?: DecisionFallbackLimits;
   /** The clock in UTC milliseconds for the records. Without it, the fallback reads the system clock. */
   readonly now?: () => number;
+  /** Receives each record of the fallback when the fallback makes it. An error of the sink changes no judgment. */
+  readonly onFallback?: (record: FallbackRecord) => void;
 }
 
 /**
@@ -154,9 +158,9 @@ export interface DecisionFallbackOptions {
  * of the research model stay in the ledger.
  */
 export interface DecisionFallback extends DecisionProvider, ResearchDecisions {
-  /** The records of one run, in the order in which the decision provider failed. */
+  /** The records of one run, in the order in which the decision provider failed. The list is empty when the records of the run left the memory of the process. */
   fallbacks(runId: Id): readonly FallbackRecord[];
-  /** The usage of the fallbacks of one run. */
+  /** The usage of the fallbacks of one run that its records state. */
   usageOf(runId: Id): FallbackUsage;
 }
 
@@ -331,8 +335,8 @@ function judgedBy<T extends { readonly source: JudgmentSource }>(result: T, mode
  *    entailment of a citation, and the correctness of a pivotal answer. The call needs a reservation that `reserve`
  *    gives, it ends at the deadline and the signal of the decision, and each run has a limit of such calls.
  * 3. The fallback skips each other judgment. Its label is the safe label of its decision, and it is uncertain.
- * The fallback records its judgments and its calls to the research model. A malformed request, an incomplete context
- * and a cancellation end the call with their error, and the fallback makes no judgment.
+ * The fallback records its judgments and its calls to the research model, for the sink `onFallback` and for the memory
+ * of the process. A malformed request, an incomplete context and a cancellation end the call with their error, and the fallback makes no judgment.
  */
 export function withDecisionFallback(options: DecisionFallbackOptions): DecisionFallback {
   const { primary, ledger } = options;
@@ -342,6 +346,24 @@ export function withDecisionFallback(options: DecisionFallbackOptions): Decision
   const records = new Map<Id, FallbackRecord[]>();
   // The count grows before the first await of a fallback call, so concurrent calls of a run cannot pass the limit.
   const researchCallsByRun = new Map<Id, number>();
+
+  /** Keeps the record of one fallback, and gives it to the sink. */
+  function keep(record: RecordDraft): void {
+    const kept = deepFreeze({ ...record, coverage: { ...record.coverage }, refused: { ...record.refused }, researchCalls: [...record.researchCalls] });
+    const list = records.get(record.runId);
+    if (list === undefined) {
+      // The memory of the process keeps the records of a bounded number of runs.
+      const oldest = records.keys().next();
+      if (records.size >= FALLBACK_RECORDED_RUNS && oldest.done !== true) records.delete(oldest.value);
+      records.set(record.runId, [kept]);
+    } else list.push(kept);
+    // The sink is a diagnostic of the process. Its error must not change the judgment of the call.
+    try {
+      options.onFallback?.(kept);
+    } catch {
+      // The fallback states nothing: the call returns its judgment.
+    }
+  }
 
   /** The identifiers of the attempts of the run, or `undefined` when the ledger could not name them. */
   async function attemptIdsOf(runId: Id): Promise<ReadonlySet<Id> | undefined> {
@@ -441,7 +463,7 @@ export function withDecisionFallback(options: DecisionFallbackOptions): Decision
         for (const source of SOURCES) record.coverage[source] += coverage[source] ?? 0;
         return value;
       } finally {
-        records.set(runId, [...(records.get(runId) ?? []), deepFreeze({ ...record, coverage: { ...record.coverage }, refused: { ...record.refused }, researchCalls: [...record.researchCalls] })]);
+        keep(record);
       }
     }
   }

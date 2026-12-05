@@ -1538,6 +1538,20 @@ describe('final artifact: acceptance 5', () => {
     expect(around.markdown.split('\n')[0]).toBe('# What is the price?');
   });
 
+  test('a title that starts with the name of a required section is the title when a later heading names the section', () => {
+    // The heading of level 2 that follows a title with the name of a section is that section.
+    for (const [name, title] of [
+      ['Executive summary', '# Executive summary for the CFO: fast inference and its cost'],
+      ['Direct answer', '# Direct answer to the question of the economics of fast inference'],
+    ] as const) {
+      const artifact = artifactOf(checked(draft({ text: COMPLETE_TEXT.replace(TITLE, title) })));
+      expect(artifact.verificationStatus).toBe('verified');
+      expect(artifact.markdown.startsWith(`${title}\n\n## Executive summary\n\n`), name).toBe(true);
+      // The three sections of the report domain follow the sections of the writer.
+      expect(reportSections(artifact.markdown).map((section) => section.heading)).toEqual([title.slice(2), 'Executive summary', 'Direct answer', 'Analysis', 'Caveats', 'Sources', 'Research date']);
+    }
+  });
+
   test('the artifact uses line feeds, also when the draft has other line breaks', () => {
     const crlf = COMPLETE_TEXT.replaceAll('\n', '\r\n');
     const artifact = artifactOf(draft({ text: `${crlf}\r\n` }));

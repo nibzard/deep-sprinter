@@ -1006,6 +1006,21 @@ describe('the research service', () => {
       expect(accepted.harness.reportWriterMode).toBe('sota');
     });
 
+    test('a topic that is only a credential is refused with a typed error before the store writes the run', async () => {
+      // Each new round of the coordinator would meet the refusal of the store, so the service refuses the topic.
+      for (const topic of ['sk-ant-0123456789abcdef0123456789abcdef0123456789', 'Bearer abcdefghijklmnopqrstuvwxyz0123456789', 'https://user:password@example.test/page']) {
+        const r = rig();
+        const refusal = await refusalOf(() => create(r, { topic }));
+        expect([refusal.code, refusal.path]).toEqual(['invalid_request', 'topic']);
+        // The message states no part of the credential.
+        expect(refusal.message).not.toContain(topic);
+        expect(await r.service.listRuns(OWNER)).toEqual({ runs: [], nextCursor: null });
+      }
+      // A research topic that starts with the word `Bearer` is a question.
+      const topic = 'Bearer bonds vs registered bonds for a treasury hedge';
+      expect((await create(rig(), { topic })).topic).toBe(topic);
+    });
+
     test('run_not_terminal has its entry in the table, and no use case makes it at this revision', () => {
       expect(ADMISSION_ERRORS.run_not_terminal).toBe('run_not_terminal');
       // A retry starts a new run for a terminal run. The API of spec.md §8.3 has no retry endpoint, so the service has no retry use case.

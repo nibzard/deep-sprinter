@@ -113,6 +113,7 @@ export class PostgresRunStore implements RunStore {
       delete: async (runId: Id): Promise<void> => {
         await this.store.runs.delete(runId);
       },
+      lockOwner: () => this.store.runs.lockOwner(),
       countActive: () => this.store.runs.countActive(),
       deleteExpired: (cutoff) => this.store.runs.deleteExpired(cutoff),
     };

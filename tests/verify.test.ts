@@ -318,6 +318,64 @@ describe('the statements of a draft: acceptance 1', () => {
     ]);
   });
 
+  test('the citations of a phrase that names its source belong to the statement after them, and a citation inside a statement does not cut it', () => {
+    const text = [
+      '## Executive summary', '',
+      'According to the district [S1], the toll is $9.75.',
+      'As the district reports [S2], tolls rose in 2024.',
+      'Based on the records [S2] the fee fell.',
+      'Inflation fell [S1] in 2024.',
+      'The district [S1] raised the toll in 2024; the fee stayed.',
+      // The citations of a lead-in that a conjunction continues join the statement of the citations that follow.
+      'According to the district [S1] and the state [S2], the toll is $9.75.',
+      // A clause separator after the citations starts the text of the next statement.
+      'The toll rose [S1]; more came.',
+      'Tolls rose 10% in 2024 [S1], while latency fell 5% [S2].',
+      'Drivers, not carpoolers, pay $9.75 [S1] at the gate.',
+      '', '## Direct answer', '',
+      '- [S1] The toll is $9.75.',
+      'The toll is $9.75. [S2] The fee is $2.',
+    ].join('\n');
+    const found = extractStatements(text, dossierOf());
+    expect(found.map(({ statement }) => [statement.text, statement.citations, statement.kind, statement.material, statement.conclusion])).toEqual([
+      ['the toll is $9.75', ['S1'], 'single', true, true],
+      ['tolls rose in 2024', ['S2'], 'single', true, true],
+      ['the fee fell', ['S2'], 'single', true, true],
+      ['Inflation fell in 2024', ['S1'], 'single', true, true],
+      ['The district raised the toll in 2024', ['S1'], 'single', true, true],
+      ['the toll is $9.75', ['S1', 'S2'], 'synthesis', true, true],
+      ['The toll rose', ['S1'], 'single', true, true],
+      ['Tolls rose 10% in 2024', ['S1'], 'single', true, true],
+      ['latency fell 5%', ['S2'], 'single', true, true],
+      // A clause separator in the text before the citations makes that text a statement that goes on.
+      ['Drivers, not carpoolers, pay $9.75 at the gate', ['S1'], 'single', true, true],
+      // The citations come first, and the statement follows them.
+      ['The toll is $9.75', ['S1'], 'single', true, false],
+      ['The fee is $2', ['S2'], 'single', true, false],
+    ]);
+  });
+
+  test('a statement that goes on after its citations reads with the text of the line before it, when a line break cuts its sentence', () => {
+    const text = ['## Executive summary', '', 'The district raised the toll', 'to $9.75 [S1] in 2024.'].join('\n');
+    expect(extractStatements(text, dossierOf()).map(({ statement }) => statement.text)).toEqual(['The district raised the toll to $9.75 in 2024']);
+  });
+
+  test('a title that starts with the name of a required section is no section: only the statements of the section with that name are conclusions', () => {
+    const text = [
+      '# Executive summary for the district: the toll', '',
+      '## Executive summary', '',
+      'The toll is $9.75 [S1].',
+      '', '## Direct answer', '',
+      'The toll is $9.75 [S1].',
+      '', '## Analysis', '',
+      'The toll rose in 2024 [S4].',
+    ].join('\n');
+    expect(extractStatements(text, dossierOf()).map(({ statement }) => [statement.text, statement.material, statement.conclusion])).toEqual([
+      ['The toll is $9.75', true, true],
+      ['The toll rose in 2024', false, false],
+    ]);
+  });
+
   test('the same statement with the same citations on several lines is one claim with one line for each: the claim of a fallback report that answers two questions', () => {
     const dossier = dossierOf();
     const built = buildFallbackDraft(dossier, 1);
@@ -631,6 +689,106 @@ describe('the controlled patch of the statements: acceptance 4 and 6', () => {
     expect(patchOf(both, { 'Drop one': 'contradicted', 'Drop two': 'contradicted' }).text).toBe(['## Executive summary', '', 'Intro stays.', 'Outro stays.', '', '## Direct answer', '', 'Keep [S1].'].join('\n'));
     const mixed = ['## Executive summary', '', 'Drop one [S1]. Hedge me [S1].', '', '## Direct answer', '', 'Keep [S1].'].join('\n');
     expect(patchOf(mixed, { 'Drop one': 'contradicted', 'Hedge me': 'unsupported' }).text).toBe(['## Executive summary', '', `${HEDGE_UNSUPPORTED}Hedge me [S1].`, '', '## Direct answer', '', 'Keep [S1].'].join('\n'));
+  });
+
+  test('a statement that goes on after its citations leaves its line with its whole sentence, and the sweep reads a sentence without a citation as its repeat', () => {
+    const text = [
+      '## Executive summary', '',
+      'Intro stays.',
+      'The district [S1] raised the toll in 2024.',
+      'Inflation fell [S1] in 2024. Inflation fell in 2024.',
+      '', '## Direct answer', '', 'Keep [S2].',
+    ].join('\n');
+    const { text: patched, statements } = patchOf(text, { 'The district raised the toll in 2024': 'contradicted', 'Inflation fell in 2024': 'unsupported' });
+    // Each statement reads to the end of its sentence, and each is a sentence of its own. The first leaves its line with the text after its citations.
+    expect(statements.map(({ statement, lines }) => [statement.text, lines[0]?.removable])).toEqual([['The district raised the toll in 2024', true], ['Inflation fell in 2024', true], ['Keep', true]]);
+    // The sentence without a citation repeats the second statement by its text, so it gets the hedge.
+    expect(patched).toBe(
+      [
+        '## Executive summary', '',
+        'Intro stays.',
+        `${HEDGE_UNSUPPORTED}Inflation fell [S1] in 2024. ${HEDGE_UNSUPPORTED}Inflation fell in 2024.`,
+        '', '## Direct answer', '', 'Keep [S2].',
+      ].join('\n'),
+    );
+  });
+
+  test('a statement after its citations is no sentence of its own: it gets a hedge on each of its lines, and it keeps its text', () => {
+    const text = [
+      '## Executive summary', '',
+      'According to the district [S1], the toll is $9.75.',
+      'According to the district [S1], the fee is $2.',
+      '', '## Direct answer', '',
+      'According to the district [S1], the toll is $9.75.',
+    ].join('\n');
+    const { text: patched, statements } = patchOf(text, { 'the toll is $9.75': 'contradicted', 'the fee is $2': 'unsupported' });
+    // The removal of the statement would leave its lead-in with citations that state nothing. So each line keeps the text and gets its hedge before the statement.
+    expect(statements.map(({ statement, lines }) => [statement.text, statement.material, lines.map((line) => line.removable)])).toEqual([
+      ['the toll is $9.75', true, [false, false]],
+      ['the fee is $2', true, [false]],
+    ]);
+    expect(patched).toBe(
+      [
+        '## Executive summary', '',
+        `According to the district [S1], ${HEDGE_CONTRADICTED}the toll is $9.75.`,
+        `According to the district [S1], ${HEDGE_UNSUPPORTED}the fee is $2.`,
+        '', '## Direct answer', '',
+        `According to the district [S1], ${HEDGE_CONTRADICTED}the toll is $9.75.`,
+      ].join('\n'),
+    );
+  });
+
+  test('a sentence without a citation that repeats a statement by its text gets the same patch, with its full stop and without it', () => {
+    const text = ['## Executive summary', '', 'Carpools cross for free [S3]. Carpools cross for free.', 'Carpools cross for free [S3]. Carpools cross for free', '', '## Direct answer', '', 'Carpools cross for free.'].join('\n');
+    const { text: patched } = patchOf(text, { 'Carpools cross for free': 'unsupported' });
+    // The statement has no number that identifies it, so each repeat of its text gets the hedge.
+    expect(patched).toBe(
+      [
+        '## Executive summary', '',
+        `${HEDGE_UNSUPPORTED}Carpools cross for free [S3]. ${HEDGE_UNSUPPORTED}Carpools cross for free.`,
+        `${HEDGE_UNSUPPORTED}Carpools cross for free [S3]. ${HEDGE_UNSUPPORTED}Carpools cross for free`,
+        '', '## Direct answer', '',
+        `${HEDGE_UNSUPPORTED}Carpools cross for free.`,
+      ].join('\n'),
+    );
+  });
+
+  test('the citations that start a sentence go with it when the sentence leaves its line', () => {
+    const text = ['## Executive summary', '', 'Keep [S1]. [S2] The fee is $2.', '', '## Direct answer', '', '- [S2] The fee is $2.', 'Keep.'].join('\n');
+    const { text: patched, statements } = patchOf(text, { 'The fee is $2': 'contradicted' });
+    // The sentence of the second statement ended before the citations of the statement. The statement opens a sentence of its own on each of its lines.
+    expect(statements.map(({ statement, lines }) => [statement.text, lines.map((line) => line.removable)])).toEqual([['Keep', [true]], ['The fee is $2', [true, true]]]);
+    expect(patched).toBe(['## Executive summary', '', 'Keep [S1].', '', '## Direct answer', '', 'Keep.'].join('\n'));
+  });
+
+  test('a label in emphasis and an item of a list that does not end its sentence open no statement: the statement of the next line does not read with them', () => {
+    const text = [
+      '## Executive summary', '',
+      '**Key finding:**',
+      'The district raised the toll [S1].',
+      '- The district reports a toll of $9.75 [S1], and more',
+      '- The fee is $2 [S2].',
+      '*The district raised the toll in 2024.*',
+      'The toll is $9.75 [S1].',
+      '', '## Direct answer', '',
+      '**Key finding:**',
+      'The district raised the toll [S1].',
+    ].join('\n');
+    const { text: patched, statements } = patchOf(text, { 'The district raised the toll': 'unsupported', 'The fee is $2': 'contradicted', 'The toll is $9.75': 'contradicted' });
+    expect(statements.map(({ statement }) => statement.text)).toEqual(['The district raised the toll', 'The district reports a toll of $9.75', 'The fee is $2', 'The toll is $9.75']);
+    // The statement after the label opens a sentence of its own, so it gets its hedge. The second item of the list leaves its line, and the sentence in emphasis stays.
+    expect(patched).toBe(
+      [
+        '## Executive summary', '',
+        '**Key finding:**',
+        `${HEDGE_UNSUPPORTED}The district raised the toll [S1].`,
+        '- The district reports a toll of $9.75 [S1], and more',
+        '*The district raised the toll in 2024.*',
+        '', '## Direct answer', '',
+        '**Key finding:**',
+        `${HEDGE_UNSUPPORTED}The district raised the toll [S1].`,
+      ].join('\n'),
+    );
   });
 
   test('many random drafts keep the rules of the patch: a statement that no check found does not change, each statement that a check found gets its patch, and no line ends as a marker without text', () => {

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pg, { type Pool } from 'pg';
 import {
@@ -1065,6 +1065,22 @@ describe('the migration runner', () => {
       await removeScratch(directory);
     }
   }, READY_MS + limitFor(3));
+
+  it('a file of SQL with a name that the runner does not read is an error that names the file', async () => {
+    const directory = await createScratch('migrations');
+    try {
+      await writeFile(join(directory, '0001_a.sql'), 'select 1;');
+      // A name with a capital letter does not match the pattern, and a reader that drops it in silence applies no migration.
+      await writeFile(join(directory, '0007_AddTable.sql'), 'create table added (id integer);');
+      expect(() => readMigrations(directory)).toThrow('The file "0007_AddTable.sql"');
+      await unlink(join(directory, '0007_AddTable.sql'));
+      // A file of another type is no migration, and it is no error.
+      await writeFile(join(directory, 'README.md'), 'The order of the migrations is the order of the names.');
+      expect(readMigrations(directory).map((migration) => migration.id)).toEqual(['0001_a']);
+    } finally {
+      await removeScratch(directory);
+    }
+  });
 
   it('a runner refuses an applied migration with another checksum, and a migration that has no file', async () => {
     const [first, second, third, ...rest] = readMigrations(MIGRATIONS);

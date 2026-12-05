@@ -142,6 +142,13 @@ export function isNoticeSection(heading: string): boolean {
   return NOTICE_SECTIONS.some((name) => isSection(heading, name));
 }
 
+/** The position of the heading of the section `name` in `headings`, or `-1`. The first heading is that section only when no later heading names it. */
+export function sectionIndex(headings: readonly Heading[], name: string, textCanFollow = false): number {
+  const matching = headings.filter((heading) => isSection(heading.text, name, textCanFollow));
+  const section = matching.length > 1 ? matching[1] : matching[0];
+  return section === undefined ? -1 : headings.indexOf(section);
+}
+
 /** The position where the section of a heading ends: before the next heading of the same level or of a higher level. */
 function sectionEnd(headings: readonly Heading[], index: number, length: number): number {
   for (let next = index + 1; next < headings.length; next++) {
@@ -197,7 +204,7 @@ function editBody(rest: string, completion: DraftCompletion): ReportResult<Edite
   const edits: Edit[] = [];
   const missing: string[] = [];
   for (const [section, name] of REQUIRED_SECTIONS) {
-    const index = headings.findIndex((heading) => isSection(heading.text, name, true));
+    const index = sectionIndex(headings, name, true);
     const heading = headings[index];
     // The content of a section ends before the next heading of any level.
     const blank = heading === undefined || rest.slice(heading.lineEnd, headings[index + 1]?.start ?? rest.length).trim() === '';
@@ -270,8 +277,10 @@ export function buildReportArtifact(
   // The title is the first heading of the draft when it has level 1 and it is not a required section. The artifact
   // uses one line feed for each line break, also when the draft has other line breaks.
   const text = reportText(draft).replace(/\r\n?/g, '\n');
-  const first = outline(text).headings[0];
-  const isSectionHeading = first !== undefined && REQUIRED_SECTIONS.some(([, name]) => isSection(first.text, name, true));
+  const headings = outline(text).headings;
+  const first = headings[0];
+  // The title is the first heading of level 1 when it is not a required section (`sectionIndex`).
+  const isSectionHeading = first !== undefined && REQUIRED_SECTIONS.some(([, name]) => sectionIndex(headings, name, true) === 0);
   const title = first !== undefined && first.level === 1 && first.text.trim() !== '' && !isSectionHeading ? first : undefined;
   if (title === undefined && frame.question.trim() === '') {
     return failure({

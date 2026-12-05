@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CancelledTask, FailedTask, TimeoutError, type TaskContext } from 'absurd-sdk';
 import { isTerminalStatus } from '../research/runs/index';
-import { wakeEventName, type CoordinatorState, type PostgresRunStore } from '../persistence/index';
+import { GuardedValueError, wakeEventName, type CoordinatorState, type PostgresRunStore } from '../persistence/index';
 import {
   ServiceError,
   createResearchService,
@@ -185,6 +185,16 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           if (!admitted.some((known) => known.taskKey === task.taskKey)) admitted.push(task);
           return task;
         };
+        // Each new round admits the same refused input (spec.md §11), so the run ends here with the cause of the refusal.
+        const guarded: RunLoop = {
+          round: (context) =>
+            loop.round(context).catch((error: unknown): RoundDecision => {
+              if (!(error instanceof GuardedValueError)) throw error;
+              // The tasks that the round admitted before the refusal go to no queue. The reconciler cancels their records.
+              admitted.length = 0;
+              return { action: 'fail', reason: `The store refused the input of a task of the run. ${error.message}` };
+            }),
+        };
         // The store takes the lock of the run row before it calls this work, and the transaction of the work keeps it.
         const work = async (tx: PostgresRunStore): Promise<RoundPlan> => {
           const view = await tx.runs.lock(runId);
@@ -201,7 +211,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           // The service of the round reads the clock of the worker, as the service of the handler does.
           const roundOperations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
           const at = now();
-          const decision: RoundDecision = await loop.round({
+          const decision: RoundDecision = await guarded.round({
             run: view.run,
             coordinator: current,
             outcomes,

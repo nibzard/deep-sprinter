@@ -1,6 +1,6 @@
 export { PersistenceError, type PersistenceErrorCode } from './errors';
 export { candidateKeyOf } from './evidence-keys';
-export { refuseSecrets } from './guards';
+export { GuardedValueError, refuseSecrets } from './guards';
 export { runMigrations } from './migrate';
 export { migrate, readMigrations, type AppliedMigration, type Migration, type MigrationReport } from './runner';
 export { SOURCE_CONTENT_MAX_BYTES } from './postgres/evidence';

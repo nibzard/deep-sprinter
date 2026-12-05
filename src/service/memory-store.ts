@@ -251,6 +251,8 @@ export class InMemoryRunStore implements RunStore {
           this.writable(records, runId);
           records.delete(runId);
         }),
+      // The transactions of this store run one at a time, so the owner needs no lock.
+      lockOwner: async () => undefined,
       countActive: async () =>
         [...this.rows.values()].filter((record) => this.owns(record) && !isTerminalStatus(record.run.status)).length,
       deleteExpired: (cutoff) =>

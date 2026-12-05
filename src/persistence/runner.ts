@@ -46,7 +46,14 @@ interface StoredMigration {
 
 /** Reads the migrations of `directory`. The default is the migrations directory of this package. */
 export function readMigrations(directory: string = join(import.meta.dir, 'migrations')): Migration[] {
-  const migrations = readdirSync(directory)
+  const names = readdirSync(directory);
+  // A file of SQL with another name is a migration that the reader would drop in silence, so it is an error.
+  for (const name of names) {
+    if (name.toLowerCase().endsWith('.sql') && !FILE_NAME.test(name)) {
+      throw new Error(`The file "${name}" in ${directory} is a file of SQL with a name that the runner does not read: the name needs four digits, then lower-case letters, digits, dots or underscores.`);
+    }
+  }
+  const migrations = names
     .filter((name) => FILE_NAME.test(name))
     .sort()
     .map((name) => {

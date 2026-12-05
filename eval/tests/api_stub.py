@@ -65,8 +65,8 @@ def problem(code: str, status: int, detail: str, instance: str, **members) -> di
 class ApiStub:
     """
     The stand-in. `key` is the key of the API, or `None` for an open API. With `usage`, each run that ended states
-    its charge. `spend` maps a prompt to the `(known, pending)` charge of its run. `watch` is a file: each cancel
-    records whether that file exists at that moment.
+    its charge. `spend` maps a prompt to `(known, pending)`, or to `(known, pending, uncertain)` for its run. `watch`
+    is a file: each cancel records whether that file exists at that moment.
     """
 
     def __init__(self, *, key=None, usage=True, delay=0.05, sota=True, enforced_cost=None, limits=None, spend=None, watch=None, drop_reads=(), fail_reads=None, refuse_cancel=(), findings=1, writer_label="stub-writer"):
@@ -304,17 +304,21 @@ class ApiStub:
         if run["status"] in TERMINAL:
             snapshot.update(deadlineAt=self._time(run_id, 60), timings={"queued": 12, "researching": 900, "synthesizing": 300, "verifying": 20}, coverage={"requiredQuestions": 4, "covered": 3, "partial": 1, "missing": 0})
             if self.usage:
-                known, pending = self.spend.get(run["topic"]) or {
+                charge = self.spend.get(run["topic"]) or {
                     "completed": (0.0125, 0.0005),
                     "failed": (0.004, 0.0),
                     "cancelled": (0.003, 0.002),
                 }[run["status"]]
+                known, pending = charge[:2]
+                # A call that reached its provider and stated no charge has an uncertain charge.
+                uncertain = charge[2] if len(charge) > 2 else 0.0
                 snapshot["usage"] = {
                     "inputTokens": 1200,
                     "outputTokens": 340,
                     "cacheReadTokens": 0,
                     "estimatedCostUsd": known,
                     "reportedCostUsd": known * 0.8,
+                    "uncertainCostUsd": uncertain,
                     "pendingReservationCostUsd": pending,
                     "sources": 3,
                     "models": {"stub-1": {"calls": 4}},

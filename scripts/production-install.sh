@@ -23,7 +23,8 @@ running() {
 }
 # The commands of the copy get these four variables and no other one: no key of the caller, and no limit with a value
 # that is not a number. `exec` makes the Bun process the child of the script, so the script can stop it by its number.
-CLEAN=(env -i "PATH=$PATH" "HOME=$HOME" "TMPDIR=${TMPDIR:-/tmp}" "LANG=${LANG:-C.UTF-8}")
+# The home directory of the caller is `HOME`, or the one of its user in the system when the caller has no `HOME`.
+CLEAN=(env -i "PATH=$PATH" "HOME=${HOME:-$(echo ~)}" "TMPDIR=${TMPDIR:-/tmp}" "LANG=${LANG:-C.UTF-8}")
 show() { tail -n 30 "$1" >&2 2>/dev/null || true; }
 
 [ -n "${DATABASE_URL:-}" ] || fail 'DATABASE_URL is not set. The script migrates that database and starts the worker and the API on it.'

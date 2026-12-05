@@ -6,7 +6,7 @@ import * as nodeTimers from 'node:timers/promises';
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutError, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
 import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
-import type { ResearchPlan } from '../src/research/runs/index';
+import type { ResearchPlan, RunRequestInput } from '../src/research/runs/index';
 import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PersistenceError, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
@@ -53,6 +53,7 @@ import {
   ServiceError,
   createResearchService,
   identityOf,
+  runPolicyOf,
   type CreateRunInput,
   type DeploymentConfiguration,
   type ResearchOperations,
@@ -391,7 +392,10 @@ async function runEntry(env: Record<string, string>): Promise<{ status: number; 
 const ready = (child: Child): Promise<true> =>
   until(
     () => {
-      if (child.proc.exitCode !== null) throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode}.\n${child.output()}`);
+      // A signal also ends the wait: `exitCode` of Bun stays `null` after a signal.
+      if (child.proc.exitCode !== null || child.proc.signalCode !== null) {
+        throw new Error(`The process "${child.name}" ended with the status ${child.proc.exitCode} and the signal ${child.proc.signalCode}.\n${child.output()}`);
+      }
       return child.output().includes('"event":"ready"') ? true : undefined;
     },
     20_000,
@@ -1094,12 +1098,13 @@ describe('the composition root of the worker process', () => {
     const clock = (): number => Date.now() + 60_000;
     const keys = { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY };
     // The hook of the caller admits one call of the fallback, and then no more.
-    const { operations, providers } = await startInProcess({
+    const worker = await startInProcess({
       mode: 'live', queues: [], now: clock, providers: { ...keys, fetch, reserveDecisionFallback: (need): string | undefined => {
         needs.push(need);
         return needs.length === 1 ? reservation : undefined;
       } },
     });
+    const { operations, providers } = worker;
     const created = await operations.createRun(OWNER, requestOf());
     // The budget of a run admits a call of a decision provider when the run is in research. The research loop calls
     // the provider in that stage.
@@ -1119,6 +1124,15 @@ describe('the composition root of the worker process', () => {
       { refused: { budget: 1 }, researchCalls: [] },
     ]);
     expect(seen).toEqual([MEASURED_JEV_CONFIGURATION.endpoint, MEASURED_CEREBRAS_CONFIGURATION.endpoint, MEASURED_JEV_CONFIGURATION.endpoint]);
+    // Each record of the fallback goes to the log of the process with the cost of its call to the research model (spec.md §5.2).
+    const logged = textOf(worker).split('\n').filter((line) => line.includes('the fallback made its judgment')).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(logged.map(({ level, runId, taskId, operation, cause, coverage, researchCalls, researchCallsFailed, researchCallsRefused }) => ({ level, runId, taskId, operation, cause, coverage, researchCalls, researchCallsFailed, researchCallsRefused }))).toEqual([
+      { level: 'warn', runId: run.id, taskId: context.taskId, operation: 'judgeClaim', cause: 'provider_unavailable', coverage: { deterministic_filter: 0, research_model: 1, skipped: 0 }, researchCalls: 1, researchCallsFailed: 0, researchCallsRefused: { no_research_model: 0, limit: 0, budget: 0 } },
+      { level: 'warn', runId: run.id, taskId: context.taskId, operation: 'judgeClaim', cause: 'provider_unavailable', coverage: { deterministic_filter: 0, research_model: 0, skipped: 1 }, researchCalls: 0, researchCallsFailed: 0, researchCallsRefused: { no_research_model: 0, limit: 0, budget: 1 } },
+    ]);
+    // The call that answered states its charge. The call that the budget refused states none.
+    expect(logged.map((line) => line.researchCostMicroUsd)).toEqual([expect.any(Number), 0]);
+    expect(logged[0]?.researchCostMicroUsd as number).toBeGreaterThan(0);
     await operations.cancelRun(OWNER, run.id);
 
     // Without the hook, the budget of the process admits no call. The fallback uses its rules only: a passage that
@@ -1937,7 +1951,7 @@ describe('the completion signal in the store', () => {
     expect(await store.coordinator.withoutCoordinator()).toContain(run.id);
     // The port of the service has no member for the cursor of the coordinator.
     for (const member of ['coordinator', 'get', 'set', 'take', 'withoutCoordinator']) expect(member in (store as unknown as Record<string, unknown>)).toBe(member === 'coordinator');
-    expect(Object.keys(store.runs).sort()).toEqual(['countActive', 'create', 'delete', 'deleteExpired', 'find', 'head', 'list', 'lock', 'sealIntake', 'update']);
+    expect(Object.keys(store.runs).sort()).toEqual(['countActive', 'create', 'delete', 'deleteExpired', 'find', 'head', 'list', 'lock', 'lockOwner', 'sealIntake', 'update']);
     // `head` gives the run alone: no member of the port gives the cursor or the epoch.
     expect(Object.keys((await store.runs.head(run.id)) ?? {})).toEqual(['run']);
     await service.cancelRun(OWNER, run.id);
@@ -2512,6 +2526,56 @@ describe('the kernel of the coordinator', () => {
     // A record that ended has no deadline.
     expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed', deadlineAt: null });
     expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'succeeded', result: { kind: 'finished' } });
+  }, DATABASE);
+
+  // Each value of an input that the store refuses: a credential, and a text that it cannot keep.
+  for (const [name, input, cause] of [
+    ['a credential', { note: '-----BEGIN PRIVATE KEY-----' }, 'has a value that has the form of a credential, at "note". The store does not write it.'],
+    ['a text with a null character', { note: 'a text with a null character: \u0000' }, 'has a text with U+0000 or a lone surrogate, at "note". A store cannot keep it as it is.'],
+  ] as const) {
+    test(`a loop that admits ${name} ends the run in that round with the cause, and the tasks of the round go to no queue`, async () => {
+      const run = await runWithOpenTasks([]);
+      const { handler, dispatched } = kernel({
+        round: async (context) => {
+          await context.admit({ runId: run.id, taskType: 'research.branch', taskKey: 'before', attempt: 1 });
+          await context.admit({ runId: run.id, taskType: 'research.branch', taskKey: 'refused', attempt: 1, input });
+          return { action: 'wait' };
+        },
+      });
+
+      // A new round would admit the same input again, so the round ends the run with the cause of the refusal.
+      expect(await kernelResult(handler(await paramsOf(run), fakeContext().ctx))).toEqual({ kind: 'finished' });
+      expect(await runOf(run.id)).toMatchObject({ status: 'failed' });
+      expect((await eventsOf(run.id)).at(-1)).toMatchObject({ type: 'run.terminal', status: 'failed', reason: `The store refused the input of a task of the run. The input of the task "refused" ${cause}` });
+      expect(await store.tasks.get(run.id, 'refused')).toBeNull();
+      // The task that the round admitted before the refusal stays intended. The reconciler cancels it.
+      expect(dispatched).toEqual([]);
+      expect(await store.tasks.get(run.id, 'before')).toMatchObject({ state: 'intended' });
+      expect(await store.tasks.get(run.id, coordinatorTaskKey(run.id, 1))).toMatchObject({ state: 'succeeded', result: { kind: 'finished' }, error: null });
+      expect(await signalStore.coordinator.get(run.id)).toMatchObject({ status: 'completed', deadlineAt: null });
+    }, DATABASE);
+  }
+
+  test('a run whose topic has the form of a credential ends in its first round with the cause', async () => {
+    // The service refuses such a topic, so the run of this test comes from the store itself.
+    const credential = 'sk-ant-0123456789abcdef0123456789abcdef0123456789';
+    const id = `run_${randomUUID()}`;
+    const request = { topic: credential, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: `worker-test-key-${++keys}` };
+    const admitted = admitRun(OWNER, request as RunRequestInput, runPolicyOf(DEPLOYMENT), { id, createdAt: new Date().toISOString() });
+    if (!admitted.success) throw new Error(`The admission of the run domain refused the topic: ${admitted.error.code}`);
+    await store.runs.create({ run: admitted.run, idempotencyKey: `worker-test-key-${++keys}`, requestHash: '0'.repeat(64) });
+    const { handler, dispatched } = kernel(createSequentialRunLoop());
+
+    expect(await kernelResult(handler(await paramsOf(admitted.run), fakeContext().ctx))).toEqual({ kind: 'finished' });
+
+    expect(await runOf(id)).toMatchObject({ status: 'failed' });
+    expect((await eventsOf(id)).at(-1)).toMatchObject({
+      type: 'run.terminal',
+      status: 'failed',
+      reason: `The store refused the input of a task of the run. The input of the task "${jobTaskKey('research.plan', id, credential, 1)}" has a value that has the form of a credential, at "question". The store does not write it.`,
+    });
+    expect(dispatched).toEqual([]);
+    expect(await signalStore.coordinator.get(id)).toMatchObject({ status: 'completed', deadlineAt: null });
   }, DATABASE);
 
   test('a wait whose deadline passed before the round committed is no wait: the kernel counts it with the rounds without a wait', async () => {

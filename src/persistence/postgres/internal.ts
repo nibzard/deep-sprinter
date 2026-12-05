@@ -26,6 +26,11 @@ export async function lockRunBudget(store: PostgresStore, runId: Id): Promise<vo
   await store.query("select pg_advisory_xact_lock(hashtextextended('run-budget:' || $1::text, 0))", [runId]);
 }
 
+/** Takes the lock of one owner until the transaction ends. A store without an owner locks nothing. */
+export async function lockOwner(store: PostgresStore, owner: Id | null): Promise<void> {
+  await store.query("select pg_advisory_xact_lock(hashtextextended('owner:' || $1::text, 0))", [owner]);
+}
+
 export interface Insert {
   readonly table: string;
   /** The columns after `run_id` and `owner_id`, each with the type of its column after `::`, for example `position::integer`. */
