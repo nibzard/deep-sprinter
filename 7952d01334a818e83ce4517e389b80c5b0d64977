@@ -1,0 +1,1 @@
+Context: the user asked for a modern, minimal web interface with no AI slop. Constraint: the 243 web tests query exact copy and roles, so the redesign keeps them and changes only layout and styles. Verified in headless Chromium: idle, live, drafting, final, failed, dark mode and a 390 px viewport.
