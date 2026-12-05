@@ -30,6 +30,15 @@ const DECIMAL = /^\d+(?:\.\d+)?$/;
 const INTEGER = /^\d+$/;
 const label = text(CONTRACT_LIMITS.writerLabelChars);
 
+/**
+ * The largest wall-clock limit of a run, in milliseconds: one day. The snapshot of a run states the end of its wall
+ * clock as a date-time of the contract, whose latest instant is `9999-12-31T23:59:59.999Z`. A limit above the range of
+ * a date puts that end outside the contract, so the entry refuses it. One day is a decision of the product: the presets
+ * are 60 seconds for Fast and 120 seconds for Deep (spec.md §2.4), and campaigns of several days are outside V1
+ * (spec.md §1.2).
+ */
+export const MAX_WALL_CLOCK_MS = 86_400_000;
+
 /** The value of a variable without the whitespace at its ends. An empty variable is the same as a variable that is not set. */
 function valueOf(environment: DeploymentEnvironment, name: string): string | undefined {
   return environment[name]?.trim() || undefined;
@@ -39,12 +48,19 @@ function invalid(name: string, value: string, expected: string): ApiStartError {
   return new ApiStartError(`Invalid ${name}: ${JSON.stringify(value)} is not ${expected}.`);
 }
 
-function numberAboveZero(environment: DeploymentEnvironment, name: string, fallback: number, pattern: RegExp, expected: string): number {
+function numberAboveZero(
+  environment: DeploymentEnvironment,
+  name: string,
+  fallback: number,
+  pattern: RegExp,
+  expected: string,
+  maximum = Number.POSITIVE_INFINITY,
+): number {
   const value = valueOf(environment, name);
   if (value === undefined) return fallback;
   const number = Number(value);
   // An integer above the range of the contract would make the schema refuse each answer that states the limit.
-  if (!pattern.test(value) || !Number.isFinite(number) || number <= 0 || (pattern === INTEGER && !Number.isSafeInteger(number))) {
+  if (!pattern.test(value) || !Number.isFinite(number) || number <= 0 || number > maximum || (pattern === INTEGER && !Number.isSafeInteger(number))) {
     throw invalid(name, value, expected);
   }
   return number;
@@ -56,7 +72,14 @@ function ceilingsOf(environment: DeploymentEnvironment, mode: ResearchMode): Pre
   const prefix = `RESEARCH_${mode.toUpperCase()}`;
   return {
     maxCostUsd: numberAboveZero(environment, `${prefix}_MAX_COST_USD`, preset.maxCostUsd, DECIMAL, 'a number above 0'),
-    maxWallClockMs: numberAboveZero(environment, `${prefix}_WALL_CLOCK_MS`, preset.maxWallClockMs, INTEGER, 'an integer above 0'),
+    maxWallClockMs: numberAboveZero(
+      environment,
+      `${prefix}_WALL_CLOCK_MS`,
+      preset.maxWallClockMs,
+      INTEGER,
+      `an integer from 1 to ${MAX_WALL_CLOCK_MS}`,
+      MAX_WALL_CLOCK_MS,
+    ),
     evidenceDeadlineMs: numberAboveZero(environment, `${prefix}_EVIDENCE_DEADLINE_MS`, preset.evidenceDeadlineMs, INTEGER, 'an integer above 0'),
   };
 }

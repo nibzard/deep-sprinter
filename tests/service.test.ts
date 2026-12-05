@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { ApiStartError, deploymentConfiguration, MAX_WALL_CLOCK_MS } from '../src/api/configuration';
 import openapiDocument from '../src/api/openapi.json';
 import { InMemoryProviderAttemptLedger, type AttemptOutcome } from '../src/providers/attempt-ledger';
 import { runUsageOf } from '../src/persistence/run-usage';
@@ -30,6 +31,7 @@ import {
   RUN_RULE_OUTCOMES,
   STORE_ERRORS,
   ServiceError,
+  capabilitiesOf,
   createResearchService,
   requestHashOf,
   runPolicyOf,
@@ -660,6 +662,135 @@ describe('the research service', () => {
         });
         const made = await healthy.createRun(OWNER, { topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
         expect([made.id, made.status, made.limits.maxWallClockMs], name).toEqual(['run_healthy', 'queued', RESEARCH_MODE_PRESETS.fast.maxWallClockMs]);
+      }
+    });
+  });
+
+  describe('the wall-clock limit of a run after the start of its research', () => {
+    /** The latest date-time of the contract. The schema accepts a year of four digits at most. */
+    const LATEST = '9999-12-31T23:59:59.999Z';
+    const LARGEST = String(MAX_WALL_CLOCK_MS);
+    const FIRST_REFUSED = String(MAX_WALL_CLOCK_MS + 1);
+    const DEPTHS = ['quick', 'deep'] as const;
+
+    /** The deployment that the entry makes when both variables of the wall-clock limit have `wallClock`. */
+    const entryOf = (wallClock: string): DeploymentConfiguration =>
+      deploymentConfiguration({ RESEARCH_FAST_WALL_CLOCK_MS: wallClock, RESEARCH_DEEP_WALL_CLOCK_MS: wallClock });
+
+    /** A service on a store in memory. Its clock does not move, so each run that it makes has its creation at `createdAt`. */
+    function serviceAt(createdAt: string, configuration: DeploymentConfiguration): ResearchService & ResearchOperations {
+      const now = (): string => createdAt;
+      let count = 0;
+      return createResearchService({
+        store: InMemoryRunStore.open({ now }),
+        configuration,
+        identity: { newRunId: () => `run_${String(++count).padStart(3, '0')}`, now },
+      });
+    }
+
+    /**
+     * Makes a run of `depth` at `createdAt` with the deployment, starts its research, and reads the run in each way
+     * that its snapshot serves: a read of the run, a read of its report, the cancel action or the finalize action, and a
+     * read and a list after the action. The service throws when a snapshot fails the schema of the contract. The result
+     * is the snapshot after the start, or `null` when the limit of the mode admits no run.
+     */
+    async function readAfterTheStart(createdAt: string, configuration: DeploymentConfiguration, depth: 'quick' | 'deep'): Promise<RunSnapshot | null> {
+      const service = serviceAt(createdAt, configuration);
+      let made: RunSnapshot;
+      try {
+        made = await service.createRun(OWNER, { topic: TOPIC, depth, harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+      } catch (error) {
+        // A limit below the least wall clock of a run of the mode refuses each request of that mode with a typed error.
+        expect((error as ServiceError).code).toBe('limits_below_minimum');
+        return null;
+      }
+      // Before the start, the snapshot states no end of the wall clock.
+      expect([made.status, made.deadlineAt]).toEqual(['queued', null]);
+      await service.advanceRun(made.id, { to: 'researching' });
+      const started = await service.getRun(OWNER, made.id);
+      expect(parseContract(RunSnapshotSchema, started)).toEqual(started);
+      expect(await service.getReport(OWNER, made.id)).toBeNull();
+      const after = depth === 'quick' ? await service.cancelRun(OWNER, made.id) : await service.finalizeRun(OWNER, made.id);
+      expect(after.status).toBe(depth === 'quick' ? 'cancelled' : 'synthesizing');
+      expect(await service.getRun(OWNER, made.id)).toEqual(after);
+      expect((await service.listRuns(OWNER)).runs).toEqual([after]);
+      return started;
+    }
+
+    test('no wall-clock limit that the entry accepts makes a read of a run fail after the start of its research', async () => {
+      // The first value that is refused. Each variable refuses it, and the message names the largest value that passes.
+      for (const name of ['RESEARCH_FAST_WALL_CLOCK_MS', 'RESEARCH_DEEP_WALL_CLOCK_MS']) {
+        const refusal = await errorOf(async () => deploymentConfiguration({ [name]: FIRST_REFUSED }));
+        expect([refusal instanceof ApiStartError, refusal.message]).toEqual([true, `Invalid ${name}: "${FIRST_REFUSED}" is not an integer from 1 to ${LARGEST}.`]);
+      }
+
+      // The values that the test tries: a grid of the range of the entry, the value before its first value, its first
+      // value, and the largest value that passes. The entry tells which of them it accepts.
+      const tried = new Set<string>(['0', '1', FIRST_REFUSED, LARGEST]);
+      for (let step = 0; step <= 400; step += 1) tried.add(String((BigInt(MAX_WALL_CLOCK_MS) * BigInt(step)) / 400n));
+      const accepted: number[] = [];
+      for (const value of tried) {
+        try {
+          entryOf(value);
+          accepted.push(Number(value));
+        } catch (error) {
+          expect(error, value).toBeInstanceOf(ApiStartError);
+        }
+      }
+      // The largest value that passes is the largest value that the entry accepted, and the first value that is refused
+      // is the value above it.
+      expect(Math.max(...accepted)).toBe(MAX_WALL_CLOCK_MS);
+      expect(accepted).toContain(1);
+      expect(accepted).not.toContain(MAX_WALL_CLOCK_MS + 1);
+
+      /** Dates of creation without a pattern in the range of the clock of a process. */
+      const dates = ['1970-01-01T00:00:00.001Z', '2000-02-29T12:00:00.000Z', AT, '2262-04-11T23:47:16.854Z', '5000-01-01T00:00:00.000Z'];
+      // The latest creation at which the largest limit passes. A creation after it leaves no room for the end of the wall
+      // clock of a run with the largest limit.
+      const latest = new Date(Date.parse(LATEST) - MAX_WALL_CLOCK_MS).toISOString();
+      expect(latest).toBe('9999-12-30T23:59:59.999Z');
+      let read = 0;
+      for (const value of accepted) {
+        const configuration = entryOf(String(value));
+        // The creation that puts the end of the wall clock of a run with this limit at the latest date-time of the contract.
+        const worst = new Date(Date.parse(LATEST) - value).toISOString();
+        for (const createdAt of [...dates, latest, worst]) {
+          for (const depth of DEPTHS) {
+            const started = await readAfterTheStart(createdAt, configuration, depth);
+            if (started === null) continue;
+            read += 1;
+            // The ceiling of the deployment replaces the wall clock of the preset. The end of the wall clock is the
+            // creation of the run plus that limit, and it is a date-time of the contract.
+            const label = `${depth}, ${createdAt}, ${value}`;
+            expect([started.limits.maxWallClockMs, started.deadlineAt], label).toEqual([value, new Date(Date.parse(createdAt) + value).toISOString()]);
+          }
+        }
+      }
+      expect(read).toBeGreaterThan(5_000);
+    });
+
+    test('the largest limit at the latest creation that passes puts the end of the wall clock at the latest date-time of the contract', async () => {
+      for (const depth of DEPTHS) expect((await readAfterTheStart('9999-12-30T23:59:59.999Z', entryOf(LARGEST), depth))?.deadlineAt).toBe(LATEST);
+    });
+
+    test('a deadline of the evidence needs no rule of dates, because no date of the contract comes from it', async () => {
+      // The entry accepts the last integer of the contract for the deadline of the evidence. The admission lowers the
+      // research deadline of a run into the window of its wall clock, and a snapshot states that deadline as a duration.
+      const last = String(Number.MAX_SAFE_INTEGER);
+      const configuration = deploymentConfiguration({
+        RESEARCH_FAST_WALL_CLOCK_MS: LARGEST,
+        RESEARCH_DEEP_WALL_CLOCK_MS: LARGEST,
+        RESEARCH_FAST_EVIDENCE_DEADLINE_MS: last,
+        RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: last,
+      });
+      expect(capabilitiesOf(configuration).limits).toEqual({
+        fast: { maxCostUsd: 0.35, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: Number.MAX_SAFE_INTEGER },
+        deep: { maxCostUsd: 1.5, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: Number.MAX_SAFE_INTEGER },
+      });
+      for (const depth of DEPTHS) {
+        const preset = RESEARCH_MODE_PRESETS[depth === 'quick' ? 'fast' : 'deep'];
+        const started = await readAfterTheStart(AT, configuration, depth);
+        expect(started?.limits.researchDeadlineMs).toBe(MAX_WALL_CLOCK_MS - preset.synthesisVerificationMs);
       }
     });
   });
