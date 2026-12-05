@@ -4,7 +4,7 @@ import { ruleIssue, ISODateTimeSchema, SourceUrlSchema, text } from '../../servi
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { SearchOutcome, SearchResult } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
-import { BLANK, isSourceUrl, pageTitleOf, snippetOfParts } from '../sources';
+import { BLANK, isSourceLink, pageTitleOf, snippetOfParts } from '../sources';
 
 const MONEY = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const AT_LEAST_ONE = z.int().positive();
@@ -155,16 +155,17 @@ export function publishedDateOf(value: string | null | undefined): string | unde
 
 /**
  * The results of a search answer as the port gives them, in the order of the provider. Three results give no result:
- * one without a link, or with a link that the contract refuses, because the caller must get no such link; and one
- * without highlight text, because the adapter is for excerpts (spec.md §4.4). The other results of the answer stay.
- * `refused` has the number of the results that give no result. The provider billed the request, and it gives the
- * same links again for the same query, so a failure of the whole call would only lose the answer.
+ * one without a link, or with a link that cannot be a source, because the caller must get no such link: the contract
+ * refuses it, or its host is not on the public Internet (spec.md §11); and one without highlight text, because the
+ * adapter is for excerpts (spec.md §4.4). The other results of the answer stay. `refused` has the number of the
+ * results that give no result. The provider billed the request, and it gives the same links again for the same
+ * query, so a failure of the whole call would only lose the answer.
  */
 export function searchResultsOf(answer: ExaSearchAnswer, site: ProviderCallSite): SearchOutcome {
   const results: SearchResult[] = [];
   for (const [index, result] of answer.results.entries()) {
     const url = result.url;
-    if (url === undefined || !isSourceUrl(url)) continue;
+    if (url === undefined || !isSourceLink(url)) continue;
     const snippet = snippetOfParts(result.highlights ?? []);
     if (BLANK.test(snippet)) continue;
     const publishedAt = publishedDateOf(result.publishedDate);

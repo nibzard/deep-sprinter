@@ -228,7 +228,7 @@ export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasR
       const reservation: Readonly<ReservationAmounts> = reservationOf(promptTokensOf(messages, schema), limit, prices);
       return caller(
         context,
-        { ...site, model: configuration.model, reservation, timeoutMs: configuration.timeouts.completionMs },
+        { ...site, model: configuration.model, request: body, reservation, timeoutMs: configuration.timeouts.completionMs },
         async (signal) => {
           const { text, streamed } = await post(site, body, signal);
           const answer = streamed ? streamAnswerOf(text, site) : answerOf(text, site);
@@ -289,7 +289,7 @@ export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasR
 
     yield* caller.stream(
       context,
-      { ...site, model: configuration.model, reservation, timeoutMs: configuration.timeouts.completionMs },
+      { ...site, model: configuration.model, request: body, reservation, timeoutMs: configuration.timeouts.completionMs },
       async function* (signal): ProviderStreamSource<string> {
         const response = await send(site, body, signal);
         if (!(response.headers.get('content-type') ?? '').includes(EVENT_STREAM)) {

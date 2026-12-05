@@ -6,6 +6,7 @@
  * document that the API publishes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { MAX_WALL_CLOCK_MS } from '../../src/api/configuration';
 import { FIXTURE_MODE_LABEL } from '../../src/providers/index';
 import { WORKER_TASK_TYPES } from '../../src/worker/keys';
 import { Client, newIdempotencyKey, type Answer } from './support/client';
@@ -454,9 +455,92 @@ describe('a deployment that copied .env.example to .env', () => {
   }, 180_000);
 });
 
+describe('a deployment with the largest wall-clock limit that the entry accepts', () => {
+  // The snapshot of a run states the end of its wall clock as a date-time of the contract. The largest limit is the
+  // worst case for that date, because a lower limit gives an end that comes earlier.
+  const LIMIT = String(MAX_WALL_CLOCK_MS);
+  /** The statuses of the contract for a run that started and did not end. */
+  const STARTED = ['running', 'finalizing'];
+  let api: Api;
+  let client: Client;
+
+  beforeAll(async () => {
+    api = await startApi('api-with-the-largest-wall-clock', { DEEP_SPRINTER_API_KEY: KEY, RESEARCH_FAST_WALL_CLOCK_MS: LIMIT, RESEARCH_DEEP_WALL_CLOCK_MS: LIMIT });
+    client = new Client(api.origin, api.contract, KEY);
+    expect(await startWorker('worker-with-the-largest-wall-clock', { PROVIDER_MODE: 'fixture' })).toBe('fixture');
+  }, 180_000);
+
+  afterAll(async () => {
+    // The worker ends before the API.
+    for (const child of children.splice(0).reverse()) await child.stop();
+  }, 180_000);
+
+  test('publishes the largest value for the two modes', async () => {
+    const capabilities = await client.call('GET', '/v1/capabilities');
+    expect([capabilities.status, capabilities.body.limits]).toEqual([
+      200,
+      {
+        fast: { maxCostUsd: 0.35, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: 8_000 },
+        deep: { maxCostUsd: 1.5, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: 20_000 },
+      },
+    ]);
+  }, 30_000);
+
+  for (const depth of ['quick', 'deep'] as const) {
+    test(`each read of a ${depth} run answers 200 after the start of its research, and the cancel action answers 200`, async () => {
+      const created = await client.create(requestOf(depth));
+      expect([created.status, created.body.limits.maxWallClockMs]).toEqual([202, MAX_WALL_CLOCK_MS]);
+      // The run states no end of its wall clock before its start.
+      expect([created.body.status, created.body.deadlineAt]).toEqual(['queued', null]);
+      // The worker starts the research. This read is the first after the start: the end of the wall clock is the
+      // creation of the run plus the limit.
+      const started = await client.awaitStatus(created.body.id, ['running', ...TERMINAL], RUN_MS);
+      expect(started.status).toBe('running');
+      const deadline = new Date(Date.parse(created.body.createdAt) + MAX_WALL_CLOCK_MS).toISOString();
+      expect(started.deadlineAt).toBe(deadline);
+      const runId = created.body.id;
+
+      // Each answer goes through the document that the API publishes before the test reads it. A run of the fixture
+      // providers can end in less than two seconds, so the status in an answer is that of a run in progress or of a
+      // run that ended.
+      const startedOrEnded = (status: string): boolean => [...STARTED, ...TERMINAL].includes(status);
+      const run = await client.call('GET', runPath(runId));
+      expect([run.status, startedOrEnded(run.body.status), run.body.deadlineAt]).toEqual([200, true, deadline]);
+      const list = await client.call('GET', '/v1/research-runs', {}, { limit: 100 });
+      const listed: Record<string, unknown> | undefined = list.body.data.find((item: Record<string, unknown>) => item.id === runId);
+      expect([list.status, typeof listed?.status === 'string' && startedOrEnded(listed.status), listed?.deadlineAt]).toEqual([200, true, deadline]);
+      const report = await client.call('GET', `${runPath(runId)}/report`);
+      expect([report.status, startedOrEnded(report.body.status)]).toEqual([200, true]);
+      const { events } = await client.events(runId, 20);
+      expect(events.length).toBeGreaterThan(0);
+      const stream = await openStream(api, runId);
+      await stream.waitFor((open) => open.frames().length >= 1 || open.closed, 30_000, 'an event of the run');
+      for (const { event } of stream.frames()) api.contract.event(event);
+      stream.close();
+
+      // The cancel action stops a run in progress, and it does not change a run that ended. A run that it did not stop
+      // ends at the deadline of its research, which is inside the wall clock.
+      const cancelled = await client.call('POST', `${runPath(runId)}/actions/cancel`);
+      expect([cancelled.status, TERMINAL.includes(cancelled.body.status), cancelled.body.deadlineAt]).toEqual([200, true, deadline]);
+      console.log(`headless: the cancel action of the ${depth} run with the largest wall clock answered ${cancelled.body.status}.`);
+      const ended = await client.awaitStatus(runId, TERMINAL, RUN_MS);
+      expect([ended.status, ended.deadlineAt]).toEqual([cancelled.body.status, deadline]);
+
+      // The reads after the end of the run give the run with the same end of its wall clock.
+      const after = await client.call('GET', runPath(runId));
+      expect([after.status, after.body.status, after.body.deadlineAt]).toEqual([200, ended.status, deadline]);
+      const afterReport = await client.call('GET', `${runPath(runId)}/report`);
+      expect([afterReport.status, afterReport.body.status]).toEqual([200, ended.status]);
+      const afterList = await client.call('GET', '/v1/research-runs', {}, { limit: 100 });
+      const listedAfter: Record<string, unknown> | undefined = afterList.body.data.find((item: Record<string, unknown>) => item.id === runId);
+      expect([afterList.status, listedAfter?.status, listedAfter?.deadlineAt]).toEqual([200, ended.status, deadline]);
+    }, RUN_MS + 60_000);
+  }
+});
+
 test('each response and each event agreed with the contract that the API publishes', () => {
   const count = (name: 'responses' | 'events'): number => contracts.reduce((sum, contract) => sum + contract.counters[name], 0);
-  expect(contracts).toHaveLength(3);
+  expect(contracts).toHaveLength(4);
   expect(count('responses')).toBeGreaterThan(40);
   expect(count('events')).toBeGreaterThan(20);
   // Each operation of the document answered with each status that this workflow uses, and the document describes

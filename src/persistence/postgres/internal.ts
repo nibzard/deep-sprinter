@@ -88,7 +88,7 @@ function emptyResult(): QueryResult {
 }
 
 // The codes of a connection that ended before the server answered.
-const CONNECTION_CODES = new Set([
+const CONNECTION_CODES: ReadonlySet<string> = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
   'ETIMEDOUT',
@@ -100,9 +100,9 @@ const CONNECTION_CODES = new Set([
 ]);
 
 /** The class of each SQLSTATE that says that the database is not available at this moment. */
-const UNAVAILABLE_CLASSES = new Set(['08', '53', '57', '58']);
+const UNAVAILABLE_CLASSES: ReadonlySet<string> = new Set(['08', '53', '57', '58']);
 
-const INVALID_STATES = new Set([
+const INVALID_STATES: ReadonlySet<string> = new Set([
   '22003', // numeric_value_out_of_range
   '22007', // invalid_datetime_format
   '22008', // datetime_field_overflow
@@ -114,7 +114,7 @@ const INVALID_STATES = new Set([
   '23502', // not_null_violation
 ]);
 
-const RETRY_STATES = new Set(['40001', '40P01']);
+const RETRY_STATES: ReadonlySet<string> = new Set(['40001', '40P01']);
 
 function unavailable(message: string, cause: unknown): PersistenceError {
   return new PersistenceError('unavailable', `The database did not accept the statement. ${message}`, { cause });

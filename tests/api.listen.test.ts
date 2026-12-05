@@ -1,16 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
-import { deploymentCapabilities } from '../src/api/configuration';
+import { ApiStartError, deploymentCapabilities, MAX_WALL_CLOCK_MS } from '../src/api/configuration';
 import { migrate } from '../src/persistence/index';
-import { RESEARCH_MODE_PRESETS } from '../src/research/runs/index';
+import { RESEARCH_MODE_PRESETS, type RunCapabilities } from '../src/research/runs/index';
 import { parseContract } from '../src/service/validation/errors';
 import { CONTRACT_LIMITS } from '../src/service/validation/limits';
 import { RunCapabilitiesSchema } from '../src/service/validation/schemas';
 import { createPrivateDatabase, READY_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
 import { registerCleanup, resourcePrefix, sh } from '../spikes/absurd-coordinator/testing/resources';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch, scratchPrefix } from '../spikes/absurd-coordinator/testing/scratch';
 
 /** `dev:api` runs this file with `bun run`. */
 const ENTRY_POINT = resolve(import.meta.dir, '../src/api/index.ts');
@@ -26,6 +28,8 @@ const REFUSAL_LIMIT = 60_000;
  */
 const INHERITED = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER'];
 const REFUSED = 'The API did not start. ';
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 
 interface Configuration {
   name: string;
@@ -77,8 +81,8 @@ function environmentOf(variables: Record<string, string>): Record<string, string
   return { ...inherited, DATABASE_URL: database.url, ...variables };
 }
 
-/** The name of each temporary directory of a process of the entry point. */
-const PROCESS_DIRECTORY = `${realpathSync(tmpdir())}/deep-sprinter-api-`;
+/** The start of the name of each temporary directory of a process of the entry point. */
+const PROCESS_DIRECTORY = `${realpathSync(tmpdir())}/${scratchPrefix('api')}`;
 
 /**
  * Registers the stop of the processes of the entry point that a test leaves when it ends at its time limit. Looper
@@ -97,8 +101,8 @@ done
 }
 
 /** Starts the entry point. Bun reads `.env` files from the working directory. An empty directory gives the process only the variables of the test. */
-function spawnEntry(variables: Record<string, string>) {
-  const directory = mkdtempSync(join(tmpdir(), 'deep-sprinter-api-'));
+async function spawnEntry(variables: Record<string, string>) {
+  const directory = await createScratch('api');
   const child = Bun.spawn({
     cmd: ['bun', 'run', ENTRY_POINT],
     cwd: directory,
@@ -120,7 +124,7 @@ function spawnEntry(variables: Record<string, string>) {
 
 /** Starts the entry point and waits for its start-up line. A port of 0 puts the socket on a free port. */
 async function startApi(variables: Record<string, string>, port = 0): Promise<RunningApi> {
-  const record = spawnEntry({ ...variables, PORT: String(port) });
+  const record = await spawnEntry({ ...variables, PORT: String(port) });
   const deadline = Date.now() + REFUSAL_LIMIT;
   for (;;) {
     const match = STARTUP_LINE.exec(record.stdout.join(''));
@@ -137,7 +141,7 @@ async function startApi(variables: Record<string, string>, port = 0): Promise<Ru
 
 /** Runs the entry point once and gives how it ended. A process that runs after the limit fails the test. */
 async function runEntry(variables: Record<string, string>): Promise<{ status: number; stdout: string; stderr: string }> {
-  const record = spawnEntry(variables);
+  const record = await spawnEntry(variables);
   const status = await Promise.race([record.child.exited, Bun.sleep(REFUSAL_LIMIT).then(() => 'timeout' as const)]);
   if (status === 'timeout') {
     record.child.kill(9);
@@ -183,7 +187,7 @@ afterAll(async () => {
   for (const { child, directory } of processes) {
     child.kill();
     await child.exited;
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratch(directory);
   }
   // The held socket closes after the API processes. Then no other run of the test gets the port of the held socket while an API has it.
   held?.stop(true);
@@ -232,13 +236,13 @@ describe('the listen address of the API', () => {
     { name: 'without DATABASE_URL', variables: { DATABASE_URL: '' }, error: [`${REFUSED}ApiStartError: DATABASE_URL is not set.`] },
     { name: 'with a cost that is not a number', variables: { RESEARCH_FAST_MAX_COST_USD: 'cheap' }, error: [`${REFUSED}ApiStartError: Invalid RESEARCH_FAST_MAX_COST_USD: "cheap" is not a number above 0.`] },
     { name: 'with a cost of zero', variables: { RESEARCH_DEEP_MAX_COST_USD: '0' }, error: ['Invalid RESEARCH_DEEP_MAX_COST_USD: "0" is not a number above 0.'] },
-    { name: 'with a duration that is not an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '12.5' }, error: ['Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "12.5" is not an integer above 0.'] },
+    { name: 'with a duration that is not an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '12.5' }, error: [`Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "12.5" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`] },
     { name: 'with a deadline that is not a number', variables: { RESEARCH_FAST_EVIDENCE_DEADLINE_MS: '8s' }, error: ['Invalid RESEARCH_FAST_EVIDENCE_DEADLINE_MS: "8s" is not an integer above 0.'] },
     { name: 'with a port that is not a port', variables: { PORT: 'abc' }, error: ['Invalid PORT: "abc" is not a port, an integer from 0 to 65535.'] },
     { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
     { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
     { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
-    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 5 migrations. Run `bun run db:migrate` before the API.'] },
+    { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 6 migrations. Run `bun run db:migrate` before the API.'] },
   ];
 
   for (const { name, variables, error, bareDatabase } of REFUSALS) {
@@ -287,25 +291,44 @@ describe('the listen address of the API', () => {
     { name: 'an empty RESEARCH_FAST_MAX_COST_USD', variables: { RESEARCH_FAST_MAX_COST_USD: '' }, published: { 'limits.fast.maxCostUsd': RESEARCH_MODE_PRESETS.fast.maxCostUsd } },
     // A valid number replaces the limit of the preset: a published limit is the value of the configuration and not a constant.
     { name: 'RESEARCH_FAST_MAX_COST_USD with a number', variables: { RESEARCH_FAST_MAX_COST_USD: '0.5' }, published: { 'limits.fast.maxCostUsd': 0.5 } },
-    { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with text that is not a number', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: 'abc' }, refusal: 'Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "abc" is not an integer above 0.' },
+    {
+      name: 'RESEARCH_DEEP_WALL_CLOCK_MS with text that is not a number',
+      variables: { RESEARCH_DEEP_WALL_CLOCK_MS: 'abc' },
+      refusal: `Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "abc" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
+    },
     { name: 'an empty RESEARCH_DEEP_WALL_CLOCK_MS', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '' }, published: { 'limits.deep.maxWallClockMs': RESEARCH_MODE_PRESETS.deep.maxWallClockMs } },
     { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '130000' }, published: { 'limits.deep.maxWallClockMs': 130_000 } },
-    // An integer of the contract is a safe integer. A duration above that range makes the schema of each answer refuse the limit.
+    // An integer of the contract is a safe integer, and the wall clock of a run is at most one day. The end of the wall
+    // clock of a run is a date-time of the contract, so a limit above that range made each read of the run answer 500
+    // after the start of its research.
     {
       name: 'RESEARCH_FAST_WALL_CLOCK_MS above the range of the integers of the contract',
       variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER + 1) },
-      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${Number.MAX_SAFE_INTEGER + 1}" is not an integer above 0.`,
+      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${Number.MAX_SAFE_INTEGER + 1}" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
     },
     {
       name: 'RESEARCH_DEEP_EVIDENCE_DEADLINE_MS far above the range of the integers of the contract',
       variables: { RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: '99999999999999999999' },
       refusal: 'Invalid RESEARCH_DEEP_EVIDENCE_DEADLINE_MS: "99999999999999999999" is not an integer above 0.',
     },
-    // The refusal starts above the range: the last integer of the contract is valid, and the capabilities publish it.
+    // The last integer of the contract is a safe integer, but no date of the contract is that far after the creation of
+    // a run. The entry refuses it, and the message names the largest value that passes.
     {
       name: 'RESEARCH_FAST_WALL_CLOCK_MS with the last integer of the contract',
       variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(Number.MAX_SAFE_INTEGER) },
-      published: { 'limits.fast.maxWallClockMs': Number.MAX_SAFE_INTEGER },
+      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${Number.MAX_SAFE_INTEGER}" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
+    },
+    { name: 'RESEARCH_FAST_WALL_CLOCK_MS with the largest value that passes', variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(MAX_WALL_CLOCK_MS) }, published: { 'limits.fast.maxWallClockMs': MAX_WALL_CLOCK_MS } },
+    {
+      name: 'RESEARCH_FAST_WALL_CLOCK_MS with the first value that is refused',
+      variables: { RESEARCH_FAST_WALL_CLOCK_MS: String(MAX_WALL_CLOCK_MS + 1) },
+      refusal: `Invalid RESEARCH_FAST_WALL_CLOCK_MS: "${MAX_WALL_CLOCK_MS + 1}" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
+    },
+    { name: 'RESEARCH_DEEP_WALL_CLOCK_MS with the largest value that passes', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: String(MAX_WALL_CLOCK_MS) }, published: { 'limits.deep.maxWallClockMs': MAX_WALL_CLOCK_MS } },
+    {
+      name: 'RESEARCH_DEEP_WALL_CLOCK_MS with the first value that is refused',
+      variables: { RESEARCH_DEEP_WALL_CLOCK_MS: String(MAX_WALL_CLOCK_MS + 1) },
+      refusal: `Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "${MAX_WALL_CLOCK_MS + 1}" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
     },
     // A model is a name, so text is a valid value of `RESEARCH_MODEL`. The capabilities publish it as the label of the default writer.
     { name: 'RESEARCH_MODEL with text', variables: { RESEARCH_MODEL: 'abc' }, published: { defaultWriterLabel: 'abc' } },
@@ -346,4 +369,119 @@ describe('the listen address of the API', () => {
       heldByTest.stop(true);
     }
   }, REFUSAL_LIMIT);
+});
+
+/**
+ * The snapshot of a run states the end of its wall clock as a date-time of the contract: the creation of the run plus
+ * `limits.maxWallClockMs`. A limit that put that end outside the range of the dates of the contract made each read of
+ * the run fail after the start of its research. The entry refuses such a limit, so it accepts the integers from 1 to
+ * `MAX_WALL_CLOCK_MS`.
+ */
+describe('the wall-clock limit of a run', () => {
+  const VARIABLES = { RESEARCH_FAST_WALL_CLOCK_MS: 'fast', RESEARCH_DEEP_WALL_CLOCK_MS: 'deep' } as const;
+  const LARGEST = String(MAX_WALL_CLOCK_MS);
+  const FIRST_REFUSED = String(MAX_WALL_CLOCK_MS + 1);
+  /** The rule of the entry in another form: the value is an integer from 1 to the largest value that passes. */
+  const passes = (value: string): boolean => /^\d+$/.test(value) && BigInt(value) >= 1n && BigInt(value) <= BigInt(MAX_WALL_CLOCK_MS);
+  const refusalOf = (name: string, value: string): string => `Invalid ${name}: ${JSON.stringify(value)} is not an integer from 1 to ${LARGEST}.`;
+
+  /**
+   * The values of a variable of the wall-clock limit that the tests try: each form that a value can have, the two sides
+   * of each end of each range, and integers without a pattern.
+   */
+  function candidates(): string[] {
+    // A generator of integers without a pattern. Each run gives the same integers.
+    let state = 20_261_205;
+    const next = (bound: number): number => {
+      state = (state * 48_271) % 2_147_483_647;
+      return state % bound;
+    };
+    const values = new Set<string>();
+    const add = (value: string | bigint): void => void values.add(String(value));
+    for (let value = 0n; value <= 400n; value += 1n) add(value);
+    // The largest wall clock, the last safe integer, the ends of the formats of a time of Unix, the range of a date of
+    // JavaScript, and the latest date-time of the contract.
+    const ends = [BigInt(MAX_WALL_CLOCK_MS), BigInt(Number.MAX_SAFE_INTEGER), 2n ** 31n, 2n ** 32n, 86_400_000_000_000n, 8_640_000_000_000_000n, 253_402_300_799_999n];
+    for (const end of ends) {
+      for (const delta of [-2n, -1n, 0n, 1n, 2n]) add(end + delta);
+    }
+    for (let power = 0n; power <= 120n; power += 1n) {
+      add(10n ** power);
+      add(10n ** power - 1n);
+      add(10n ** power + 1n);
+    }
+    for (let sample = 0; sample < 4_000; sample += 1) {
+      // An integer of 1 to 24 digits. Its first digit is not 0.
+      add(`${1 + next(9)}${Array.from({ length: next(24) }, () => next(10)).join('')}`);
+    }
+    const forms = [
+      '', ' ', '\t', '\n', ` ${LARGEST} `, `${LARGEST}\n`, ' 1 ', '1e5', '12.0', `${LARGEST}.0`, '1_000', '-1', `+${LARGEST}`, '0x10', '0b11', '0o17', 'NaN', 'Infinity',
+      '8,640,000', '00000001', `0${LARGEST}`, '٨', '１２',
+    ];
+    for (const form of forms) add(form);
+    return [...values];
+  }
+
+  test('the entry accepts the integers from 1 to the largest value that passes, and each refusal names the variable, the value and the largest value that passes', () => {
+    const values = candidates();
+    expect(values).toEqual(expect.arrayContaining([LARGEST, FIRST_REFUSED]));
+    let passed = 0;
+    let refused = 0;
+    for (const [name, mode] of Object.entries(VARIABLES)) {
+      for (const candidate of values) {
+        const value = candidate.trim();
+        // An empty variable leaves the value of the preset. The tests above cover it.
+        if (value === '') continue;
+        const label = `${name}=${JSON.stringify(candidate)}`;
+        let capabilities: RunCapabilities | undefined;
+        let thrown: unknown;
+        try {
+          capabilities = deploymentCapabilities({ [name]: candidate });
+        } catch (error) {
+          thrown = error;
+        }
+        if (passes(value)) {
+          // The capabilities publish the value of the variable.
+          passed += 1;
+          expect([thrown, capabilities?.limits[mode].maxWallClockMs], label).toEqual([undefined, Number(value)]);
+        } else {
+          refused += 1;
+          expect([thrown instanceof ApiStartError, (thrown as Error | undefined)?.message], label).toEqual([true, refusalOf(name, value)]);
+        }
+      }
+    }
+    // The values have many on each side of the largest value that passes.
+    expect(passed).toBeGreaterThan(2_000);
+    expect(refused).toBeGreaterThan(4_000);
+  });
+
+  test('the entry refuses a limit above the largest value that passes before it opens a connection', async () => {
+    // The database refuses its connections. A connection that came before the validation of the variables would make
+    // the entry report the database, and not the variable.
+    const ended = await runEntry({ DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter', RESEARCH_DEEP_WALL_CLOCK_MS: FIRST_REFUSED });
+    expect([ended.status, ended.stdout, ended.stderr]).toEqual([1, '', `${REFUSED}ApiStartError: ${refusalOf('RESEARCH_DEEP_WALL_CLOCK_MS', FIRST_REFUSED)}\n`]);
+    expect(ended.stderr).not.toContain('not-the-password');
+  }, REFUSAL_LIMIT);
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('bun test --bail leaves no scratch directory of the file', async () => {
+    // The hook afterAll of this file removes the directories, and `bun test --bail` runs no hook afterAll.
+    const run = await interruptedScratch({ shape: 'hook', ends: 'bail', labels: ['api'] });
+    expect(run.output).toContain('Bailed out after 1 failure');
+    expect(run.made).toHaveLength(1);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// The other hooks afterAll of this file removed their directories before this one runs.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });

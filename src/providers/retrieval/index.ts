@@ -73,6 +73,14 @@ export interface RetrievalCall {
 /** A wait that ends at its delay, or before when the signal fires. */
 export type RetrievalSleep = (ms: number, signal: AbortSignal) => Promise<void>;
 
+/**
+ * What the ledger states about the answer of a call that it keeps: the time at which the attempt that made the answer
+ * ended.
+ */
+export interface StoredAnswer {
+  readonly answeredAtMs: number;
+}
+
 export interface RetrievalPolicyOptions {
   /** The adapter of the purposes that the configuration maps to `default`. */
   readonly default: PolicyProvider;
@@ -89,6 +97,13 @@ export interface RetrievalPolicyOptions {
    * ledger names an attempt by its handle.
    */
   readonly reserve: (call: RetrievalCall, context: CallContext) => Id | undefined | Promise<Id | undefined>;
+  /**
+   * Gives the answer that the ledger keeps for a call (spec.md §7.1), or `null`. The policy asks it before `reserve`.
+   * A stored answer needs no admission and no reservation: the adapter of the call gets the answer from the ledger,
+   * also when the budget admits no call. After a first answer, the policy asks it again for the time of that answer.
+   * The rejection of the hook before a call ends the retrieval, as the rejection of `reserve` does.
+   */
+  readonly stored?: (call: RetrievalCall, context: CallContext) => Promise<StoredAnswer | null>;
   /**
    * Ends the reservation of a call that made no attempt, because it ended before the adapter recorded the attempt.
    * A rejection changes no result of the call.
@@ -139,6 +154,8 @@ interface Flight {
   readonly waitedMs: number;
   /** Its signal ends the call, also when the caller did not cancel the retrieval. */
   readonly controller: AbortController;
+  /** The time at which the provider answered, when the ledger states it. A replayed answer keeps the time of its first attempt. */
+  answeredAtMs: number | undefined;
   /** The call. It never rejects. */
   readonly call: Promise<Settled>;
 }
@@ -255,29 +272,45 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
      */
     const start = (provider: PolicyProvider, kind: RetrievalAttemptKind, waitedMs: number): Flight | undefined | Promise<Flight | undefined> => {
       if (left < 1) return undefined;
-      const launch = (reservationId: Id | undefined): Flight | undefined => {
+      const call: RetrievalCall = { provider: provider.name, kind, purpose, request: searchRequest };
+      const launch = (reservationId: Id | undefined, kept: StoredAnswer | null): Flight | undefined => {
         if (reservationId === undefined) return undefined;
         left -= 1;
         const controller = new AbortController();
         const startedAtMs = now();
-        const call = callOf(provider, reservationId, AbortSignal.any([signal, controller.signal]));
+        const answered = callOf(provider, reservationId, AbortSignal.any([signal, controller.signal]));
         const release = options.release;
-        const flight: Flight = {
+        let flight: Flight;
+        flight = {
           provider, kind, startedAtMs, waitedMs, controller,
-          // A call that made no attempt ends its reservation. When that end fails, the reservation stays pending in
-          // the ledger: the budget stays conservative, and the call keeps its result.
-          call: release === undefined ? call : call.then(async (settled) => {
+          answeredAtMs: kept?.answeredAtMs,
+          call: (release === undefined ? answered : answered.then(async (settled) => {
+            // A call that made no attempt ends its reservation. When that end fails, the reservation stays pending in
+            // the ledger: the budget stays conservative, and the call keeps its result.
             if (!settled.ok && settled.error.attemptId === undefined) await release(context, reservationId).catch(() => undefined);
+            return settled;
+          })).then(async (settled) => {
+            // The time of retrieval of a first answer is the end of its attempt, as the ledger states it. A repeated
+            // delivery of the task then reads the sources with the same time, and the call that reads them gets its
+            // stored answer.
+            if (settled.ok && flight.answeredAtMs === undefined && options.stored !== undefined) {
+              flight.answeredAtMs = (await options.stored(call, context).catch(() => null))?.answeredAtMs;
+            }
             return settled;
           }),
         };
         pending.add(flight);
         return flight;
       };
-      const reserved = options.reserve({ provider: provider.name, kind, purpose, request: searchRequest }, context);
-      return typeof reserved === 'string' || reserved === undefined
-        ? launch(reserved)
-        : reserved.then(launch, (error: unknown) => { throw toProviderError(error, SITE); });
+      const refuse = (error: unknown): never => {
+        throw toProviderError(error, SITE);
+      };
+      const started = (kept: StoredAnswer | null): Flight | undefined | Promise<Flight | undefined> => {
+        // The reservation of the context of the retrieval names no booked search: the adapter of a replayed answer makes no attempt.
+        const reservation = kept === null ? options.reserve(call, context) : context.reservationId;
+        return typeof reservation === 'string' || reservation === undefined ? launch(reservation, kept) : reservation.then((id) => launch(id, kept), refuse);
+      };
+      return options.stored === undefined ? started(null) : options.stored(call, context).then(started, refuse);
     };
 
     const recordOf = (flight: Flight, settled: Settled, policyCancelled: boolean): RetrievalAttempt =>
@@ -371,7 +404,7 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
         if (settled.ok) {
           const won = retrievedResultsOf({
             provider: flight.provider.name,
-            retrievedAt: isoTimeOf(settled.endedAtMs),
+            retrievedAt: isoTimeOf(flight.answeredAtMs ?? settled.endedAtMs),
             results: settled.results,
           });
           const merged = mergeResults([won.results]);

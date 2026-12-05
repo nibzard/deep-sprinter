@@ -225,7 +225,7 @@ export function createExaSearchProvider(options: ExaOptions): ExaSearchProvider 
 
     async searchWithCounts(request: SearchRequest, context: CallContext): Promise<SearchOutcome> {
       const { query, typeName, maxResults, reservation, timeoutMs } = planOf(request);
-      return caller(context, { ...SEARCH_SITE, model: typeName, reservation, timeoutMs }, async (signal) => {
+      return caller(context, { ...SEARCH_SITE, model: typeName, request, reservation, timeoutMs }, async (signal) => {
         const text = await post(searchBodyOf(query, typeName, maxResults), signal);
         const answer = searchAnswerOf(jsonBodyOf(text, SEARCH_SITE), SEARCH_SITE);
         // The answer states `costDollars` as an estimate and not as an invoice record, and the adapter does not read

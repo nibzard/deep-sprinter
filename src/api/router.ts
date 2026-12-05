@@ -1,4 +1,5 @@
 import { requireApiPrincipal, type ApiAuth, type ApiPrincipal } from './auth';
+import { declaredAboveLimit, payloadTooLarge } from './body-limit';
 import { ProblemError, problemResponse } from './problems';
 
 export interface ApiOperation<Id extends string = string> {
@@ -72,16 +73,29 @@ function badRequest(detail: string, pathname: string): Response {
   return problemResponse(new ProblemError('bad_request', detail), pathname);
 }
 
+/** The limit of the requests of one owner. `rateLimit.admit` throws `too_many_requests` for a request above the limit. */
+export interface OwnerRateLimiter {
+  /** Checks whether `ownerId` is within its request allowance; throws `too_many_requests` when exceeded. */
+  admit(ownerId: string): void;
+}
+
 /**
  * Matches the request, checks the API key and calls the handler of the operation.
  * A path outside `/v1` is an unknown API version. The API key is checked before
  * the router reports an unknown route or an unsupported method below `/v1`.
+ *
+ * A body above `maxBodyBytes` answers `413 payload_too_large` before the key is checked and before the body is read:
+ * the check uses the length that the request declares, so the process holds no byte of a body above the limit.
+ * `rateLimiter` counts each request that is not public after the key is checked, so a request without a valid key
+ * uses no allowance of an owner.
  */
 export async function dispatchRequest(
   request: Request,
   url: URL,
   handlers: RouteHandlers,
   auth: ApiAuth,
+  maxBodyBytes?: number,
+  rateLimiter?: OwnerRateLimiter,
 ): Promise<Response> {
   const segments = pathSegments(url.pathname);
   const matches: PathMatch[] = API_OPERATIONS.flatMap((candidate) => {
@@ -92,7 +106,13 @@ export async function dispatchRequest(
   const isPublicPath = matches.some(({ operation }) => operation.isPublic);
   if (segments[0] !== 'v1' && !isPublicPath) return badRequest('Unknown API version', url.pathname);
 
+  if (maxBodyBytes !== undefined && declaredAboveLimit(request, maxBodyBytes)) {
+    return problemResponse(payloadTooLarge(maxBodyBytes), url.pathname);
+  }
+
   const principal = isPublicPath ? NO_PRINCIPAL : requireApiPrincipal(request, auth);
+  if (!isPublicPath) rateLimiter?.admit(principal.ownerId);
+
   const match = matches.find(({ operation }) => operation.method === request.method);
 
   if (match === undefined) {

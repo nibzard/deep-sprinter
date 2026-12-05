@@ -5,7 +5,7 @@ import { ruleIssue, SourceUrlSchema, text } from '../../service/validation/primi
 import { ProviderError, type ProviderCallSite } from '../errors';
 import type { SearchOutcome, SearchResult, UnreadLink } from '../index';
 import { PROVIDER_LIMITS } from '../requests';
-import { BLANK, canonicalizeUrl, isSourceUrl, pageTitleOf, snippetOfParts, startOf } from '../sources';
+import { BLANK, canonicalizeUrl, isSourceLink, pageTitleOf, snippetOfParts, startOf } from '../sources';
 
 const MONEY = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const AT_LEAST_ONE = z.int().positive();
@@ -204,15 +204,16 @@ export function publicationDateOf(value: string | null | undefined): string | un
 
 /**
  * The results of a search answer as the port gives them, in the order of the provider. Two pages give no result:
- * one without excerpt text, because the adapter is for excerpts (spec.md §4.4), and one with a link that the contract
- * refuses, because the caller must get no such link. The other results of the answer stay. `refused` has the number
- * of the pages that give no result. The provider billed the request, and it gives the same links again for the same
- * query, so a failure of the whole call would only lose the answer.
+ * one without excerpt text, because the adapter is for excerpts (spec.md §4.4), and one with a link that cannot be
+ * a source, because the caller must get no such link: the contract refuses it, or its host is not on the public
+ * Internet (spec.md §11). The other results of the answer stay. `refused` has the number of the pages that give no
+ * result. The provider billed the request, and it gives the same links again for the same query, so a failure of
+ * the whole call would only lose the answer.
  */
 export function searchResultsOf(answer: ParallelSearchAnswer, site: ProviderCallSite): SearchOutcome {
   const results: SearchResult[] = [];
   for (const [index, page] of answer.results.entries()) {
-    if (!isSourceUrl(page.url)) continue;
+    if (!isSourceLink(page.url)) continue;
     const snippet = snippetOfParts(page.excerpts);
     if (BLANK.test(snippet)) continue;
     const publishedAt = publicationDateOf(page.publish_date);

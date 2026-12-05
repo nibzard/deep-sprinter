@@ -77,14 +77,17 @@ export function ResearchScreen(): ReactElement {
   const retry = useRef<PendingRun | null>(null);
   const live = useRef(false);
 
-  const follow = useCallback(async (runId: string, submission: Submission, restoreQuestion = false): Promise<void> => {
+  const follow = useCallback(async (runId: string, submission: Submission, restoreForm = false): Promise<void> => {
     const { signal } = submission.stream;
     function publish(next: ResearchState): void {
       if (signal.aborted) return;
       live.current = next.phase === 'live';
-      if (restoreQuestion) {
+      // A page that loads fills the form with the topic, the mode and the writer of its run.
+      if (restoreForm) {
         setQuestion(next.topic);
-        restoreQuestion = false;
+        if (next.depth !== null) setDepth(next.depth);
+        if (next.writer !== null) setWriter(next.writer);
+        restoreForm = false;
       }
       setState(next);
     }
@@ -178,6 +181,9 @@ export function ResearchScreen(): ReactElement {
   }, [follow, start]);
 
   const sotaAvailable = capabilities?.sotaAvailable === true && capabilities.writerModes.includes('sota');
+  // While the form follows a run, it states the writer of that run, also when the capabilities no longer offer it.
+  const chosenWriter = sotaAvailable ? writer : 'default';
+  const shownWriter = busy && state.writer !== null ? state.writer : chosenWriter;
   const writerLabel = capabilities?.defaultWriterLabel ??
     (capabilitiesFailed ? 'Configured research model' : 'Loading research model…');
 
@@ -188,7 +194,7 @@ export function ResearchScreen(): ReactElement {
     const input: CreateResearchRunRequest = {
       topic,
       depth,
-      harness: { type: 'massively_parallel', reportWriterMode: sotaAvailable ? writer : 'default' },
+      harness: { type: 'massively_parallel', reportWriterMode: chosenWriter },
     };
     const request = JSON.stringify(input);
     const key = retry.current?.request === request ? retry.current.key : newIdempotencyKey();
@@ -232,9 +238,9 @@ export function ResearchScreen(): ReactElement {
           </label>
           <label>
             Report writer
-            <select value={writer} disabled={busy} onChange={(event) => setWriter(event.target.value === 'sota' ? 'sota' : 'default')}>
+            <select value={shownWriter} disabled={busy} onChange={(event) => setWriter(event.target.value === 'sota' ? 'sota' : 'default')}>
               <option value="default">{writerLabel}</option>
-              {sotaAvailable && <option value="sota">SOTA</option>}
+              {(sotaAvailable || shownWriter === 'sota') && <option value="sota">SOTA</option>}
             </select>
           </label>
           <button type="submit" disabled={busy || question.trim() === ''}>Start research <span aria-hidden="true">→</span></button>

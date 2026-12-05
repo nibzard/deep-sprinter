@@ -7,9 +7,11 @@ import type {
   ProviderAttempt,
   ProviderAttemptLedger,
   ProviderOperation,
+  ResponseRequest,
+  StoredResponse,
   UsageSummary,
 } from '../../providers/attempt-ledger';
-import { usageSummaryOf } from '../../providers/attempt-ledger';
+import { storableJson, responseKeyOf, usageSummaryOf } from '../../providers/attempt-ledger';
 import type { Charge, ReservationAmounts, TokenUsage } from '../../providers/usage';
 import { isCount } from '../../providers/usage';
 import { ProviderError, type ProviderErrorInfo } from '../../providers/errors';
@@ -146,6 +148,18 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
     );
   }
 
+  /** The answer that the ledger kept for one logical call of a task, or `null`. */
+  async findResponse<T>(request: ResponseRequest & { runId: Id; taskId: Id }): Promise<StoredResponse<T> | null> {
+    const key = responseKeyOf(request);
+    if (key === undefined) return null;
+    const result = await this.store.query<{ attempt_id: Id; stored_at_ms: string; answer: T }>(
+      `select attempt_id, stored_at_ms, answer from provider_responses where run_id = $2 and task_id = $3 and response_key = $4 and ${OWNED}`,
+      [this.store.owner, request.runId, request.taskId, key],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : { attemptId: row.attempt_id, answeredAtMs: Number(row.stored_at_ms), value: row.answer };
+  }
+
   private async insertAttempt(input: AttemptStart, budgetClaimed: boolean | null): Promise<ProviderAttempt> {
     requireCounts(input.reservation as object, 'reservation', RESERVATION_MEMBERS);
     const { reservation, model } = input;
@@ -226,6 +240,20 @@ export class PostgresProviderAttemptLedger implements ProviderAttemptLedger {
           'error' in outcome ? JSON.stringify(storableValue(outcome.error)) : null,
         ],
       );
+      // The answer of a successful call stays with its attempt for a repeated delivery of the task. The primary key
+      // keeps the first answer of a request in a task. An answer that is not a value of JSON is not kept.
+      if (outcome.status === 'succeeded' && outcome.response !== undefined) {
+        const key = responseKeyOf({ provider: current.provider, operation: current.operation, request: outcome.response.request });
+        const answer = key === undefined ? undefined : storableJson(outcome.response.value);
+        if (key !== undefined && answer !== undefined) {
+          await tx.query(
+            `insert into provider_responses (run_id, owner_id, task_id, response_key, attempt_id, answer, stored_at_ms)
+             select run_id, owner_id, task_id, $3, id, $4::jsonb, $5::bigint from provider_attempts where id = $2 and ${OWNED}
+             on conflict do nothing`,
+            [tx.owner, id, key, answer, outcome.endedAtMs],
+          );
+        }
+      }
       return attemptOf(updated.rows[0]);
     });
   }

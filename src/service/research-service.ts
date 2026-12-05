@@ -93,6 +93,8 @@ import type {
   ReportVersionInput,
   ResearchOperations,
   ResearchService,
+  RetentionPolicy,
+  RetentionPurgeResult,
   RunEvent,
   RunEventPayload,
   RunSnapshot,
@@ -269,6 +271,10 @@ export interface ResearchServiceOptions {
    * the reconciler of a worker gives the run its coordinator.
    */
   scheduling?: RunScheduling;
+  /** Maximum active (non-terminal) runs admitted at once for a single owner. Omit for no per-owner active-run cap. */
+  maxActiveRunsPerOwner?: number;
+  /** Retention policy for terminal runs and captured source contents. */
+  retention?: RetentionPolicy;
 }
 
 const UNSTORABLE_TEXT = 'has a text with U+0000 or a lone surrogate. A store cannot keep it as it is.';
@@ -312,6 +318,8 @@ class DefaultResearchService {
   private readonly identity: RunIdentity;
   private readonly cardLimit: number;
   private readonly scheduling: RunScheduling | undefined;
+  private readonly maxActiveRunsPerOwner: number | undefined;
+  private readonly retention: RetentionPolicy | undefined;
 
   constructor(options: ResearchServiceOptions) {
     this.store = options.store;
@@ -319,6 +327,8 @@ class DefaultResearchService {
     this.identity = options.identity ?? systemIdentity;
     this.cardLimit = options.cardLimit ?? CONTRACT_LIMITS.snapshotFindings;
     this.scheduling = options.scheduling;
+    this.maxActiveRunsPerOwner = options.maxActiveRunsPerOwner;
+    this.retention = options.retention;
   }
 
   getCapabilities(): Promise<RunCapabilities> {
@@ -340,8 +350,15 @@ class DefaultResearchService {
       const record = { run: admitted.run, idempotencyKey, requestHash };
       const scheduling = this.scheduling;
       const created = await store.transaction(async (tx) => {
+        const activeBefore = this.maxActiveRunsPerOwner === undefined ? 0 : await tx.runs.countActive();
         const outcome = await tx.runs.create(record);
         if (outcome.outcome === 'conflict') return { ...outcome, snapshot: null, firstTask: null };
+        if (outcome.outcome === 'created' && this.maxActiveRunsPerOwner !== undefined && activeBefore >= this.maxActiveRunsPerOwner) {
+          throw new ServiceError(
+            'too_many_requests',
+            `Owner "${ownerId}" already has ${activeBefore} active research runs (limit ${this.maxActiveRunsPerOwner}). Wait for an active run to finish or cancel one before starting another.`,
+          );
+        }
         // The snapshot of the answer passes its schema before the commit. A 5xx of this use case then leaves no run
         // behind that can spend without a client that knows its identifier.
         const snapshot = this.snapshot(outcome.stored);
@@ -438,6 +455,40 @@ class DefaultResearchService {
   deleteRun(ownerId: Id, runId: Id): Promise<void> {
     return this.use(async () => {
       await this.owned(ownerId, runId).runs.delete(runId);
+    });
+  }
+
+  deleteRunAsOperator(runId: Id): Promise<void> {
+    return this.use(async () => {
+      this.parse(IdSchema, runId, 'runId');
+      await this.store.runs.delete(runId);
+    });
+  }
+
+  applyRetentionPolicy(policy: RetentionPolicy | undefined = this.retention, now: string = this.identity.now()): Promise<RetentionPurgeResult> {
+    return this.use(async () => {
+      const effective = policy ?? {};
+      const nowMs = Date.parse(now);
+      if (!Number.isFinite(nowMs)) {
+        throw new ServiceError('invalid_request', 'Retention reference time must be a valid ISO-8601 timestamp.', { path: 'now' });
+      }
+      let deletedRuns = 0;
+      let deletedSourceContents = 0;
+      if (effective.runRetentionMs !== undefined) {
+        if (!Number.isFinite(effective.runRetentionMs) || effective.runRetentionMs <= 0) {
+          throw new ServiceError('invalid_request', 'runRetentionMs must be a positive number.', { path: 'runRetentionMs' });
+        }
+        deletedRuns = await this.store.runs.deleteExpired(new Date(nowMs - effective.runRetentionMs).toISOString());
+      }
+      if (effective.sourceSnapshotRetentionMs !== undefined) {
+        if (!Number.isFinite(effective.sourceSnapshotRetentionMs) || effective.sourceSnapshotRetentionMs <= 0) {
+          throw new ServiceError('invalid_request', 'sourceSnapshotRetentionMs must be a positive number.', { path: 'sourceSnapshotRetentionMs' });
+        }
+        deletedSourceContents = await this.store.evidence.deleteExpiredCaptures(
+          new Date(nowMs - effective.sourceSnapshotRetentionMs).toISOString(),
+        );
+      }
+      return { deletedRuns, deletedSourceContents };
     });
   }
 

@@ -2,7 +2,7 @@ import type { CalibrationSettings } from '../../research/runs/index';
 import { safeParseContract } from '../../service/validation/errors';
 import { InMemoryProviderAttemptLedger, type ProviderAttemptLedger, type ProviderOperation } from '../attempt-ledger';
 import { createProviderCaller } from '../call';
-import { duplicateByScreen } from '../decisions/deterministic';
+import { dependenceByScreen, duplicateByScreen } from '../decisions/deterministic';
 import { binaryOf, choiceOf, decided, deepFreeze, ratingOf } from '../decisions/results';
 import {
   COMPLEXITIES,
@@ -16,6 +16,7 @@ import {
   CitationBatchInputSchema,
   CitationInputSchema,
   ClaimBatchInputSchema,
+  DependenceBatchInputSchema,
   DuplicateInputSchema,
   GapInputSchema,
   IntentInputSchema,
@@ -27,6 +28,7 @@ import {
   type CitationCheck,
   type ClaimRelation,
   type Complexity,
+  type DependenceJudgment,
   type DuplicateJudgment,
   type GapScore,
   type Intent,
@@ -72,6 +74,7 @@ import {
   claimsRequest,
   citationRequest,
   citationsRequest,
+  dependenceRequest,
   duplicateRequest,
   gapBatchRequest,
   gapRequest,
@@ -344,6 +347,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
         {
           ...siteOfAttempt,
           model: configuration.model,
+          request: body,
           reservation: reservationOf(tokens.inputTokens, outputTokensOf(questions), prices),
           timeoutMs: configuration.timeouts.answerMs,
         },
@@ -418,6 +422,12 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     return { decision: decided(label, probability >= 0.5 ? probability : 1 - probability, threshold.get(id)), probability };
   }
 
+  /** The judgment of the dependence of a pair of sources from the answer of a noul. The strength is the distance of the probability from 0.5. */
+  function dependenceOf(answers: JevAnswers, id: string, threshold: ThresholdsOf): Omit<DependenceJudgment, 'source' | 'model' | 'screen'> {
+    const probability = answerOf(answers, id, 'noul').noul;
+    return { decision: decided(probability >= 0.5 ? 'dependent' : 'independent', probability >= 0.5 ? probability : 1 - probability, threshold.get(id)), probability };
+  }
+
   const decisions: ResearchDecisions = {
     async classifyIntent(input, context): Promise<IntentClassification> {
       const site = siteOf('classify_intent');
@@ -483,6 +493,28 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
         screen: 'decision_provider',
         probability,
       });
+    },
+
+    async judgeDependence(input, context): Promise<readonly DependenceJudgment[]> {
+      const site = siteOf('judge_dependence');
+      const parsed = parseDecisionInput(DependenceBatchInputSchema, input, site, 'judgeDependence');
+      // A comparison of the texts of the two sources decides a copy. The provider judges each other pair.
+      const screened = parsed.pairs.map((pair) => dependenceByScreen(parsed.sources[pair.first]!, parsed.sources[pair.second]!));
+      const asked = parsed.pairs.filter((_, index) => screened[index] === undefined);
+      if (asked.length === 0) return deepFreeze(screened.filter((judgment): judgment is DependenceJudgment => judgment !== undefined));
+      const request = dependenceRequest(parsed.sources, asked);
+      const answers = await ask(request, context, site, 'judge');
+      const threshold = thresholdsFor(request, answers);
+      let position = 0;
+      return deepFreeze(
+        parsed.pairs.map((_, index): DependenceJudgment => {
+          const judgment = screened[index];
+          if (judgment !== undefined) return judgment;
+          const askedAt = position;
+          position += 1;
+          return byProvider(answers.model, { ...dependenceOf(answers, `pair_${askedAt}`, threshold), screen: 'decision_provider' });
+        }),
+      );
     },
 
     async scoreGap(input, context): Promise<GapScore> {

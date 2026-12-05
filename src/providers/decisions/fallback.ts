@@ -12,8 +12,10 @@ import {
   answerByFilter,
   citationByRule,
   claimRelationByRule,
+  dependenceByScreen,
   intentByFilter,
   skippedCitation,
+  skippedDependence,
   skippedDuplicate,
   skippedGap,
   skippedRelation,
@@ -27,6 +29,7 @@ import {
   CitationBatchInputSchema,
   CitationInputSchema,
   ClaimBatchInputSchema,
+  DependenceBatchInputSchema,
   IntentInputSchema,
   SourceBatchInputSchema,
   SourceInputSchema,
@@ -537,6 +540,23 @@ export function withDecisionFallback(options: DecisionFallbackOptions): Decision
         () => primary.judgeDuplicate(input, context),
         // The pair is a plausible duplicate, because the adapter asks the provider only about such a pair. The two statements stay apart.
         async () => ({ value: skippedDuplicate(), coverage: { skipped: 1 } }),
+      );
+    },
+
+    judgeDependence(input, context) {
+      const call = callOf(context, 'source_dependence', 'judgeDependence');
+      return covered(
+        call,
+        () => primary.judgeDependence(input, context),
+        async () => {
+          const parsed = parseDecisionInput(DependenceBatchInputSchema, input, SITE, 'judgeDependence');
+          // The dependence of two sources is not an essential judgment, so no call goes to the research model. A rule decides the pairs that it can. The other pairs stay independent, so the sources count as they did without a group.
+          const judged = parsed.pairs.map((pair) => dependenceByScreen(parsed.sources[pair.first]!, parsed.sources[pair.second]!) ?? skippedDependence());
+          return {
+            value: deepFreeze(judged),
+            coverage: { deterministic_filter: judged.filter(({ screen }) => screen !== 'skipped').length, skipped: judged.filter(({ screen }) => screen === 'skipped').length },
+          };
+        },
       );
     },
 

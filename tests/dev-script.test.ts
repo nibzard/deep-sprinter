@@ -1,13 +1,18 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch } from '../spikes/absurd-coordinator/testing/scratch';
 
 const ROOT = resolve(import.meta.dir, '..');
 const SCRIPT = 'scripts/dev.sh';
 /** The limit for the start of the processes: each is a Bun process, and a loaded machine needs more time. */
 const START_LIMIT = 30_000;
 const STOP_LIMIT = 10_000;
+/** The labels of the scratch directories of this file. */
+const LABELS = ['dev-script-tree', 'dev-script-run'];
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 const ENDED = 'A process of the command ended, so the command stops the others.';
 const USAGE = 'Usage: bash scripts/dev.sh [--no-web]';
 
@@ -59,13 +64,13 @@ interface Run {
 const created: string[] = [];
 const running: ReturnType<typeof Bun.spawn>[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const child of running.splice(0)) child.kill();
   for (const path of created.splice(0)) {
     for (const pid of processesIn(path)) {
       try { process.kill(Number(pid), 'SIGKILL'); } catch { /* The process ended. */ }
     }
-    rmSync(path, { recursive: true, force: true });
+    await removeScratch(path);
   }
 });
 
@@ -119,8 +124,8 @@ function freePort(): number {
 }
 
 /** A tree with the manifest and the script of the repository, one small process in place of each server, and a `.env` file. */
-function makeTree(dotEnv: Record<string, string> = {}): string {
-  const tree = mkdtempSync(join(tmpdir(), 'dev-script-tree-'));
+async function makeTree(dotEnv: Record<string, string> = {}): Promise<string> {
+  const tree = await createScratch('dev-script-tree');
   created.push(tree);
   for (const name of [SCRIPT, 'package.json']) {
     mkdirSync(dirname(join(tree, name)), { recursive: true });
@@ -143,8 +148,8 @@ function makeTree(dotEnv: Record<string, string> = {}): string {
 }
 
 /** Starts one documented command of the tree. The command gets a clean environment and the given variables. */
-function start(tree: string, command: string, variables: Record<string, string> = {}): Run {
-  const directory = mkdtempSync(join(tmpdir(), 'dev-script-run-'));
+async function start(tree: string, command: string, variables: Record<string, string> = {}): Promise<Run> {
+  const directory = await createScratch('dev-script-run');
   created.push(directory);
   const out = join(directory, 'out');
   mkdirSync(out);
@@ -217,8 +222,8 @@ describe('the command that starts the API, the worker and the web client', () =>
 
   test.each([{ args: ['--other'] }, { args: ['--no-web', 'extra'] }, { args: ['--no-web', '--no-web'] }])(
     'the script answers the arguments $args with the usage and the status 2, and starts no process',
-    ({ args }) => {
-      const tree = makeTree();
+    async ({ args }) => {
+      const tree = await makeTree();
       const parsed = Bun.spawnSync(['bash', SCRIPT, ...args], { cwd: tree, env: { PATH: process.env.PATH ?? '' }, stdout: 'pipe', stderr: 'pipe' });
       expect({ exitCode: parsed.exitCode, stdout: parsed.stdout.toString(), stderr: parsed.stderr.toString().trim() })
         .toEqual({ exitCode: 2, stdout: '', stderr: USAGE });
@@ -227,10 +232,10 @@ describe('the command that starts the API, the worker and the web client', () =>
   );
 
   test('bun run dev starts the three processes, and the web client gets the address and the key of the API', async () => {
-    const tree = makeTree();
+    const tree = await makeTree();
     const port = freePort();
     const webPort = freePort();
-    const run = start(tree, 'dev', { PORT: String(port), WEB_PORT: String(webPort), DEEP_SPRINTER_API_KEY: 'key-of-the-environment' });
+    const run = await start(tree, 'dev', { PORT: String(port), WEB_PORT: String(webPort), DEEP_SPRINTER_API_KEY: 'key-of-the-environment' });
     const [api, worker, web] = await waitForStart(run, 'api', 'worker', 'web');
     expect({ api: alive(api.pid), worker: alive(worker.pid), web: alive(web.pid) }).toEqual({ api: true, worker: true, web: true });
     expect({ port: api.port, key: api.key }).toEqual({ port, key: 'key-of-the-environment' });
@@ -246,8 +251,8 @@ describe('the command that starts the API, the worker and the web client', () =>
   });
 
   test('SIGTERM ends the command with the status 143 and stops the three processes', async () => {
-    const tree = makeTree();
-    const run = start(tree, 'dev');
+    const tree = await makeTree();
+    const run = await start(tree, 'dev');
     await waitForStart(run, 'api', 'worker', 'web');
     expect(await run.stop('SIGTERM')).toBe(143);
     await expectEnded(run, tree, 143);
@@ -257,8 +262,8 @@ describe('the command that starts the API, the worker and the web client', () =>
   test.each(PORTS)(
     'bun run dev selects a free port for the API when PORT is $0, and the web client gets that port',
     async (_, variables) => {
-      const tree = makeTree();
-      const run = start(tree, 'dev', variables);
+      const tree = await makeTree();
+      const run = await start(tree, 'dev', variables);
       const [api, worker, web] = await waitForStart(run, 'api', 'worker', 'web');
       expect(Number(api.port) > 0).toBe(true);
       expect(Number(web.port) > 0).toBe(true);
@@ -272,13 +277,13 @@ describe('the command that starts the API, the worker and the web client', () =>
   );
 
   test('the API and the web client read the key of the environment first and then the key of the .env file', async () => {
-    const tree = makeTree({ DEEP_SPRINTER_API_KEY: 'key-of-the-file' });
+    const tree = await makeTree({ DEEP_SPRINTER_API_KEY: 'key-of-the-file' });
     const keys: readonly [Record<string, string>, string][] = [
       [{ DEEP_SPRINTER_API_KEY: 'key-of-the-environment' }, 'key-of-the-environment'],
       [{}, 'key-of-the-file'],
     ];
     for (const [variables, key] of keys) {
-      const run = start(tree, 'dev', variables);
+      const run = await start(tree, 'dev', variables);
       const [api, , web] = await waitForStart(run, 'api', 'worker', 'web');
       expect({ api: api.key, web: web.key }).toEqual({ api: key, web: key });
       await run.stop('SIGINT');
@@ -287,8 +292,8 @@ describe('the command that starts the API, the worker and the web client', () =>
   });
 
   test('bun run dev:api-worker starts the API and the worker, and no web client', async () => {
-    const tree = makeTree();
-    const run = start(tree, 'dev:api-worker');
+    const tree = await makeTree();
+    const run = await start(tree, 'dev:api-worker');
     const [api, worker] = await waitForStart(run, 'api', 'worker');
     expect({ api: alive(api.pid), worker: alive(worker.pid), mode: worker.mode }).toEqual({ api: true, worker: true, mode: 'fixture' });
     await run.stop('SIGINT');
@@ -300,10 +305,32 @@ describe('the command that starts the API, the worker and the web client', () =>
   });
 
   test('when one process ends, the command stops the other process and ends with the status 1', async () => {
-    const tree = makeTree();
-    const run = start(tree, 'dev:api-worker', { STUB_ENDS: '1' });
+    const tree = await makeTree();
+    const run = await start(tree, 'dev:api-worker', { STUB_ENDS: '1' });
     await waitForStart(run, 'api');
     await expectEnded(run, tree, 1);
     expect(await run.output()).toContain(ENDED);
   });
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('a signal that ends Bun leaves no scratch directory of the file', async () => {
+    // The hook afterEach of this file removes the directories after each test. A signal ends Bun before the hook runs.
+    const run = await interruptedScratch({ shape: 'afterEach', ends: 'kill', labels: LABELS });
+    expect(run.status).toBe(137);
+    expect(run.made).toHaveLength(LABELS.length);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// The hook afterEach of this file removed the directories of the last test before this one runs.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });

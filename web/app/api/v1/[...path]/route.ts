@@ -11,6 +11,68 @@ interface Route {
 const hostProblem = 'The request host must be valid and allowed by DEEP_SPRINTER_WEB_HOSTS.';
 const READ: readonly Method[] = ['GET', 'HEAD'];
 const WRITE: readonly Method[] = ['POST'];
+const MAX_BODY_VARIABLE = 'API_MAX_REQUEST_BODY_BYTES';
+const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const MAX_CONFIGURABLE_BODY_BYTES = 16 * 1_048_576;
+const BODY_LIMIT_DIGITS = /^\d{1,9}$/;
+const PROBLEM_TYPE_BASE = 'https://durable-researcher.local/problems';
+
+function maxBodyBytesOf(): number | null {
+  const value = process.env[MAX_BODY_VARIABLE]?.trim();
+  if (!value) return DEFAULT_MAX_BODY_BYTES;
+  const parsed = Number(value);
+  if (!BODY_LIMIT_DIGITS.test(value) || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_CONFIGURABLE_BODY_BYTES) {
+    return null;
+  }
+  return parsed;
+}
+
+function payloadTooLarge(limitBytes: number, instance: string): Response {
+  return Response.json(
+    {
+      type: `${PROBLEM_TYPE_BASE}/payload_too_large`,
+      title: 'Payload Too Large',
+      status: 413,
+      detail: `The body of the request is above the limit of ${limitBytes} bytes. Send a smaller request.`,
+      instance,
+    },
+    {
+      status: 413,
+      headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', Connection: 'close' },
+    },
+  );
+}
+
+function declaredAboveLimit(request: Request, limitBytes: number): boolean {
+  const declared = request.headers.get('Content-Length')?.trim();
+  if (declared === undefined || declared === '' || !/^\d+$/.test(declared)) return false;
+  return Number(declared) > limitBytes;
+}
+
+async function readBoundedBody(request: Request, limitBytes: number): Promise<{ ok: true; body: string } | { ok: false }> {
+  if (request.body === null) return { ok: true, body: '' };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > limitBytes) {
+      await reader.cancel().catch(() => undefined);
+      return { ok: false };
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 0) return { ok: true, body: '' };
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, body: new TextDecoder().decode(bytes) };
+}
 
 function isAllowedHost(host: string | null): host is string {
   if (host === null) return false;
@@ -82,10 +144,27 @@ async function proxy(request: Request, route: Route): Promise<Response> {
       if (value !== null) headers.set(name, value);
     }
 
+    const maxBytes = maxBodyBytesOf();
+    if (maxBytes === null) {
+      return problem(500, `Invalid ${MAX_BODY_VARIABLE} configuration.`);
+    }
+    const instance = new URL(request.url).pathname;
+    if (declaredAboveLimit(request, maxBytes)) {
+      void request.body?.cancel().catch(() => undefined);
+      return payloadTooLarge(maxBytes, instance);
+    }
+
+    let body: string | undefined;
+    if (method === 'POST') {
+      const read = await readBoundedBody(request, maxBytes);
+      if (!read.ok) return payloadTooLarge(maxBytes, instance);
+      body = read.body;
+    }
+
     const upstream = await fetch(target, {
       method,
       headers,
-      body: method === 'POST' ? await request.text() : undefined,
+      body,
       signal: request.signal,
       cache: 'no-store',
       redirect: 'error',

@@ -381,6 +381,24 @@ export class RunRepository {
     if (result.rowCount === 0) throw notFound(runId);
   }
 
+  /** Counts active (non-terminal) runs visible to this store. */
+  async countActive(): Promise<number> {
+    const result = await this.store.query<{ count: string }>(
+      `select count(*)::text as count from research_runs where ${OWNED} and status in ('queued', 'researching', 'synthesizing', 'verifying')`,
+      [this.store.owner],
+    );
+    return Number(result.rows[0]?.count ?? 0);
+  }
+
+  /** Deletes terminal runs updated before `cutoff`, cascading to events, sources, evidence, artifacts and tasks. */
+  async deleteExpired(cutoff: string): Promise<number> {
+    const result = await this.store.query(
+      `delete from research_runs where ${OWNED} and status in ('completed', 'partial', 'failed', 'cancelled') and updated_at < $2::timestamptz`,
+      [this.store.owner, cutoff],
+    );
+    return result.rowCount ?? 0;
+  }
+
   /**
    * Sets the cursor of the coordinator. The run row keeps it with the wake generation and the epoch (spec.md §7.1).
    * The cursor, the wake generation and the epoch do not go back: the store refuses a smaller value.

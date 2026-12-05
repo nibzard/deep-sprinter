@@ -2,16 +2,15 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   copyFileSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch } from '../spikes/absurd-coordinator/testing/scratch';
 
 const ROOT = resolve(import.meta.dir, '..');
 const SCRIPT = 'scripts/verify.sh';
@@ -360,6 +359,10 @@ interface Section {
 }
 
 const created: string[] = [];
+/** The labels of the scratch directories of this file. */
+const LABELS = ['verify-script-tree', 'verify-script-run', 'verify-script-artifacts'];
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 
 /** Stops the test with a message. Bun 1.4.4 has no function `fail` in `bun:test`. */
 function fail(message: string): never {
@@ -372,8 +375,8 @@ function fail(message: string): never {
  * does nothing, because the tree has no source. `scripts` replaces commands of the manifest of the root, and `files`
  * copies more files of the repository into the tree.
  */
-function makeTree(tests: Record<string, string>, options: { scripts?: Record<string, string>; files?: string[] } = {}): string {
-  const tree = mkdtempSync(join(tmpdir(), 'verify-script-tree-'));
+async function makeTree(tests: Record<string, string>, options: { scripts?: Record<string, string>; files?: string[] } = {}): Promise<string> {
+  const tree = await createScratch('verify-script-tree');
   created.push(tree);
   for (const name of ['package.json', 'bun.lock', 'web/package.json', 'web/bun.lock', SCRIPT, ...(options.files ?? [])]) {
     mkdirSync(dirname(join(tree, name)), { recursive: true });
@@ -395,7 +398,7 @@ function makeTree(tests: Record<string, string>, options: { scripts?: Record<str
  * the local host, so the script starts no server: the planted tests use no database.
  */
 async function runVerify(tree: string, variables: Record<string, string>): Promise<Run> {
-  const directory = mkdtempSync(join(tmpdir(), 'verify-script-run-'));
+  const directory = await createScratch('verify-script-run');
   created.push(directory);
   const child = Bun.spawn({
     cmd: ['bash', '-c', 'exec bash "$0" 2>&1', join(tree, SCRIPT)],
@@ -422,7 +425,7 @@ async function exercise(
   tests: Record<string, string>,
   options: { variables?: Record<string, string>; scripts?: Record<string, string>; files?: string[] } = {},
 ): Promise<Outcome> {
-  const tree = makeTree(tests, { scripts: options.scripts, files: options.files });
+  const tree = await makeTree(tests, { scripts: options.scripts, files: options.files });
   const before = snapshot(tree);
   const run = await runVerify(tree, options.variables ?? {});
   return { run, tree, before, after: snapshot(tree) };
@@ -540,8 +543,8 @@ describe('the verify command', () => {
 });
 
 describe('the message of a failed test in the output of the verify command', () => {
-  afterAll(() => {
-    for (const path of created) rmSync(path, { recursive: true, force: true });
+  afterAll(async () => {
+    for (const path of created) await removeScratch(path);
   });
 
   describe('one test fails on an assertion', () => {
@@ -1087,15 +1090,15 @@ describe.skipIf(!composeUsable())('the PostgreSQL container of Compose stops dur
   beforeAll(async () => {
     // The caller names no server, so the script starts the server of Compose of the run.
     const tests = { 'planted.test.ts': stopsTheDatabase(project) };
-    artifacts = mkdtempSync(join(tmpdir(), 'verify-script-artifacts-'));
+    artifacts = await createScratch('verify-script-artifacts');
     created.push(artifacts);
     temporary = await exercise(tests, { variables: { TEST_DATABASE_URL: '' }, files: ['docker-compose.yml'] });
     ofArtifacts = await exercise(tests, { variables: { TEST_DATABASE_URL: '', LOOPER_ARTIFACT_DIR: artifacts }, files: ['docker-compose.yml'] });
   }, 2 * COMPOSE_LIMIT);
 
-  afterAll(() => {
+  afterAll(async () => {
     Bun.spawnSync(['docker', 'compose', '--project-name', project, 'down', '--volumes', '--remove-orphans'], { cwd: ROOT, stdout: 'ignore', stderr: 'ignore' });
-    for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true });
+    for (const path of created.splice(0)) await removeScratch(path);
   });
 
   /** The run failed on its test, its last line names the log in `parent`, and that log has the start and the stop. */
@@ -1138,4 +1141,26 @@ describe.skipIf(!composeUsable())('the PostgreSQL container of Compose stops dur
     expect(cleanup).not.toContain('ds-verify-postgres-log');
     expect(ofArtifacts.after).toEqual(ofArtifacts.before);
   });
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('bun test --bail leaves no scratch directory of the file', async () => {
+    // The hooks afterAll of this file remove the directories, and `bun test --bail` runs no hook afterAll.
+    const run = await interruptedScratch({ shape: 'hook', ends: 'bail', labels: LABELS });
+    expect(run.output).toContain('Bailed out after 1 failure');
+    expect(run.made).toHaveLength(LABELS.length);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// The other hooks afterAll of this file removed their directories before this one runs.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });

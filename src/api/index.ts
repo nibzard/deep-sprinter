@@ -7,14 +7,62 @@ import { TaskQueue } from '../worker/pools';
 import { firstCoordinatorTaskOf, spawnTask } from '../worker/reconcile';
 import { WORKER_SETTINGS, consoleLog, type WorkerLog } from '../worker/settings';
 import { API_KEY_VARIABLE, type ApiAuth } from './auth';
-import { ApiStartError, deploymentCapabilities, deploymentConfiguration, type DeploymentEnvironment } from './configuration';
-import { problemResponse } from './problems';
+import { DEFAULT_MAX_REQUEST_BODY_BYTES, MAX_REQUEST_BODY_BYTES_VARIABLE, maxRequestBodyBytesOf } from './body-limit';
+import {
+  ApiStartError,
+  deploymentCapabilities,
+  deploymentConfiguration,
+  ownerMaxActiveRunsOf,
+  ownerRateLimitPerMinuteOf,
+  type DeploymentEnvironment,
+} from './configuration';
+import { ProblemError, problemResponse } from './problems';
 import { problemOf } from './responses';
-import { dispatchRequest } from './router';
+import { dispatchRequest, type OwnerRateLimiter } from './router';
 import { createRouteHandlers } from './routes';
 import { STREAM_TIMING, idleTimeoutOf, type StreamTiming } from './stream';
 
 export { ApiStartError, deploymentCapabilities, deploymentConfiguration, type DeploymentEnvironment } from './configuration';
+export { DEFAULT_MAX_REQUEST_BODY_BYTES, MAX_REQUEST_BODY_BYTES_VARIABLE } from './body-limit';
+
+export interface OwnerRateLimitOptions {
+  /** Maximum authenticated requests allowed per owner inside `windowMs`. */
+  readonly maxRequests: number;
+  /** Sliding window length in milliseconds. */
+  readonly windowMs: number;
+  /** Clock in UTC milliseconds. Defaults to `Date.now`. */
+  readonly now?: () => number;
+}
+
+/**
+ * The limit of the requests of one owner (spec.md §11: abuse limits). Each owner has its own bucket with the times of
+ * its requests. `admit` throws `too_many_requests` with `Retry-After` when the owner sent `maxRequests` requests in
+ * the window that ends now.
+ */
+export function createOwnerRateLimiter(options: OwnerRateLimitOptions): OwnerRateLimiter {
+  const buckets = new Map<string, number[]>();
+  const now = options.now ?? Date.now;
+  return {
+    admit(ownerId: string): void {
+      const current = now();
+      const cutoff = current - options.windowMs;
+      const previous = buckets.get(ownerId) ?? [];
+      const active = previous.filter((timestamp) => timestamp > cutoff);
+      if (active.length >= options.maxRequests) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((active[0] + options.windowMs - current) / 1_000));
+        buckets.set(ownerId, active);
+        throw new ProblemError(
+          'too_many_requests',
+          `Owner "${ownerId}" exceeded the rate limit of ${options.maxRequests} requests per ${options.windowMs} ms.`,
+          {},
+          { 'Retry-After': String(retryAfterSeconds) },
+        );
+      }
+      active.push(current);
+      buckets.set(ownerId, active);
+    },
+  };
+}
 
 export interface ApiHandlerOptions {
   /**
@@ -30,6 +78,14 @@ export interface ApiHandlerOptions {
   apiKey?: string | null;
   /** A value of `production` requires an API key. Default: `NODE_ENV`. */
   environment?: string;
+  /**
+   * The most bytes that the body of a request may have. A body above it answers `413 payload_too_large` with a problem
+   * document. Omit it for the default of `DEFAULT_MAX_REQUEST_BODY_BYTES`. `startApi` reads the variable of the
+   * deployment `API_MAX_REQUEST_BODY_BYTES` and gives the value here.
+   */
+  maxRequestBodyBytes?: number;
+  /** Optional per-owner sliding-window rate limit for authenticated API operations. */
+  rateLimit?: OwnerRateLimitOptions;
 }
 
 function resolveAuth(options: ApiHandlerOptions): ApiAuth {
@@ -40,17 +96,20 @@ function resolveAuth(options: ApiHandlerOptions): ApiAuth {
 }
 
 export function createApiHandler(options: ApiHandlerOptions = {}) {
+  const maxRequestBodyBytes = options.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const handlers = createRouteHandlers(
     options.capabilities ?? deploymentCapabilities(process.env),
     options.stream === undefined ? STREAM_TIMING : { ...STREAM_TIMING, ...options.stream },
     options.service,
+    maxRequestBodyBytes,
   );
   const auth = resolveAuth(options);
+  const rateLimiter = options.rateLimit === undefined ? undefined : createOwnerRateLimiter(options.rateLimit);
 
   return async function handleRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     try {
-      return await dispatchRequest(request, url, handlers, auth);
+      return await dispatchRequest(request, url, handlers, auth, maxRequestBodyBytes, rateLimiter);
     } catch (error) {
       return problemResponse(problemOf(error), url.pathname);
     }
@@ -80,6 +139,11 @@ export interface ApiOptions {
   readonly scheduling?: RunScheduling | null;
   /** The clock of the process. The creation time of each run reads it. The default is the clock of the system. */
   readonly now?: () => number;
+  /**
+   * The most bytes that the body of a request may have, as `createApiHandler` states it. The default is the variable of
+   * the deployment `API_MAX_REQUEST_BODY_BYTES`, or `DEFAULT_MAX_REQUEST_BODY_BYTES` without the variable.
+   */
+  readonly maxRequestBodyBytes?: number;
   readonly log?: WorkerLog;
 }
 
@@ -178,6 +242,10 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
   const variables = options.variables ?? process.env;
   // The configuration comes first. Its error needs no connection, so a process without a database reports it too.
   const configuration = deploymentConfiguration(variables);
+  // The limit of the body is read here for the same reason: a value that is not valid stops the start.
+  const maxRequestBodyBytes = options.maxRequestBodyBytes ?? maxRequestBodyBytesOf(variables);
+  const maxActiveRunsPerOwner = ownerMaxActiveRunsOf(variables);
+  const rateLimitPerMinute = ownerRateLimitPerMinuteOf(variables);
   // Without `hostname`, Bun listens on each interface. An empty `HOST` keeps the API on loopback, so only this machine reaches it.
   const hostname = options.hostname ?? (variables.HOST?.trim() || '127.0.0.1');
   const port = options.port ?? portOf(variables);
@@ -186,7 +254,9 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
     throw new ApiStartError('DATABASE_URL is not set. The API needs the database of the runs, for example postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter.');
   }
   const now = options.now ?? Date.now;
-  const log = options.log ?? consoleLog();
+  // The key of the deployment is a secret that the log masks by its value (spec.md §11).
+  const apiKey = variables[API_KEY_VARIABLE]?.trim() || null;
+  const log = options.log ?? consoleLog(apiKey === null ? [] : [apiKey]);
 
   const pool = new Pool({ connectionString: databaseUrl, max: options.poolSize ?? API_POOL_SIZE, connectionTimeoutMillis: CONNECT_MS });
   pool.on('error', (error) => log.error('A connection of the API pool ended with an error.', { error: error.message }));
@@ -204,6 +274,7 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
       configuration,
       identity: identityOf(now),
       ...(scheduling === undefined ? {} : { scheduling }),
+      ...(maxActiveRunsPerOwner === undefined ? {} : { maxActiveRunsPerOwner }),
     });
     const stream = options.stream === undefined ? STREAM_TIMING : { ...STREAM_TIMING, ...options.stream };
     let server: Bun.Server<undefined>;
@@ -212,11 +283,17 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
         hostname,
         port,
         idleTimeout: idleTimeoutOf(stream.heartbeatMs),
+        // Bun's built-in 413 response sends no Content-Type and no body before `fetch` runs. Allowing requests into
+        // `fetch` lets the router and `readLimitedBody` enforce `maxRequestBodyBytes` without buffering oversized
+        // payloads and return an RFC 9457 `application/problem+json` response.
+        maxRequestBodySize: Number.MAX_SAFE_INTEGER,
         fetch: createApiHandler({
           service,
           stream,
-          apiKey: variables[API_KEY_VARIABLE]?.trim() || null,
+          apiKey,
           environment: options.environment ?? variables.NODE_ENV,
+          maxRequestBodyBytes,
+          ...(rateLimitPerMinute === undefined ? {} : { rateLimit: { maxRequests: rateLimitPerMinute, windowMs: 60_000, now } }),
         }),
       });
     } catch (error) {

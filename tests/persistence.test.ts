@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pg, { type Pool } from 'pg';
 import {
@@ -85,6 +84,8 @@ import {
 } from '../src/persistence/index';
 import { insertForRun } from '../src/persistence/postgres/internal';
 import { createPrivateDatabase, READY_MS, STALL_MS, type PrivateDatabase } from '../spikes/absurd-coordinator/testing/pg';
+import { interruptedScratch } from '../spikes/absurd-coordinator/testing/scratch-check';
+import { createScratch, leftScratch, removeScratch } from '../spikes/absurd-coordinator/testing/scratch';
 import { runEventFixtures } from './fixtures/contracts';
 
 // Each test of this file runs on a private PostgreSQL database. The name of the database starts with the resource
@@ -111,10 +112,19 @@ const SETUP = 180_000;
  */
 const limitFor = (statements: number): number => SLOW + statements * STALL_MS;
 const OWNER = 'owner_alice';
+/** A check of the scratch directories starts a second process of Bun and waits for its end. */
+const SCRATCH_LIMIT = 60_000;
 const INTRUDER = 'owner_mallory';
 const AT = '2026-11-27T12:37:00.123Z';
 const MAX = Number.MAX_SAFE_INTEGER;
-const MIGRATION_IDS = ['0001_initial_schema', '0002_absurd_0.5.1', '0003_provider_attempts_synthesize', '0004_run_snapshot', '0005_evidence_verdicts'];
+const MIGRATION_IDS = [
+  '0001_initial_schema',
+  '0002_absurd_0.5.1',
+  '0003_provider_attempts_synthesize',
+  '0004_run_snapshot',
+  '0005_evidence_verdicts',
+  '0006_provider_responses',
+];
 
 const SPEC_TABLES = [
   'research_runs',
@@ -136,6 +146,7 @@ const CHILD_TABLES = [
   'evidence_passages',
   'finding_cards',
   'provider_attempts',
+  'provider_responses',
   'research_artifacts',
   'research_claims',
   'research_run_events',
@@ -235,6 +246,11 @@ const DONE: AttemptOutcome = {
   endedAtMs: 1_400,
   usage: { inputTokens: 12, outputTokens: 30, cacheReadTokens: 3 },
   charge: { kind: 'reported', costMicroUsd: 180 },
+};
+/** A success whose answer the ledger keeps for a repeated delivery of the task. */
+const ANSWERED: AttemptOutcome = {
+  ...DONE,
+  response: { request: { query: 'settled' }, value: { answer: 1 } },
 };
 const LOST: AttemptOutcome = {
   status: 'failed',
@@ -702,7 +718,7 @@ async function populate(run: ResearchRun): Promise<{ report: ReportArtifact; set
   await system.tasks.complete(id, 'task-a', { ok: true });
   await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-b' });
   const settled = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_settled' });
-  await system.providerAttempts.finishAttempt(settled.id, DONE);
+  await system.providerAttempts.finishAttempt(settled.id, ANSWERED);
   const pending = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_pending' });
   return { report, settled, pending };
 }
@@ -892,8 +908,8 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth, fifth] = readMigrations(MIGRATIONS);
-    expect([first, second, third, fourth, fifth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
+    const [first, second, third, fourth, fifth, sixth] = readMigrations(MIGRATIONS);
+    expect([first, second, third, fourth, fifth, sixth].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
@@ -903,6 +919,7 @@ describe('the migration runner', () => {
       { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
       { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
       { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
+      { id: sixth.id, checksum: sixth.checksum, execution_ms: expect.any(Number) },
     ]);
   });
 
@@ -930,6 +947,7 @@ describe('the migration runner', () => {
       expect(first.stdout).toContain('applied 0002_absurd_0.5.1 in');
       expect(first.stdout).toContain('applied 0003_provider_attempts_synthesize in');
       expect(first.stdout).toContain('applied 0005_evidence_verdicts in');
+      expect(first.stdout).toContain('applied 0006_provider_responses in');
       const second = run({ DATABASE_URL: cli.url });
       expect([second.status, second.error?.message, errorsOf(second)]).toEqual([0, undefined, '']);
       expect(second.stdout).not.toContain('applied ');
@@ -1021,7 +1039,7 @@ describe('the migration runner', () => {
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
   // `drop database` at `close`.
   it('a directory gives the migrations in the order of the names, and two files with one number are an error', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ds-migrations-'));
+    const directory = await createScratch('migrations');
     const order = await createPrivateDatabase({ serverUrl: database.adminUrl, suffix: 'persistence_order' });
     const orderPool = new pg.Pool({ connectionString: order.url, max: 2 });
     try {
@@ -1044,7 +1062,7 @@ describe('the migration runner', () => {
     } finally {
       await orderPool.end();
       await order.close();
-      await rm(directory, { recursive: true, force: true });
+      await removeScratch(directory);
     }
   }, READY_MS + limitFor(3));
 
@@ -3329,6 +3347,10 @@ describe('the records of the tasks', () => {
     const again = await system.tasks.markDispatched(id, 'queued', { queueName: 'deep', absurdTaskId: 'absurd-y' });
     expect(again).toMatchObject({ state: 'queued', queueName: 'deep', absurdTaskId: 'absurd-y' });
     expect(await fresh.tasks.get(id, 'queued')).toEqual(again);
+    // A dispatch that names the task of the queue again changes nothing: two dispatchers that spawn one task leave the
+    // time of the first dispatch.
+    await sleep(5);
+    expect(await system.tasks.markDispatched(id, 'queued', { queueName: 'deep', absurdTaskId: 'absurd-y' })).toEqual(again);
   });
 
   it('gives each completion of a run its own sequence, and a reader misses no completion', async () => {
@@ -4330,7 +4352,8 @@ describe('the adapter of the service port', () => {
     await service.publishEvents(id, [{ type: 'report.started', version: 1 }]);
     await port.reports.saveReport(reportOf(id, 1));
     await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-a', input: { step: 1 } });
-    await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
+    const answered = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
+    await system.providerAttempts.finishAttempt(answered.id, ANSWERED);
     for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBeGreaterThan(0);
     expect(await service.getReport(CLIENT, id)).toMatchObject({ runId: id, version: 1 });
     // Another owner cannot delete the run.
@@ -4556,4 +4579,26 @@ describe('the adapter of the service port', () => {
     expect(dossier?.verdicts[0]?.judgment.probabilities).toEqual(probabilities);
     expect((await refusal(() => service.recordVerdicts(id, { taskKey: 'verification:2', verdicts }))).code).toBe('dossier_frozen');
   });
+});
+
+describe('the scratch directories of this file', () => {
+  test('the file makes each scratch directory with createScratch', () => {
+    // The pattern has no full name of a function, so the source of this test does not match it.
+    expect(readFileSync(import.meta.path, 'utf8')).not.toMatch(/mk(d)?temp/i);
+  });
+
+  test('a test that ends at its limit leaves no scratch directory of the file', async () => {
+    // The block finally of the test removes the directory. Bun exits at the limit of a test, before that block runs.
+    const run = await interruptedScratch({ shape: 'body', ends: 'limit', labels: ['migrations'] });
+    expect(run.output).toContain('this test timed out after');
+    expect(run.made).toHaveLength(1);
+    expect(run.unregistered).toEqual([]);
+    expect(run.left).toEqual([]);
+    expect(run.processes).toEqual([]);
+  }, SCRATCH_LIMIT);
+});
+
+// Each test of this file removes its scratch directory before it ends.
+afterAll(() => {
+  expect(leftScratch(), 'A scratch directory of a test of this file is still there.').toEqual([]);
 });

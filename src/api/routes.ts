@@ -2,6 +2,7 @@ import type { RunCapabilities } from '../research/runs/index';
 import type { ResearchService, RunCursor, RunEvent } from '../service/index';
 import { RunCapabilitiesSchema } from '../service/validation/schemas';
 import openapiDocument from './openapi.json';
+import { DEFAULT_MAX_REQUEST_BODY_BYTES } from './body-limit';
 import { ProblemError } from './problems';
 import {
   ResearchEventsSchema,
@@ -33,7 +34,12 @@ function withService<T>(service: ResearchService | undefined, work: (service: Re
 }
 
 /** `service` is absent when the API runs without a research service: each operation of a run then answers `500`. */
-export function createRouteHandlers(capabilities: RunCapabilities, stream: StreamTiming, service?: ResearchService): RouteHandlers {
+export function createRouteHandlers(
+  capabilities: RunCapabilities,
+  stream: StreamTiming,
+  service?: ResearchService,
+  maxRequestBodyBytes: number = DEFAULT_MAX_REQUEST_BODY_BYTES,
+): RouteHandlers {
   return {
     getHealth: () => Response.json({ ok: true, service: 'deep-sprinter' }),
 
@@ -45,7 +51,7 @@ export function createRouteHandlers(capabilities: RunCapabilities, stream: Strea
     getCapabilities: async () => jsonBody(RunCapabilitiesSchema, service === undefined ? capabilities : await service.getCapabilities()),
 
     createRun: async ({ request, principal }) => {
-      const input = await readCreateRunInput(request);
+      const input = await readCreateRunInput(request, maxRequestBodyBytes);
       return withService(service, async (research) => {
         const run = publicRun(await research.createRun(principal.ownerId, input));
         return jsonBody(ResearchRunSchema, run, { status: 202, headers: { Location: run.links.self, 'Retry-After': RETRY_AFTER_SECONDS } });
