@@ -44,6 +44,6 @@ the user ("commit all and push"), the session made this commit.
   no note on the remote.
 
 ## Related
-- CI run 47561955659 on GitHub Actions: in progress at the time of this note
+- CI run 47561955659 on GitHub Actions: success
 - /notes/2026-12-05-review-since-v0-repairs.md
 - learnings.md, block "The review of the code since v0"
