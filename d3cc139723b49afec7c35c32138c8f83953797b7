@@ -3,13 +3,11 @@
 After the commit d3cc139 (the repairs of the review since v0), on
 2026-12-05:
 
-1. Decide which clock owns the timeline of a run, then repair
-   timings.queued. Places: src/service/snapshot.ts, line 43;
-   src/persistence/postgres/runs.ts, line 348;
-   src/persistence/postgres/run-views.ts, line 32. Two tests pin the
-   clock of the worker (tests/coordinator.test.ts, lines 2980 and
-   3120). The note of T025 has the same question
-   (/notes/2026-12-01-t025-run-budgets-snapshot.md).
+1. The decision on the clock of a run is made, and its repair is in
+   the working tree on 2026-12-05. It has no commit. Commit it at the
+   word of the user. The migration 0007_run_received_at is a part of
+   it. The note of the decision has the facts
+   (/notes/2026-12-05-the-clock-of-the-timeline-of-a-run.md).
 2. Make the usage of the decision fallback durable and readable
    through the API: the followup decision-fallback-records-durable
    (T049) in the note of T034
