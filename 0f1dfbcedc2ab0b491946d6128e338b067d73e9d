@@ -1,13 +1,35 @@
 # Todo
 
 After the commit 0f1dfbc (the clock of the timeline of a run), on
-2026-12-05:
+2026-12-05. The user gave the three questions to the session
+("you decide"). The decisions of the same day are in the working
+tree of the session, with no commit at that time:
 
-1. Decide whether the limits of a run must move to one clock
-   across two processes. A worker compares `createdAt` with its
-   own clock. The note of the decision has an analysis (its open
-   question 1).
-2. Decide whether the application sets the zone of its sessions
-   of PostgreSQL to UTC (open question 4 of the same note).
-3. Decide whether the contract states the clock of `timings` in
-   src/api/openapi.json (open question 2).
+1. The limits of a run stay instants on the clock of the creator.
+   A worker compares them with the clock of its host. Workers
+   already gave instants to each other (`untilMs` in the input of a
+   task, and the deadline of the coordinator). The rule is a dated
+   note in spec.md section 7.2, a sentence in the README, and the
+   doc of `researchEndOf`. The code of the limits did not change.
+2. The sessions of the application have the zone UTC. Each pool of
+   `src` and of `eval` comes from `openPool`
+   (`src/persistence/postgres/pool.ts`). `tests/pool.test.ts` has
+   two tests. `tests/contracts.test.ts` states the new chain of the
+   imports of `pg`.
+3. The contract states the clock of its times: a section "Times"
+   in `src/api/openapi.json`, a description of `createdAt` and
+   `updatedAt`, and a sentence on `RunTimings`.
+
+The gate passed on the tree of the change: 3229 tests pass and 0
+fail. The research note of 2026-12-05 has the section "The three
+decisions of 2026-12-05".
+
+Still open after the three decisions:
+
+- A tool that keeps the clocks of the hosts on one UTC, for a
+  deployment on more than one host. A check of the clock at the
+  start of the API and of a worker is a possible followup.
+- The elapsed time of the web client mixes the clock of the service
+  and the clock of the browser
+  (`web/components/research/research-progress.tsx`, lines 33 and
+  41).
