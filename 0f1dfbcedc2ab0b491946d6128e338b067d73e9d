@@ -1,0 +1,47 @@
+# Context
+
+## Background
+The review of the code since v0 (d3cc139) left one defect open:
+`timings.queued` mixed the clock of the API with the clock of
+PostgreSQL. The user gave the decision to the session ("you decide
+on best long term decision basis").
+
+## Why This Way
+The clock of the process that made a run owns the timeline of that
+run. The store measures the time on its own clock (the column
+`received_at`, the migration 0007) and writes each stamp in that
+frame. A first form put the stamps on the clock of PostgreSQL
+alone. It failed the gate (3 tests of 2983), because
+`finalizationDeadlineOf` reads the stamp of the synthesis and
+`createdAt` together. The sums use epochs, because the days of an
+interval follow the calendar of the zone of the session. The form
+with an interval was one hour late in a session with
+`Europe/Zagreb`.
+
+## Gotchas
+- A deployment must run `bun run db:migrate` before this code.
+
+- A new migration changes three literals in the tests:
+  `MIGRATION_IDS`, the test of the runner, and the refusal of the
+  API in tests/api.listen.test.ts.
+
+- A test that sets a time with `timestamptz - interval 'N days'`
+  moves the instant by one hour across a change of hour. Use
+  epochs.
+
+- The limits of a run across two processes do not change. A worker
+  compares `createdAt` with its own clock.
+
+- The gate ran on the tree of 7952d01 with this change: 3226 tests
+  pass. learnings.md gained bullets of documentation after the
+  copy of the gate. No test reads that file.
+
+- The first form of the test of the zone passed on the code with
+  the defect: two errors of the calendar cancelled each other.
+
+- This note is local. The rule of the user for this repository
+  permits no note on the remote.
+
+## Related
+- /notes/2026-12-05-the-clock-of-the-timeline-of-a-run.md
+- learnings.md, block "The clock of the timeline of a run"
