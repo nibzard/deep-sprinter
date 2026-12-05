@@ -17,7 +17,7 @@ Run the commands from the repository root.
 
 1. Install: `bun install --frozen-lockfile`.
 2. Typecheck: `./node_modules/.bin/tsc --noEmit -p spikes/absurd-coordinator/tsconfig.json`. `bun run typecheck` at the root also checks the files of this directory.
-3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes about 50 seconds, with a server and when each file starts its own cluster (four runs on 2026-12-02: 49.31 to 52.46 seconds). `bun run test` at the root also runs these files.
+3. Test: `bun test spikes/absurd-coordinator`. With `TEST_DATABASE_URL` set, the tests use that server, for example `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/deep_sprinter bun test spikes/absurd-coordinator`. A run takes about 55 seconds, with a server and when each file starts its own cluster (57 tests in three files; two runs of each mode on 2026-12-05: 55.23 and 55.24 seconds with a server, 55.44 and 56.39 seconds with own clusters). `testing/pg.test.ts` alone takes 30 to 32 seconds. `bun run test` at the root also runs these files.
 4. Start one coordinator process by hand: `bun run spikes/absurd-coordinator/lib/process.ts --database URL --run RUN_ID --worker-id NAME`. The process stops with exit code 0 when its run is terminal.
 
 ## Private database
