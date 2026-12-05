@@ -38,19 +38,24 @@ function CopyReport({ markdown }: { markdown: string }): ReactElement {
 
   return (
     <div className="report-copy">
-      <button className="report-button" type="button" onClick={copy}>Copy Markdown</button>
+      <button className="report-button" type="button" onClick={copy}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><rect x="5" y="5" width="8" height="8" rx="1.5" /><path d="M11 5V4.5A1.5 1.5 0 0 0 9.5 3h-5A1.5 1.5 0 0 0 3 4.5v5A1.5 1.5 0 0 0 4.5 11H5" /></svg>
+        Copy Markdown
+      </button>
       {message !== null && <p role="status">{message}</p>}
     </div>
   );
 }
 
-export function ReportPanel({ runId, draft, report, caveats, listSources }: {
+export function ReportPanel({ runId, draft, report, caveats, listSources, streaming = false }: {
   runId: string | null;
   draft: ResearchDraft | null;
   report: ResearchReport | null;
   /** One sentence for each cause that qualifies the report. See `reportCaveats`. */
   caveats: readonly string[];
   listSources: ResearchClient['listSources'];
+  /** The draft still grows. */
+  streaming?: boolean;
 }): ReactElement {
   const [captured, setCaptured] = useState<{
     runId: string;
@@ -73,7 +78,8 @@ export function ReportPanel({ runId, draft, report, caveats, listSources }: {
   const markdown = report?.markdown ?? draft?.text ?? '';
 
   return (
-    <section className="report-panel" aria-labelledby="report-heading">
+    <section className="report-panel" aria-labelledby="report-heading" data-state={report === null ? 'draft' : 'final'}
+      data-streaming={streaming || undefined}>
       <div className="report-header">
         <div>
           <h2 id="report-heading">{report === null ? 'Report draft' : 'Research report'}</h2>

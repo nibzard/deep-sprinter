@@ -99,7 +99,7 @@ function Finding({ card, visual }: { card: FindingCard; visual: Visual }): React
           {sources.map(({ id, title, href }) => (
             <li key={id}>
               <a href={href} target="_blank" rel="noreferrer" aria-label={`${title} (opens in a new tab)`}>
-                {title} <span aria-hidden="true">↗</span>
+                <span>{title}</span> <span aria-hidden="true">↗</span>
               </a>
             </li>
           ))}
@@ -123,7 +123,10 @@ export function Findings({ findings, limit = VISIBLE_FINDING_LIMIT }: {
   }
   return cards.length > 0 ? (
     <section className="findings" aria-labelledby="findings-heading">
-      <h2 id="findings-heading">Findings</h2>
+      <div className="section-heading">
+        <h2 id="findings-heading">Findings</h2>
+        <span className="section-count" aria-hidden="true">{cards.length}</span>
+      </div>
       <div className="findings-grid">{cards}</div>
     </section>
   ) : null;

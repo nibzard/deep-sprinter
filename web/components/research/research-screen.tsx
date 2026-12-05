@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import type { FormEvent, KeyboardEvent, ReactElement } from 'react';
 import { createResearchClient, newIdempotencyKey, ResearchApiError } from '../../lib/research-client';
 import type { ApiDepth, CreateResearchRunRequest, ReportWriterMode, RunCapabilities } from '../../lib/research-contract';
 import { initialResearchState } from '../../lib/research-state';
@@ -220,30 +220,46 @@ export function ResearchScreen(): ReactElement {
     }
   }
 
+  // Command+Enter or Control+Enter starts the research from the question field.
+  function submitOnShortcut(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  }
+
   const showProgress = state.phase !== 'idle' || error !== null;
   return (
     <main className={`research-screen${showProgress ? ' has-progress' : ''}`}>
-      <header className="research-intro"><h1>What would you like to research?</h1></header>
+      <header className="research-intro">
+        <h1>What would you like to research?</h1>
+        {!showProgress && <p>Ask a question. Deep Sprinter searches many sources at once and writes a report you can check.</p>}
+      </header>
       <form className="research-form" onSubmit={submit}>
-        <label htmlFor="research-question">Research question</label>
+        <label className="sr-only" htmlFor="research-question">Research question</label>
         <textarea id="research-question" value={question} rows={3} required readOnly={busy}
-          placeholder="Enter your question" onInput={(event) => setQuestion(event.currentTarget.value)} />
+          placeholder="For example: how have heat pump sales in Europe changed since 2020?"
+          onInput={(event) => setQuestion(event.currentTarget.value)} onKeyDown={submitOnShortcut} />
         <div className="research-controls">
-          <label>
-            Research mode
+          <label className="select-chip">
+            <span>Research mode</span>
             <select value={depth} disabled={busy} onChange={(event) => setDepth(event.target.value === 'deep' ? 'deep' : 'quick')}>
               <option value="quick">Fast</option>
               <option value="deep">Deep</option>
             </select>
           </label>
-          <label>
-            Report writer
+          <label className="select-chip">
+            <span>Report writer</span>
             <select value={shownWriter} disabled={busy} onChange={(event) => setWriter(event.target.value === 'sota' ? 'sota' : 'default')}>
               <option value="default">{writerLabel}</option>
               {(sotaAvailable || shownWriter === 'sota') && <option value="sota">SOTA</option>}
             </select>
           </label>
-          <button type="submit" disabled={busy || question.trim() === ''}>Start research <span aria-hidden="true">→</span></button>
+          <span className="shortcut-hint" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd></span>
+          <button type="submit" disabled={busy || question.trim() === ''}>
+            Start research
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+          </button>
         </div>
         {capabilitiesFailed && <p className="form-note" role="status">Could not load writer options.</p>}
       </form>

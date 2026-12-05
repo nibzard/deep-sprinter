@@ -1822,6 +1822,15 @@ Made on 2026-12-05. A review at the level `max` of the tree from `0889907` to th
   - `Object.hasOwn` replaces `in` in `src/providers/jev/protocol.ts`. The spike writes its ledger through a temporary file and a rename (`eval/spikes/provider-throughput.ts`). Three comments and two rows of `docs/upstream-inventory.md` state what their sources show.
   - **Not repaired: the `queued` time of a run mixes two clocks.** `timingsOf` uses `createdAt` for `queued`, and that time comes from the clock of the API (`src/service/snapshot.ts:43`). The stamp of a stage is `greatest($6::timestamptz, clock_timestamp())` (`src/persistence/postgres/runs.ts:348`), and `now` of the view is `statement_timestamp()`. So `timings.queued` is wrong by the difference of the two clocks. The repair needs a decision: which clock owns the timeline of a run. A stamp that reads only the clock of the database fails the test "the coordinator and each adapter of a process read one clock: a worker with a clock of its own completes a run" (`tests/coordinator.test.ts:2980`).
 
+### The redesign of the web client
+
+Built on 2026-12-05. The change touches only `web/app/globals.css` and four components under `web/components/research/`. The 243 tests of the web client pass without a change.
+
+- **The tests fix the copy and the roles, not the layout.** They query the accessible names (`Research question`, `Research mode`, `Start research`) and the texts of the phases and the stats. They expect one element with the role `status` and one with the role `alert` at a time. A redesign keeps these, and it can move or restyle each element.
+- **Decorative text goes in CSS, not in the DOM.** The track of the phases shows its labels with `content: attr(data-label)`. A label in the DOM duplicates the text of the status line, and `getByText('Investigating')` then finds two elements.
+- **A preview page shows each state without the API.** A temporary page under `web/app/` renders `ResearchProgress` with fixed states. After you delete it, delete `web/.next/types` too. Otherwise `tsc` fails on the generated types of the deleted page.
+- **Chromium of `agent-browser` needs `--args "--no-sandbox"` on this machine.** Without it, Chrome exits with "No usable sandbox".
+
 ## Method of work
 
 ### Proportionate evidence for a result

@@ -62,6 +62,30 @@ function progressLabel(state: ResearchState, busy: boolean, unavailable: boolean
   }
 }
 
+const PHASE_ORDER: readonly RunPhase[] = ['discovering', 'investigating', 'checking', 'writing'];
+
+type Tone = 'live' | 'done' | 'stopped' | 'error';
+
+function progressTone(state: ResearchState, busy: boolean, unavailable: boolean, error: string | null): Tone {
+  if (state.phase === 'failed' || unavailable || (error !== null && !busy)) return 'error';
+  if (state.phase === 'cancelled' || (state.phase === 'live' && !busy)) return 'stopped';
+  if (state.phase === 'report' && state.report?.verificationStatus) return 'done';
+  return 'live';
+}
+
+/** A decorative track of the four phases of a run. The status line gives the same news to assistive technology. */
+function PhaseTrack({ state, tone }: { state: ResearchState; tone: Tone }): ReactElement {
+  const current = state.phase === 'report' ? PHASE_ORDER.length : state.runPhase === null ? -1 : PHASE_ORDER.indexOf(state.runPhase);
+  return (
+    <ol className="phase-track" aria-hidden="true" data-tone={tone}>
+      {PHASE_ORDER.map((phase, index) => (
+        <li key={phase} data-label={PHASE_LABELS[phase]}
+          data-step={index < current ? 'done' : index === current ? 'current' : 'next'} />
+      ))}
+    </ol>
+  );
+}
+
 export function ResearchProgress({ state, busy, error, unavailableSince, cancelPending, onCancel, listSources }: {
   state: ResearchState;
   busy: boolean;
@@ -76,18 +100,23 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
   const report = state.phase === 'report' && checked ? state.report : null;
   const draft = state.phase === 'live' || state.phase === 'cancelled' ? state.draft : null;
   const hasSidebar = draft !== null && state.findings.length > 0;
+  const tone = progressTone(state, busy, unavailableSince !== null, error);
   return (
     <section className="research-progress" aria-labelledby="progress-heading">
-      <div className={`progress-header${report !== null ? ' progress-summary' : ''}`}>
-        <h2 id="progress-heading">Research progress</h2>
-        <p className="phase-line" role="status">{progressLabel(state, busy, unavailableSince !== null)}</p>
-        {unavailableSince !== null && (
-          <p className="progress-error" role="alert">
-            Could not reach the research API. This page tries again. The elapsed time stopped at the last update.
+      <div className="progress-header" data-tone={tone}>
+        <h2 id="progress-heading" className="sr-only">Research progress</h2>
+        <div className="progress-top">
+          <p className="phase-line" role="status">
+            <span className="phase-dot" aria-hidden="true" />
+            {progressLabel(state, busy, unavailableSince !== null)}
           </p>
-        )}
-        {error !== null && <p className="progress-error" role="alert">{error}</p>}
-        {state.phase === 'failed' && state.reason && <p className="progress-error">{state.reason}</p>}
+          {state.phase === 'live' && state.runId !== null && (
+            <button className="cancel-button" type="button" disabled={cancelPending} onClick={onCancel}>
+              {cancelPending ? 'Cancelling…' : 'Cancel research'}
+            </button>
+          )}
+        </div>
+        <PhaseTrack state={state} tone={tone} />
         <dl className="progress-stats">
           <div>
             <dt>Elapsed time</dt>
@@ -99,15 +128,18 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
           <div><dt>Active branches</dt><dd>{state.status === null ? '—' : state.stats.activeBranches}</dd></div>
           <div><dt>Distinct sources examined</dt><dd>{state.status === null ? '—' : state.stats.sourcesExamined}</dd></div>
         </dl>
-        {state.phase === 'live' && state.runId !== null && (
-          <button className="cancel-button" type="button" disabled={cancelPending} onClick={onCancel}>
-            {cancelPending ? 'Cancelling…' : 'Cancel research'}
-          </button>
+        {unavailableSince !== null && (
+          <p className="progress-error" role="alert">
+            Could not reach the research API. This page tries again. The elapsed time stopped at the last update.
+          </p>
         )}
+        {error !== null && <p className="progress-error" role="alert">{error}</p>}
+        {state.phase === 'failed' && state.reason && <p className="progress-error">{state.reason}</p>}
       </div>
       <div className={`research-results${hasSidebar ? ' has-sidebar' : ''}`}>
         {(draft !== null || report !== null) && (
-          <ReportPanel runId={state.runId} draft={draft} report={report} caveats={reportCaveats(state)} listSources={listSources} />
+          <ReportPanel runId={state.runId} draft={draft} report={report} caveats={reportCaveats(state)} listSources={listSources}
+            streaming={draft !== null && state.phase === 'live' && busy} />
         )}
         {report === null && <Findings findings={state.findings} limit={draft !== null && state.phase === 'live' ? 3 : undefined} />}
       </div>
