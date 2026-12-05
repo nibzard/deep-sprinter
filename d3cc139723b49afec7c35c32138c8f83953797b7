@@ -1,0 +1,49 @@
+# Context
+
+## Background
+A review of the whole tree at the level "max" ("review code end to
+end since v0") found 24 defects: 15 severe and 9 lower. At the word of
+the user ("fix all"), the session repaired 23 of them. At the word of
+the user ("commit all and push"), the session made this commit.
+
+## Why This Way
+- Each repair of code has a test that fails on the code before the
+  repair. The session kept a copy of the tree before the repairs to
+  prove it.
+- The block "The review of the code since v0" in learnings.md has the
+  fact of each defect and its repair.
+- The commit sits on d9dc4b3, the tip of origin/main, and not on the
+  local main. The local main was at 0889907, the bootstrap. The working
+  tree was a copy of the tip of the remote, with the repairs. A
+  comparison of the hash of each file showed that only the 49 files of
+  the repairs differed.
+- So the session made the commit with a temporary index (read-tree,
+  add, write-tree, commit-tree), pushed it as a fast-forward, and then
+  moved the branch and the index with "git reset --mixed". No file of
+  the working tree changed. The tree of the commit equals the working
+  tree (422 files).
+- The repository has no active hook, so commit-tree skipped none.
+
+## Gotchas
+- Not repaired: timings.queued mixes two clocks. createdAt comes from
+  the clock of the API (src/service/snapshot.ts, line 43), and the
+  stamp of a stage comes in part from the clock of PostgreSQL
+  (src/persistence/postgres/runs.ts, line 348). The repair needs a
+  decision on which clock owns the timeline of a run. Two tests pin
+  the clock of the worker (tests/coordinator.test.ts, lines 2980 and
+  3120).
+- The records of the decision fallback go to the log of the process,
+  and not to the store. No caller in the deployment gives the option
+  reserveDecisionFallback, so the fallback makes no research call.
+- The web client was not opened in a browser. The test of toSorted
+  passes on the two versions of the code.
+- The repairs of text and the helper started() have no test.
+- A task of Looper in progress can change one of the 49 files. The
+  next merge of its line into main can then have a conflict.
+- This note is local. The rule of the user for this repository permits
+  no note on the remote.
+
+## Related
+- CI run 47561955659 on GitHub Actions: in progress at the time of this note
+- /notes/2026-12-05-review-since-v0-repairs.md
+- learnings.md, block "The review of the code since v0"
