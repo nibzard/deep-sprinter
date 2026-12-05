@@ -42,6 +42,8 @@ import {
   type CallContext,
   type ClaimRelation,
   type DecisionProvider,
+  type DependenceBatchInput,
+  type DependenceJudgment,
   type DuplicateJudgment,
   type FixtureSetInput,
   type GenerationModel,
@@ -108,6 +110,8 @@ import type { TaskParameters } from '../src/worker/pools';
 // 4. The verification judges the doubtful pairs, gives a critical numerical contradiction a second check, and screens
 //    the pivotal claims apart for relevance and correctness.
 // 5. The loop admits one verification at a time and a small number of independent investigations.
+// 6. A judgment of dependence of the decision provider states the independence group of the sources of one answer,
+//    because the search adapters of the live mode state none (T143).
 
 const AT = Date.UTC(2026, 11, 3, 9, 0, 0);
 const ISO_AT = new Date(AT).toISOString();
@@ -348,6 +352,7 @@ interface DecisionScript {
   readonly source?: (source: { title: string; snippet: string }) => SourceJudgment;
   readonly pair?: (pair: JudgmentInput) => ClaimRelation | Promise<ClaimRelation>;
   readonly duplicate?: (pair: { first: string; second: string }) => DuplicateJudgment;
+  readonly dependence?: (input: DependenceBatchInput) => readonly DependenceJudgment[];
   readonly answer?: (input: { question: string; answer: string; evidence: string }) => { relevance: BinaryJudgment; correctness: BinaryJudgment };
 }
 
@@ -358,12 +363,14 @@ interface Calls {
   sources: number[];
   /** The pairs of statements that went to `judgeDuplicate`. */
   duplicates: { first: string; second: string }[];
+  /** The number of the sources and of the pairs of each request of `judgeDependence`, in their order. */
+  dependences: { sources: number; pairs: number }[];
   answers: { question: string; answer: string; evidence: string }[];
 }
 
 /** The decisions of a process that a test scripts, and the count of its calls. */
 function decisions(script: DecisionScript): { decisions: WorkerDecisions; calls: Calls } {
-  const calls: Calls = { claims: [], sources: [], duplicates: [], answers: [] };
+  const calls: Calls = { claims: [], sources: [], duplicates: [], dependences: [], answers: [] };
   return {
     calls,
     decisions: {
@@ -389,6 +396,14 @@ function decisions(script: DecisionScript): { decisions: WorkerDecisions; calls:
             judgeDuplicate: async (input) => {
               calls.duplicates.push({ first: input.first, second: input.second });
               return script.duplicate!({ first: input.first, second: input.second });
+            },
+          }),
+      ...(script.dependence === undefined
+        ? {}
+        : {
+            judgeDependence: async (input) => {
+              calls.dependences.push({ sources: input.sources.length, pairs: input.pairs.length });
+              return script.dependence!(input);
             },
           }),
       ...(script.answer === undefined
@@ -652,6 +667,93 @@ describe('the independence group of a source (spec.md §4.5, §6)', () => {
   const RELEASE = 'https://ir.northwind.example/news/2024-results';
   const COPY = 'https://www.citydaily.example.net/business/northwind-2024';
 
+  const MORNING = 'https://www.morningreport.example.org/markets/northwind-year';
+  const ANALYST = 'https://www.independent-research.example.edu/notes/northwind-2024';
+  const EVENING = 'https://www.eveningreport.example.org/markets/northwind-accounts';
+  const TOPIC = 'What revenue did Northwind report for 2024?';
+  const KEYWORDS = ['northwind', 'revenue', '2024'];
+  const SNIPPET_COPY = 'Northwind reported revenue of $4.2 billion for 2024, up 9 percent from 2023.';
+  const SNIPPET_DERIVED = 'In its 2024 accounts, Northwind reported revenue of $4.2 billion for 2024, a record for the company.';
+  const SNIPPET_CHECK = 'Our check of the filing confirms the figure: Northwind reported revenue of $4.2 billion for 2024.';
+  const DOCUMENTS = [
+    ['northwind-release', RELEASE, 'Northwind announces its 2024 results', SNIPPET_COPY],
+    ['city-daily', COPY, 'City Daily: Northwind results', SNIPPET_COPY],
+    ['morning-report', 'https://www.morningreport.example.org/markets/northwind-year', 'Morning Report: the Northwind year', SNIPPET_DERIVED],
+    ['analyst-note', 'https://www.independent-research.example.edu/notes/northwind-2024', 'Analyst note on the Northwind accounts', SNIPPET_CHECK],
+  ] as const;
+
+  /** Four documents of the question on four hosts. With `grouped`, the origin, its syndicated copy and the report that derives from it state their group. */
+  const northwind = (grouped: boolean): FixtureSetInput => ({
+    version: 1,
+    name: grouped ? 'northwind-with-a-group' : 'northwind-without-a-group',
+    documents: DOCUMENTS.map(([id, url, title, snippet], index) => ({ id, url, title, keywords: KEYWORDS, snippet, content: snippet, ...(grouped && index < 3 ? { independenceGroup: GROUP } : {}) })),
+    cases: [
+      {
+        id: 'northwind-revenue',
+        kind: 'answerable',
+        question: TOPIC,
+        plan: {
+          question: TOPIC,
+          requiredQuestions: [{ id: 'rq-revenue', text: TOPIC, importance: 1 }],
+          branches: [{ id: 'b-revenue', objective: 'Find the revenue that Northwind reported for 2024.', requiredQuestionIds: ['rq-revenue'], queries: ['Northwind revenue 2024'] }],
+        },
+        analyses: [],
+        claims: DOCUMENTS.map(([document]) => ({ text: REVENUE, quote: QUOTE, document })),
+        classifications: [],
+        judgments: [],
+        scores: [],
+      },
+    ],
+  });
+
+  /** The titles of the release, of its syndicated copy and of the report that derives from it. */
+  const DERIVES_FROM_RELEASE: readonly string[] = ['Northwind announces its 2024 results', 'City Daily: Northwind results', 'Morning Report: the Northwind year'];
+
+  /** The fixture set with a fifth document: another report that derives from the release. */
+  const northwindWithEveningReport = (): FixtureSetInput => {
+    const base = northwind(false);
+    return {
+      ...base,
+      name: 'northwind-with-an-evening-report',
+      documents: [...base.documents, { id: 'evening-report', url: EVENING, title: 'Evening Report: the Northwind accounts', keywords: KEYWORDS, snippet: SNIPPET_DERIVED, content: SNIPPET_DERIVED }],
+      cases: base.cases.map((item) => ({ ...item, claims: [...item.claims, { text: REVENUE, quote: QUOTE, document: 'evening-report' }] })),
+    };
+  };
+
+  /** A decision provider that judges each source relevant and not a primary source. A pair of two sources that both derive from the release is dependent, and each other pair is independent. */
+  const dependenceOn = (derived: readonly string[]) =>
+    decisions({
+      source: () => sourceOf(binary('yes', 0.97), binary('no', 0.9)),
+      dependence: ({ sources, pairs }) =>
+        pairs.map(({ first, second }) => {
+          const dependent = [sources[first]!, sources[second]!].every((source) => derived.includes(source.title));
+          return {
+            source: 'decision_provider',
+            model: 'judge-1',
+            decision: dependent ? { label: 'dependent', score: 0.9 } : { label: 'independent', score: 0.9 },
+            screen: 'decision_provider',
+            probability: dependent ? 0.9 : 0.1,
+          } satisfies DependenceJudgment;
+        }),
+    });
+
+  /** The input of one branch task with the queries of a test. */
+  const branchOf = (queries: readonly string[]): BranchInput => ({
+    branchId: 'b-revenue',
+    objective: 'Find the revenue that Northwind reported for 2024.',
+    queries: [...queries],
+    queryPurposes: queries.map(() => 'broad' as const),
+    requiredQuestionIds: ['rq-revenue'],
+    round: 1,
+  });
+
+  /** The name of the group of a set of sources: a digest of their canonical links. */
+  const groupOf = (links: readonly string[]): string => `dep_${createHash('sha256').update([...links].sort().join('\n'), 'utf8').digest('hex').slice(0, 24)}`;
+
+  /** The title and the group of each source of a batch, in the order of the titles. */
+  const groupsOf = (batch: RecordEvidenceInput | undefined): readonly (readonly [string, string | null])[] =>
+    (batch?.sources ?? []).map(({ snapshot }) => [snapshot.title, snapshot.independenceGroup ?? null] as const).sort(([left], [right]) => left.localeCompare(right));
+
   const snapshotOf = (runId: string, id: string, url: string, independenceGroup: string): SourceSnapshot => ({
     id,
     runId,
@@ -714,42 +816,6 @@ describe('the independence group of a source (spec.md §4.5, §6)', () => {
   });
 
   test('through the fixture providers: a syndicated copy and a report that derives from a source count once with it, and an independent source counts once more', async () => {
-    const TOPIC = 'What revenue did Northwind report for 2024?';
-    const KEYWORDS = ['northwind', 'revenue', '2024'];
-    const SNIPPET_COPY = 'Northwind reported revenue of $4.2 billion for 2024, up 9 percent from 2023.';
-    const SNIPPET_DERIVED = 'In its 2024 accounts, Northwind reported revenue of $4.2 billion for 2024, a record for the company.';
-    const SNIPPET_CHECK = 'Our check of the filing confirms the figure: Northwind reported revenue of $4.2 billion for 2024.';
-    const DOCUMENTS = [
-      ['northwind-release', RELEASE, 'Northwind announces its 2024 results', SNIPPET_COPY],
-      ['city-daily', COPY, 'City Daily: Northwind results', SNIPPET_COPY],
-      ['morning-report', 'https://www.morningreport.example.org/markets/northwind-year', 'Morning Report: the Northwind year', SNIPPET_DERIVED],
-      ['analyst-note', 'https://www.independent-research.example.edu/notes/northwind-2024', 'Analyst note on the Northwind accounts', SNIPPET_CHECK],
-    ] as const;
-
-    /** Four documents of the question on four hosts. With `grouped`, the origin, its syndicated copy and the report that derives from it state their group. */
-    const northwind = (grouped: boolean): FixtureSetInput => ({
-      version: 1,
-      name: grouped ? 'northwind-with-a-group' : 'northwind-without-a-group',
-      documents: DOCUMENTS.map(([id, url, title, snippet], index) => ({ id, url, title, keywords: KEYWORDS, snippet, content: snippet, ...(grouped && index < 3 ? { independenceGroup: GROUP } : {}) })),
-      cases: [
-        {
-          id: 'northwind-revenue',
-          kind: 'answerable',
-          question: TOPIC,
-          plan: {
-            question: TOPIC,
-            requiredQuestions: [{ id: 'rq-revenue', text: TOPIC, importance: 1 }],
-            branches: [{ id: 'b-revenue', objective: 'Find the revenue that Northwind reported for 2024.', requiredQuestionIds: ['rq-revenue'], queries: ['Northwind revenue 2024'] }],
-          },
-          analyses: [],
-          claims: DOCUMENTS.map(([document]) => ({ text: REVENUE, quote: QUOTE, document })),
-          classifications: [],
-          judgments: [],
-          scores: [],
-        },
-      ],
-    });
-
     /** One branch search through the search adapter of the fixture set. */
     const search = async (grouped: boolean): Promise<{ ledger: EvidenceLedger; batch: RecordEvidenceInput | undefined }> => {
       const h = harness({ fixtures: northwind(grouped) });
@@ -782,6 +848,203 @@ describe('the independence group of a source (spec.md §4.5, §6)', () => {
     const ungrouped = await search(false);
     expect(ungrouped.batch?.sources.every(({ snapshot }) => snapshot.independenceGroup === undefined)).toBe(true);
     expect(ungrouped.ledger.claims.map(({ independentCorroboration }) => independentCorroboration)).toEqual([3]);
+  });
+
+  test('through a judgment of dependence: the origin, its syndicated copy and the report that derives from it get one group, and they count once with it', async () => {
+    const scripted = dependenceOn(DERIVES_FROM_RELEASE);
+    // The search adapter states no group. The decision provider judges the dependence of the sources of the answer.
+    const h = harness({ decisions: scripted.decisions, fixtures: northwind(false) });
+    const run = await h.newRun(TOPIC);
+    const calls: RecordEvidenceInput[] = [];
+    const outcome = await branch(h, run, h.providers, branchOf(['Northwind revenue 2024']), { operations: recording(h.service, calls) });
+    // Four sources give six pairs. No two sources have the same text, so the six pairs go to the decision provider in one request.
+    expect(scripted.calls.dependences).toEqual([{ sources: 4, pairs: 6 }]);
+    // The result of the task states how many sources got their group from the judgment.
+    expect(outcome).toMatchObject({ outcome: 'applied', sources: 4, grouped: 3 });
+    // The name of the group is a digest of the canonical links of the set, so that the same set has the same name in each answer.
+    const group = groupOf([RELEASE, COPY, MORNING]);
+    const grouped: readonly (readonly [string, string | null])[] = [
+      ['Analyst note on the Northwind accounts', null],
+      ['City Daily: Northwind results', group],
+      ['Morning Report: the Northwind year', group],
+      ['Northwind announces its 2024 results', group],
+    ];
+    // The batch of the query states the group before the ledger stores the sources. The batch of the claims states it again.
+    expect([calls[0]?.part, groupsOf(calls[0])]).toEqual(['q0', grouped]);
+    expect(groupsOf(calls.at(-1))).toEqual(grouped);
+    const ledger = await h.ledgerOf(run.id);
+    expect(ledger.sources.map(({ canonicalUrl, independenceGroup }) => [canonicalUrl, independenceGroup ?? null] as const).sort(([left], [right]) => left.localeCompare(right))).toEqual([
+      [RELEASE, group],
+      [COPY, group],
+      [ANALYST, null],
+      [MORNING, group],
+    ]);
+    // Four sources support the claim. Three of them belong to one group, so the claim has two independent sources.
+    expect([ledger.claims.map(({ independentCorroboration, status }) => [independentCorroboration, status]), ledger.links.length]).toEqual([[[2, 'supported']], 4]);
+  });
+
+  test('a judgment of dependence that is uncertain, a call that fails, and a decision provider without the judgment state no group: the sources count as they did', async () => {
+    const source = (): SourceJudgment => sourceOf(binary('yes', 0.97), binary('no', 0.9));
+    const uncertain = decisions({
+      source,
+      dependence: ({ pairs }) => pairs.map(() => ({ source: 'decision_provider', model: 'judge-1', decision: { label: 'dependent', score: 0.6, uncertain: true }, screen: 'decision_provider', probability: 0.6 })),
+    });
+    const failing = decisions({
+      source,
+      dependence: () => {
+        throw new ProviderError('provider_unavailable', { provider: 'jev', operation: 'judge_dependence', message: 'The provider answered 503.' });
+      },
+    });
+    const statesNoGroup = async (name: string, script: Script): Promise<void> => {
+      const h = harness({ fixtures: northwind(false), ...script });
+      const run = await h.newRun(TOPIC);
+      const outcome = await branch(h, run, h.providers, branchOf(['Northwind revenue 2024']));
+      const ledger = await h.ledgerOf(run.id);
+      // The task succeeds. No source has a group, and the claim has three groups: one for the copy, one for the report and one for the analysis.
+      expect([name, outcome?.outcome, outcome?.sources, outcome?.grouped, outcome?.dependence, ledger.sources.length, ledger.sources.some(({ independenceGroup }) => independenceGroup !== undefined), ledger.claims.map(({ independentCorroboration }) => independentCorroboration)]).toEqual([
+        name,
+        'applied',
+        4,
+        0,
+        // The result of the task says that the six pairs got a judgment, or that no one judged them because the call failed.
+        DEPENDENCE_OF[name],
+        4,
+        false,
+        [3],
+      ]);
+    };
+    const DEPENDENCE_OF: Record<string, { pairs: number; unjudged: number }> = { 'a judgment that is uncertain': { pairs: 6, unjudged: 0 }, 'a call that fails': { pairs: 6, unjudged: 6 }, 'no judgment': { pairs: 0, unjudged: 0 } };
+    await statesNoGroup('a judgment that is uncertain', { decisions: uncertain.decisions });
+    await statesNoGroup('a call that fails', { decisions: failing.decisions });
+    // The decision provider of the fixture mode makes no judgment of a dependence.
+    await statesNoGroup('no judgment', {});
+    expect([uncertain.calls.dependences, failing.calls.dependences]).toEqual([
+      [{ sources: 4, pairs: 6 }],
+      [{ sources: 4, pairs: 6 }],
+    ]);
+  });
+
+  test('a copy needs no question to the decision provider: the comparison of the texts states its group', async () => {
+    // This provider states that each pair is independent.
+    const scripted = dependenceOn([]);
+    const h = harness({ decisions: scripted.decisions, fixtures: northwind(false) });
+    const run = await h.newRun(TOPIC);
+    // The copy has the title and the snippet of the release at another link.
+    const workers = scriptedRetrieval(h.providers, [resultOf(RELEASE, 'Northwind announces its 2024 results', SNIPPET_COPY), resultOf(COPY, 'Northwind announces its 2024 results', SNIPPET_COPY)]);
+    const outcome = await branch(h, run, workers, branchOf(['Northwind revenue 2024']));
+    // The decision provider got no question, and the two sources have one group. They count once.
+    expect([scripted.calls.dependences, outcome?.grouped]).toEqual([[], 2]);
+    const ledger = await h.ledgerOf(run.id);
+    expect([ledger.sources.map(({ independenceGroup }) => independenceGroup), ledger.claims.map(({ independentCorroboration }) => independentCorroboration)]).toEqual([[groupOf([RELEASE, COPY]), groupOf([RELEASE, COPY])], [1]]);
+  });
+
+  test('a source that another answer of the branch finds again keeps its group, and a new source that depends on it joins the group', async () => {
+    // The provider states that the new report of the second answer depends on the release too.
+    const scripted = dependenceOn([...DERIVES_FROM_RELEASE, 'Evening Report: the Northwind accounts']);
+    const h = harness({ decisions: scripted.decisions, fixtures: northwindWithEveningReport() });
+    const run = await h.newRun(TOPIC);
+    // Two queries. The answer of the second query waits until the ledger has the batch of the first, so the order of the two answers is fixed.
+    let hasFirstBatch = (): void => undefined;
+    const firstBatch = new Promise<void>((resolve) => {
+      hasFirstBatch = resolve;
+    });
+    const answers: Readonly<Record<string, readonly RetrievedResult[]>> = {
+      'Northwind revenue 2024': [resultOf(RELEASE, 'Northwind announces its 2024 results', SNIPPET_COPY), resultOf(COPY, 'City Daily: Northwind results', SNIPPET_COPY)],
+      'Northwind 2024 accounts': [resultOf(RELEASE, 'Northwind announces its 2024 results', SNIPPET_COPY), resultOf(EVENING, 'Evening Report: the Northwind accounts', SNIPPET_DERIVED)],
+    };
+    const workers: WorkerProviders = {
+      ...h.providers,
+      retrieval: {
+        default: h.providers.retrieval.default,
+        complementary: h.providers.retrieval.complementary,
+        retrieve: async (request) => {
+          if (request.query.includes('accounts')) await firstBatch;
+          return { results: [...(answers[request.query] ?? [])], refused: 0, duplicates: 0, attempts: [], durationMs: 1 };
+        },
+      },
+    };
+    const calls: RecordEvidenceInput[] = [];
+    const operations = recording(h.service, calls);
+    const record: ResearchOperations['recordEvidence'] = async (runId, input) => {
+      const recorded = await operations.recordEvidence(runId, input);
+      if (input.part === 'q0') hasFirstBatch();
+      return recorded;
+    };
+    const outcome = await branch(h, run, workers, branchOf(['Northwind revenue 2024', 'Northwind 2024 accounts']), { operations: { ...operations, recordEvidence: record } });
+    // The first answer sends the release and the copy to the decision provider. The release has its group when the second answer comes, so the second answer sends only the release and the new report.
+    expect(scripted.calls.dependences).toEqual([
+      { sources: 2, pairs: 1 },
+      { sources: 2, pairs: 1 },
+    ]);
+    expect([outcome?.sources, outcome?.grouped]).toEqual([3, 3]);
+    // The batch of the second answer states the group of the release again, and the new report states the same group.
+    const first: readonly (readonly [string, string | null])[] = [
+      ['City Daily: Northwind results', groupOf([RELEASE, COPY])],
+      ['Northwind announces its 2024 results', groupOf([RELEASE, COPY])],
+    ];
+    const second: readonly (readonly [string, string | null])[] = [
+      ['Evening Report: the Northwind accounts', groupOf([RELEASE, COPY])],
+      ['Northwind announces its 2024 results', groupOf([RELEASE, COPY])],
+    ];
+    expect([calls[0]?.part, calls[1]?.part, groupsOf(calls[0]), groupsOf(calls[1])]).toEqual(['q0', 'q1', first, second]);
+    const ledger = await h.ledgerOf(run.id);
+    expect(ledger.sources.map(({ canonicalUrl, independenceGroup }) => [canonicalUrl, independenceGroup ?? null] as const).sort(([left], [right]) => left.localeCompare(right))).toEqual([
+      [RELEASE, groupOf([RELEASE, COPY])],
+      [COPY, groupOf([RELEASE, COPY])],
+      [EVENING, groupOf([RELEASE, COPY])],
+    ]);
+    // Three sources support the claim in one group, so the claim has one independent source.
+    expect([ledger.claims.map(({ independentCorroboration }) => independentCorroboration), ledger.links.length]).toEqual([[1], 3]);
+  });
+
+  test('through the adapter of Jev and its fallback: an answer of the provider gives the group, and a provider that fails states none and makes no call to the research model', async () => {
+    let down = false;
+    const requests: { sources: number; pairs: number }[] = [];
+    // The adapter sends its requests to this client. It answers that a pair derives from one origin, but a pair with the analyst note.
+    const fetch = async (_endpoint: string, init: RequestInit): Promise<Response> => {
+      if (down) return new Response('The provider is not available.', { status: 503 });
+      const body = JSON.parse(String(init.body)) as { state: { items?: { title: string }[] }; questions: Record<string, { type: string; instructions?: string }> };
+      const dependence = Object.values(body.questions).some((question) => /derive from one origin/.test(question.instructions ?? ''));
+      if (dependence) requests.push({ sources: body.state.items?.length ?? 0, pairs: Object.keys(body.questions).length });
+      const answers = Object.fromEntries(
+        Object.entries(body.questions).map(([id, question]) => {
+          const named = [...(question.instructions ?? '').matchAll(/state\.items\[(\d+)\]/g)].map((match) => Number(match[1]));
+          const analyst = named.some((at) => body.state.items?.[at]?.title.startsWith('Analyst note'));
+          return [id, { type: 'noul', noul: /derive from one origin/.test(question.instructions ?? '') && analyst ? 0.1 : 0.88 }];
+        }),
+      );
+      return new Response(JSON.stringify({ model: 'jev-1.14.0', answers, usage: { input_tokens: 410, output_tokens: 40 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const ledger = new InMemoryProviderAttemptLedger();
+    const jev = createJevDecisionProvider({ apiKey: 'test-key-not-a-secret', ledger, now: () => AT, fetch });
+    const model = judgeOf(() => ({ correct: true, confidence: 0.5 }));
+    const fallback = withDecisionFallback({ primary: jev, research: { model, reserve: () => 'reservation_1' }, ledger, now: () => AT });
+    const search = async (): Promise<{ run: ResearchRun; outcome: Readonly<Record<string, unknown>>; corroboration: (number | undefined)[]; attempts: string[] }> => {
+      const h = harness({ decisions: fallback, fixtures: northwind(false) });
+      const run = await h.newRun(TOPIC);
+      const outcome = await branch(h, run, h.providers, branchOf(['Northwind revenue 2024']));
+      const corroboration = (await h.ledgerOf(run.id)).claims.map(({ independentCorroboration }) => independentCorroboration);
+      const attempts = (await ledger.listAttempts(run.id)).map((attempt) => `${attempt.provider}:${attempt.operation}:${attempt.status}`).sort();
+      return { run, outcome, corroboration, attempts };
+    };
+    const answered = await search();
+    // One request of six pairs went to the provider for the dependence. The three sources that derive from the release have one group.
+    expect([requests, answered.outcome, answered.corroboration]).toMatchObject([[{ sources: 4, pairs: 6 }], { outcome: 'applied', sources: 4, grouped: 3, dependence: { pairs: 6, unjudged: 0 } }, [2]]);
+    expect([answered.attempts, fallback.fallbacks(answered.run.id)]).toEqual([['jev:judge:succeeded', 'jev:judge:succeeded'], []]);
+
+    // The provider is down. The task succeeds, no source has a group, and the sources count as they did without one.
+    down = true;
+    const failed = await search();
+    // The result of the task says that no one judged the six pairs: the fallback gives a skipped judgment for each of them.
+    expect([failed.outcome, failed.corroboration, requests]).toMatchObject([{ outcome: 'applied', sources: 4, grouped: 0, dependence: { pairs: 6, unjudged: 6 } }, [3], [{ sources: 4, pairs: 6 }]]);
+    // The dependence of two sources is no essential judgment. The fallback made no call to the research model, and it recorded that no one judged the six pairs.
+    expect([model.calls, fallback.fallbacks(failed.run.id).map(({ operation, coverage }) => ({ operation, coverage })).sort((left, right) => left.operation.localeCompare(right.operation))]).toEqual([
+      [],
+      [
+        { operation: 'judgeDependence', coverage: { deterministic_filter: 0, research_model: 0, skipped: 6 } },
+        { operation: 'judgeSources', coverage: { deterministic_filter: 8, research_model: 0, skipped: 0 } },
+      ],
+    ]);
   });
 });
 
@@ -1646,7 +1909,7 @@ describe('the verification task (spec.md §4.5)', () => {
 
 describe('the fallback of the decision provider (spec.md §5.2): the three kinds of judgment share the bound of the calls to the research model', () => {
   const DOWN = Object.fromEntries(
-    ['classify', 'judge', 'score', 'classifyIntent', 'judgeSource', 'judgeSources', 'judgeClaim', 'judgeClaims', 'judgeDuplicate', 'scoreGap', 'screenAnswer', 'checkCitation', 'checkCitations'].map((operation) => [
+    ['classify', 'judge', 'score', 'classifyIntent', 'judgeSource', 'judgeSources', 'judgeClaim', 'judgeClaims', 'judgeDuplicate', 'judgeDependence', 'scoreGap', 'screenAnswer', 'checkCitation', 'checkCitations'].map((operation) => [
       operation,
       async (): Promise<never> => {
         throw new ProviderError('provider_unavailable', { provider: 'jev', operation, message: 'The provider answered 503.' });
@@ -1699,6 +1962,22 @@ describe('the fallback of the decision provider (spec.md §5.2): the three kinds
     expect(relations.at(-1)).toEqual({ source: 'skipped', relation: { decision: { label: 'insufficient', uncertain: true }, label: 'insufficient' } });
     expect(fallback.usageOf('run_c')).toMatchObject({ judgments: { deterministic_filter: 1, research_model: 8, skipped: 3 }, researchCalls: 8, researchCallsRefused: 3, researchCallsRefusedBy: { limit: 3 } });
     expect(model.calls).toHaveLength(8);
+  });
+
+  test('the dependence of two sources is no essential judgment: under a failure of the decision provider, a rule decides a copy, each other pair gets no judgment, and the research model gets no call', async () => {
+    const { fallback, model } = fallbackOf(3);
+    const sources = [
+      { title: 'Northwind reports 2024 results', snippet: 'Northwind reported revenue of $4.2 billion for 2024.' },
+      { title: 'Northwind REPORTS 2024 results', snippet: 'northwind reported revenue of $4.2 billion for 2024.' },
+      { title: 'Northwind revenue for 2024', snippet: 'Northwind said that its revenue of 2024 was $4.2 billion.' },
+    ];
+    const judged = await fallback.judgeDependence({ sources, pairs: [{ first: 0, second: 1 }, { first: 0, second: 2 }] }, contextOf('run_dependence'));
+    expect(judged).toEqual([
+      { source: 'deterministic_filter', decision: { label: 'dependent' }, screen: 'exact_text' },
+      { source: 'skipped', decision: { label: 'independent', uncertain: true }, screen: 'skipped' },
+    ]);
+    // No call went to the research model, so the bound of the run stayed at three calls.
+    expect([model.calls, fallback.usageOf('run_dependence')]).toMatchObject([[], { fallbacks: 1, researchCalls: 0, judgments: { deterministic_filter: 1, research_model: 0, skipped: 1 } }]);
   });
 });
 

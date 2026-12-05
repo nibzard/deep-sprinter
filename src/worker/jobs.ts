@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
 import {
   PASSAGE_TEXT_CHARS,
@@ -30,12 +30,14 @@ import {
 import {
   contradictsByRule,
   PROVIDER_LIMITS,
+  dependenceByScreen,
   excerptSnapshotOf,
   normalizeQuery,
   ProviderError,
   selectReportWriter,
   writeReport,
   type CallContext,
+  type DependenceJudgment,
   type ExtractionResult,
   type ReportWriter,
   type ReportWriters,
@@ -44,6 +46,7 @@ import {
   type RetrievalOutcome,
   type RetrievalPolicy,
   type RetrievalPurpose,
+  type RetrievedResult,
   type SourceJudgment,
 } from '../providers/index';
 import {
@@ -152,6 +155,14 @@ export const SPECULATIVE_BRANCH_ID = 'speculative';
 /** `true` when each text of a source snapshot can go to the store as it is. The ledger refuses the other snapshots. */
 function storableSnapshot(snapshot: SourceSnapshot): boolean {
   return Object.values(snapshot).every((value) => !hasUnstorableText(value));
+}
+
+/**
+ * `true` when a request of a decision can read the capture. The ledger accepts its texts, and the passage is not longer
+ * than the ledger accepts. Such a capture gives no snippet to a hosted model.
+ */
+function readableCapture(capture: SourceCapture): boolean {
+  return storableSnapshot(capture.snapshot) && [...capture.content].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(capture.content);
 }
 
 export interface JobWork {
@@ -313,9 +324,13 @@ const planJob: Job = async (work) => {
   };
 };
 
-/** One result of a search that the branch keeps: the capture of the source and the passage of its snippet. */
+/**
+ * One result of a search that the branch keeps: the capture of the source and the passage of its snippet. `result`
+ * makes a new statement of the capture with the independence group that a judgment of dependence states.
+ */
 interface Found {
   readonly capture: SourceCapture;
+  readonly result: RetrievedResult;
   /** `true` when the snippet of the result is at another link too (spec.md §4.4). */
   readonly repeated: boolean;
 }
@@ -338,7 +353,7 @@ function foundOf(outcome: RetrievalOutcome, runId: string): Found[] {
     // and two results of one answer can name a source that is in the batch.
     if (seen.has(snapshot.id)) continue;
     seen.add(snapshot.id);
-    found.push({ capture: { snapshot, content: result.snippet }, repeated: result.repeated });
+    found.push({ capture: { snapshot, content: result.snippet }, result, repeated: result.repeated });
   }
   return found;
 }
@@ -364,6 +379,10 @@ function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: Readonl
  * and the candidate claims with the passages that they cite. That batch is the evidence of the task, and it is the
  * mark that the task recorded all its evidence. A second delivery of the task makes no call when the ledger has the
  * mark. The ledger keeps a value that another batch stated once more, so nothing is stored twice.
+ *
+ * Before a query records its sources, a judgment of dependence states one independence group for the sources of its
+ * answer that depend on each other, such as a syndicated copy or a derivative report (spec.md §4.5). The adapters of
+ * the search providers state no group. A process without the judgment records the sources as the adapters state them.
  *
  * A task that ends after the research of its run stopped (spec.md §4.6: "late results logged for diagnostics only")
  * succeeds with the outcome `late`. The task record keeps what the task did, and the dossier does not change.
@@ -440,9 +459,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     if (judge === undefined) return;
     const pending = found.filter(({ capture }) => !judged.has(capture.snapshot.id) && !unreadable.has(capture.snapshot.id));
     for (const { capture } of pending) {
-      if (!storableSnapshot(capture.snapshot) || [...capture.content].length > PASSAGE_TEXT_CHARS || hasUnstorableText(capture.content)) {
-        unreadable.add(capture.snapshot.id);
-      }
+      if (!readableCapture(capture)) unreadable.add(capture.snapshot.id);
     }
     const readable = pending.filter(({ capture }) => !unreadable.has(capture.snapshot.id));
     for (let at = 0; at < readable.length; at += PROVIDER_LIMITS.sourcesPerJudgment) {
@@ -466,6 +483,127 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   /** The sources in the rank of the branch. The sort is stable, so sources of the same rank keep their order. */
   const orderSources = (items: readonly SourceCapture[]): SourceCapture[] =>
     items.slice().sort((left, right) => rankOf(left.snapshot.id, repeated, judged) - rankOf(right.snapshot.id, repeated, judged));
+
+  /**
+   * The independence groups that a judgment of dependence stated for the sources of the branch, by the identifier of
+   * the source. A source that another answer of the branch finds again keeps its group.
+   */
+  const groups = new Map<string, string>();
+  /** The sources that got their group from a judgment of dependence. */
+  const grouped = new Set<string>();
+  /** The pairs of sources that went to the judgment of dependence, and the pairs that no one judged because a call failed or gave no result. */
+  const dependence = { pairs: 0, unjudged: 0 };
+
+  /**
+   * States one independence group for the sources of one answer that depend on each other (spec.md §4.5: "syndicated
+   * copies and derivative reporting are not independent corroboration"). The decision provider judges each pair of the
+   * answer, but a copy, which the comparison of the texts decides (spec.md §5.2). A judgment of dependence that is
+   * certain joins the pair, and each set of joined sources gets one group. A new source joins the group of a source
+   * that has one.
+   *
+   * The ledger keeps the first statement of a source, so the group must be in the batch of the query that found the
+   * source. A pair of two answers gets no judgment: a source that an earlier answer found without a group gets none
+   * later. A call that fails states no group, and the sources count as they did without one. The result of the task
+   * counts the pairs that no one judged, so that cause is not read as a set of independent sources.
+   */
+  const groupSources = async (items: readonly Found[]): Promise<void> => {
+    const judge = providers.decisions?.judgeDependence?.bind(providers.decisions);
+    if (judge === undefined) return;
+    /** The title and the excerpt of a source, as the judgment of dependence reads them. */
+    const textOf = (item: Found): { title: string; snippet: string } => ({ title: item.capture.snapshot.title, snippet: item.capture.content });
+    /** The group that a source has before this answer: the group of its adapter, or the group of an earlier answer. */
+    const knownOf = (item: Found): string | undefined => item.capture.snapshot.independenceGroup ?? groups.get(item.capture.snapshot.id);
+    const parentOf = new Map<string, string>();
+    const joined = new Set<string>();
+    const rootOf = (id: string): string => {
+      let root = id;
+      while (parentOf.has(root)) root = parentOf.get(root)!;
+      return root;
+    };
+    const join = (first: Found, second: Found): void => {
+      const left = rootOf(first.capture.snapshot.id);
+      const right = rootOf(second.capture.snapshot.id);
+      if (left !== right) parentOf.set(right, left);
+      joined.add(left).add(right);
+    };
+    const readable = items.filter((item) => readableCapture(item.capture));
+    // The comparisons grow with the square of the number of sources, so an answer with many sources is judged in
+    // blocks. A pair of two blocks gets no judgment.
+    for (let at = 0; at < readable.length; at += PROVIDER_LIMITS.sourcesPerJudgment) {
+      const block = readable.slice(at, at + PROVIDER_LIMITS.sourcesPerJudgment);
+      const asked: { readonly first: number; readonly second: number }[] = [];
+      for (let first = 0; first < block.length; first += 1) {
+        for (let second = first + 1; second < block.length; second += 1) {
+          const left = block[first]!;
+          const right = block[second]!;
+          // Two sources that each have a group keep their group.
+          if (knownOf(left) !== undefined && knownOf(right) !== undefined) continue;
+          // A copy needs no model: the comparison of the texts states that they are the same.
+          if (dependenceByScreen(textOf(left), textOf(right)) === undefined) asked.push({ first, second });
+          else join(left, right);
+        }
+      }
+      const chunks: { readonly first: number; readonly second: number }[][] = [];
+      for (let from = 0; from < asked.length; from += PROVIDER_LIMITS.pairsPerJudgment) {
+        chunks.push(asked.slice(from, from + PROVIDER_LIMITS.pairsPerJudgment));
+      }
+      dependence.pairs += asked.length;
+      // The requests of one answer start together, so an answer with many sources adds one round trip and not one a request.
+      const answers = await Promise.all(chunks.map((pairs) => judge({ sources: block.map(textOf), pairs }, call()).then((results) => ({ pairs, results }), () => ({ pairs, results: [] }))));
+      for (const answered of answers) {
+        // A judgment joins a pair only when its label is `dependent` and it is certain at the threshold. A judgment
+        // that no one made is uncertain, so it joins nothing.
+        answered.pairs.forEach(({ first, second }, position) => {
+          const judgment: DependenceJudgment | undefined = answered.results[position];
+          // A call that fails gives no result, and the fallback of a failed call gives a judgment that no one made.
+          if (judgment === undefined || judgment.screen === 'skipped') {
+            dependence.unjudged += 1;
+            return;
+          }
+          if (judgment.decision.label === 'dependent' && judgment.decision.uncertain !== true) join(block[first]!, block[second]!);
+        });
+      }
+    }
+    // Each set of joined sources gets one group: the group of the first of its sources that has one, so that a new
+    // source joins the group of its source. A set without a group gets a name from the canonical links of its sources,
+    // so that the same set has the same name in each answer.
+    const sets = new Map<string, Found[]>();
+    for (const item of readable) {
+      if (!joined.has(item.capture.snapshot.id)) continue;
+      const root = rootOf(item.capture.snapshot.id);
+      sets.set(root, [...(sets.get(root) ?? []), item]);
+    }
+    for (const members of sets.values()) {
+      const known = members.map(knownOf).find((group) => group !== undefined);
+      const links = members.map(({ capture }) => capture.snapshot.canonicalUrl).sort().join('\n');
+      const name = known ?? `dep_${createHash('sha256').update(links, 'utf8').digest('hex').slice(0, 24)}`;
+      // A source keeps the group of its adapter and the group that an earlier answer of the branch stated.
+      for (const { capture } of members) {
+        if (capture.snapshot.independenceGroup !== undefined || groups.has(capture.snapshot.id)) continue;
+        groups.set(capture.snapshot.id, name);
+        grouped.add(capture.snapshot.id);
+      }
+    }
+  };
+
+  /**
+   * The capture of a result with the independence group of its source: the group of its adapter, or the group that a
+   * judgment of dependence stated. The group changes no identifier of a source.
+   */
+  const captureOf = (item: Found): SourceCapture => {
+    const group = groups.get(item.capture.snapshot.id);
+    const { result } = item;
+    return group === undefined
+      ? item.capture
+      : {
+          snapshot: excerptSnapshotOf(
+            result,
+            { runId: run.id, retrievedAt: result.retrievedAt, provider: result.provider, independenceGroup: group },
+            { provider: result.provider, operation: 'search' },
+          ),
+          content: result.snippet,
+        };
+  };
 
   const search = async (planned: PlannedQuery, index: number): Promise<void> => {
     // The research of the run stopped. The queries that did not start make no call.
@@ -492,11 +630,12 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     const items = foundOf(outcome, run.id);
     // A search that found no source records nothing.
     if (items.length === 0) return;
-    await judgeSources(items);
+    // The relevance of the sources and the groups of their dependence are two calls that start together.
+    await Promise.all([judgeSources(items), groupSources(items)]);
     // The batch of the query states its sources in the rank of the branch. A repetition of another answer is a
     // repetition here too.
     for (const item of items) if (item.repeated) repeated.add(item.capture.snapshot.id);
-    const sources = orderSources(items.map((item) => item.capture));
+    const sources = orderSources(items.map(captureOf));
     const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
     foundSources.push(...sources);
     try {
@@ -646,6 +785,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     accepted,
     review,
     judged: judged.size,
+    // The sources whose independence group comes from a judgment of dependence, and the pairs that no one judged.
+    grouped: grouped.size,
+    dependence: { ...dependence },
     // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
