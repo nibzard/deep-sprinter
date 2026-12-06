@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import pg from 'pg';
-import { migrate, PostgresStore } from '../../src/persistence/index';
+import { migrate, openPool, PostgresStore } from '../../src/persistence/index';
 import type { ResearchDossier } from '../../src/research/evidence/index';
 import { FIXTURE_TIME_MS, loadFixtureSet, usageSummaryOf } from '../../src/providers/index';
 import { isTerminalStatus } from '../../src/research/runs/index';
@@ -125,7 +124,7 @@ async function generate(options: Options): Promise<void> {
 
   // A fixed name gives one cleanup block for this operation, and it replaces a cluster that an interrupted replay left.
   const database = await createPrivateDatabase({ suffix: 'modegolden' });
-  const pool = new pg.Pool({ connectionString: database.url });
+  const pool = openPool(database.url);
   try {
     // The clock of the replay is the clock of the worker. The coordinator, the adapters and the services of the worker
     // read it, so each time in the files of a replay comes from it.

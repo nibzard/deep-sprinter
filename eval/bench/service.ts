@@ -9,9 +9,8 @@
  * file appears, or at SIGINT or SIGTERM. On each path it closes the worker and removes its database.
  */
 import { existsSync, writeFileSync } from 'node:fs';
-import pg from 'pg';
 import { createApiHandler } from '../../src/api/index';
-import { migrate } from '../../src/persistence/index';
+import { migrate, openPool } from '../../src/persistence/index';
 import { startWorker, type WorkerLog } from '../../src/worker/index';
 import { createPrivateDatabase } from '../../spikes/absurd-coordinator/testing/pg';
 import { registerProcessCleanup, resourcePrefix } from '../../spikes/absurd-coordinator/testing/resources';
@@ -47,7 +46,7 @@ async function main(): Promise<void> {
   registerProcessCleanup(argument('--owner') ?? resourcePrefix());
   const database = await createPrivateDatabase({ suffix: SUFFIX });
   try {
-    const pool = new pg.Pool({ connectionString: database.url });
+    const pool = openPool(database.url);
     try {
       await migrate(pool);
       // The worker serves the fixture set of modegolden. A prompt that is one of its questions gives a run with

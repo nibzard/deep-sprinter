@@ -4,6 +4,7 @@ export { GuardedValueError, refuseSecrets } from './guards';
 export { runMigrations } from './migrate';
 export { migrate, readMigrations, type AppliedMigration, type Migration, type MigrationReport } from './runner';
 export { SOURCE_CONTENT_MAX_BYTES } from './postgres/evidence';
+export { openPool } from './postgres/pool';
 export { PostgresStore } from './postgres/store';
 export { PostgresRunStore, isLockTimeout, wakeEventName, type PostgresRunStoreOptions } from './postgres/service-store';
 export type {

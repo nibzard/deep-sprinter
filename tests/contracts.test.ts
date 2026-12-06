@@ -172,9 +172,12 @@ describe('contracts and module boundaries', () => {
     }
     expect(missing).toEqual([]);
     // The two packages of the run time come as values into the entries, and they are not packages of development.
+    // The entries reach `pg` through the pool of the application, the one module that opens a connection.
     const imports: [file: string, name: string][] = [
-      ['src/persistence/migrate.ts', 'pg'],
-      ['src/worker/index.ts', 'pg'],
+      ['src/persistence/postgres/pool.ts', 'pg'],
+      ['src/persistence/index.ts', './postgres/pool'],
+      ['src/persistence/migrate.ts', './postgres/pool'],
+      ['src/worker/index.ts', '../persistence/index'],
       ['src/worker/jobs.ts', 'absurd-sdk'],
       ['src/worker/pools.ts', 'absurd-sdk'],
       ['src/worker/coordinator.ts', 'absurd-sdk'],

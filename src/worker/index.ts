@@ -1,6 +1,5 @@
 import { hostname } from 'node:os';
-import { Pool } from 'pg';
-import { PostgresRunStore, PostgresStore } from '../persistence/index';
+import { openPool, PostgresRunStore, PostgresStore } from '../persistence/index';
 import { createResearchService, identityOf, type ResearchOperations, type ResearchService, type RunLoop, type StoredTask } from '../service/index';
 import { WORKER_TASK_TYPES, type WorkerTaskType } from './keys';
 import { COORDINATOR_QUEUE, createCoordinatorHandler, type CoordinatorDependencies } from './coordinator';
@@ -150,7 +149,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
 
   // The pool opens no connection before the first statement. The providers come first, so that an adapter that
   // cannot start leaves no worker behind.
-  const pool = new Pool({ connectionString: databaseUrl, max: settings.poolSize });
+  const pool = openPool(databaseUrl, { max: settings.poolSize });
   pool.on('error', (error) => log.error('A connection of the worker pool ended with an error.', { error: error.message }));
   let providers: WorkerProviders;
   try {
@@ -242,7 +241,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   // its run in a connection of the shared pool, and it sends the heartbeat of its claim in that transaction. The writers
   // of the run can hold each other connection of the shared pool while they wait for that row: the heartbeat would wait
   // for them with no end. The pool opens a connection at its first statement.
-  const coordinatorPool = new Pool({ connectionString: databaseUrl, max: COORDINATOR_POOL_SIZE });
+  const coordinatorPool = openPool(databaseUrl, { max: COORDINATOR_POOL_SIZE });
   coordinatorPool.on('error', (error) => log.error('A connection of the pool of the coordinator ended with an error.', { error: error.message }));
   const endPools = async (): Promise<void> => {
     await Promise.all([pool.end(), coordinatorPool.end()]).catch(() => undefined);

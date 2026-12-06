@@ -1,6 +1,6 @@
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
 import type { RunCapabilities } from '../research/runs/index';
-import { PostgresRunStore, readMigrations } from '../persistence/index';
+import { openPool, PostgresRunStore, readMigrations } from '../persistence/index';
 import { createResearchService, identityOf, type DeploymentConfiguration, type ResearchService, type RunScheduling } from '../service/index';
 import { COORDINATOR_QUEUE } from '../worker/coordinator';
 import { TaskQueue } from '../worker/pools';
@@ -258,7 +258,7 @@ export async function startApi(options: ApiOptions = {}): Promise<ApiHandle> {
   const apiKey = variables[API_KEY_VARIABLE]?.trim() || null;
   const log = options.log ?? consoleLog(apiKey === null ? [] : [apiKey]);
 
-  const pool = new Pool({ connectionString: databaseUrl, max: options.poolSize ?? API_POOL_SIZE, connectionTimeoutMillis: CONNECT_MS });
+  const pool = openPool(databaseUrl, { max: options.poolSize ?? API_POOL_SIZE, connectionTimeoutMillis: CONNECT_MS });
   pool.on('error', (error) => log.error('A connection of the API pool ended with an error.', { error: error.message }));
   let queue: TaskQueue | null = null;
   try {

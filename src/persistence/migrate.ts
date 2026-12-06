@@ -1,12 +1,12 @@
-import { Pool } from 'pg';
 import { migrate, type MigrationReport } from './runner';
+import { openPool } from './postgres/pool';
 
 /** Connects to the database at `connectionString` and applies the migrations. The pool ends before the result returns. */
 export async function runMigrations(
   connectionString: string,
   log: (line: string) => void = (line) => console.log(line),
 ): Promise<MigrationReport> {
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000 });
+  const pool = openPool(connectionString, { connectionTimeoutMillis: 5_000 });
   try {
     const report = await migrate(pool);
     for (const { id, executionMs } of report.applied) log(`applied ${id} in ${executionMs} ms`);

@@ -129,7 +129,10 @@ export interface ResearchLoopOptions {
   checkClaims?: boolean;
 }
 
-/** The time at which the research of the run ends, in UTC milliseconds. */
+/**
+ * The time at which the research of the run ends, in UTC milliseconds. The limits of a run are instants on the clock of
+ * the process that made the run. The worker compares them with its own clock, so the hosts keep one time (spec.md §7.2).
+ */
 export const researchEndOf = (run: ResearchRun): number => Date.parse(run.createdAt) + run.configuration.limits.researchDeadlineMs;
 
 /** The time at which the wall clock of the run ends, in UTC milliseconds. */

@@ -496,6 +496,21 @@ describe('GET /v1/openapi.json', () => {
     expect(example).toBe(encodeCursor(run));
   });
 
+  test('documents the clock of the times of a run', () => {
+    const { schemas } = document.components;
+
+    for (const text of [
+      '## Times',
+      '`createdAt`, `updatedAt`, `deadlineAt` and `timings` of a run are on the clock of the service that made the run',
+      'Do not measure that time with the clock of the client',
+    ]) {
+      expect(document.info.description).toContain(text);
+    }
+    expect(schemas.ResearchRun.properties.createdAt.description).toContain('on the clock of the service');
+    expect(schemas.ResearchRun.properties.updatedAt.description).toContain('the last change of the status');
+    expect(schemas.RunTimings.description).toContain('the clock of the client is not part of it');
+  });
+
   test('documents authentication', () => {
     expect(document.security).toEqual([{ bearerAuth: [] }]);
     expect(document.components.securitySchemes?.bearerAuth).toEqual(expect.objectContaining({ type: 'http', scheme: 'bearer' }));

@@ -1,5 +1,5 @@
-import { Pool } from 'pg';
-import { PostgresRunStore, readMigrations } from '../persistence/index';
+import type { Pool } from 'pg';
+import { openPool, PostgresRunStore, readMigrations } from '../persistence/index';
 import { createResearchService, identityOf, type RetentionPolicy, type RetentionPurgeResult } from '../service/index';
 import { IdSchema } from '../service/validation/primitives';
 import { OPERATIONS_CONFIGURATION } from '../worker/settings';
@@ -55,7 +55,7 @@ const CONNECT_MS = 5_000;
 
 /** Opens the database of the runs and checks that each migration is applied. The caller ends the pool. */
 async function openDatabase(connectionString: string): Promise<Pool> {
-  const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: CONNECT_MS });
+  const pool = openPool(connectionString, { max: 1, connectionTimeoutMillis: CONNECT_MS });
   try {
     let applied: string[];
     try {
