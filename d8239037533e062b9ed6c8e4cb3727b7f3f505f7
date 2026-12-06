@@ -1,0 +1,17 @@
+# Context
+
+## Background
+An interactive session built this change in the main checkout on
+2026-12-05 at the word of the owner. The change stayed uncommitted.
+On 2026-12-06 the owner asked for a commit and a push of all open
+work, and this commit was made then.
+
+## Why This Way
+The pool, the contract, and the tests belong to one decision, so
+they are one commit. The research note is
+/notes/2026-12-05-the-clock-of-the-timeline-of-a-run.md.
+
+## Gotchas
+- Looper was stopped ("drained") when this commit was made.
+- The decision of the limits is in the learnings entry of the same
+  date; read it before a change of a time of a run.
