@@ -1,0 +1,7 @@
+# TODO
+
+- The web client does not follow the section "Times" of the API
+  contract yet. `Elapsed` in
+  `web/components/research/research-progress.tsx` measures a run in
+  progress on the clock of the browser. (From the learnings entry of
+  2026-12-05.)
