@@ -1,0 +1,31 @@
+# Context
+
+## Background
+On 2026-12-06 the owner asked for a copy of all uncommitted work on
+GitHub. Looper was stopped since 2026-12-05 08:36 UTC, and 13 of its
+task worktrees under /home/agent/.looper/deep-sprinter-49cacda9 held
+uncommitted changes. Two of them held only the files of Looper. Looper
+had already committed the work of eight worktrees to
+refs/looper-tasks, and those refs are local only. Three worktrees had
+no such commit.
+
+## Why This Way
+- A commit of incomplete work on main turned CI red on 2026-12-02.
+  See /notes/2026-12-02-deep-sprinter-looper-quota-closure-3.md.
+- One branch reaches each saved state. The tree of the branch equals
+  the tree of main, so CI does not run and main stays green.
+- The three snapshots used a temporary index. The worktrees keep their
+  state for the next start of Looper.
+
+## Gotchas
+- Looper does not know the three snapshot commits. They are not in
+  refs/looper-tasks.
+- The files of Looper (to-do.json, to-do.json.context/ and
+  to-do.schema.json) are not in the snapshots.
+- Delete the branch when the tasks are done or dropped.
+
+## Related
+- Branch backup/looper-2026-12-06.
+- Snapshots: T095 (learnings.md, one line), T032 (learnings.md, the
+  baseline section), and worktree task-79807b554f7810e0 (the scratch
+  files of the absurd-coordinator spike).
