@@ -35,6 +35,14 @@ Each test file uses a database that only it uses. The database name starts with 
 
 When `LOOPER_RESOURCE_CLEANUP_FILE` is set, the test adds one block to that file before it creates each resource. Each block checks ownership and passes when its resource is gone. The block for a database on a server that stays up runs `bun testing/drop-database.ts`. It needs Bun and no PostgreSQL client tool, so it also works on a machine that has only Docker. When that server stopped, the entry passes without output. When the server runs and the entry cannot drop the database, it prints the reason.
 
+Each test of `testing/pg.test.ts` gets its scratch directory from `withScratch` in `testing/scratch.ts`: `<prefix>_checks-<12 hexadecimal digits>` below `TMPDIR`. Three rules remove the directory. Each rule checks ownership first: the file `looper-resource-prefix` in the directory must have the resource prefix.
+
+1. The block `finally` of `withScratch` removes the directory when the body of the test ends.
+2. When Bun exits before the body of the test ends, that block does not run. A supervisor process, `testing/scratch-supervisor.ts`, removes the directory then, because its connection to the test process ends. The supervisor ignores SIGTERM and SIGINT: Bun sends SIGTERM at the limit of a test, and the body of the test can still get its turn.
+3. Before the directory exists, `withScratch` adds a block to the cleanup file of Looper. The block removes the directory when each process of the test died at once. It also ends a postmaster of a cluster that still runs from below the directory.
+
+The two last rules make the directory writable before they remove it. A test of a statement that fails leaves a directory that permits no removal when its block `finally` did not run. A failing removal in the block prints the reason, and the cleanup of Looper goes on. No rule of the scratch directory stops the processes of a cluster: the supervisor of the cluster does that.
+
 ## Protocol
 
 The tables with the prefix `spike_` hold the application state. `spike_runs` holds the status, the reconciliation cursor and the wake generation.
@@ -78,7 +86,7 @@ The run uses two queues: `spike_c_<run ID>` for the coordinator and `spike_w_<ru
 | Replay history | The checkpoint rows that each wake loads, for three coordinator styles. |
 | Absurd primitives | A task spawn shares the transaction of an application write. A rollback leaves no task. A repeated key returns the first task and ignores the new parameters. An event keeps the payload of its first emit. |
 
-`testing/pg.test.ts` has 25 tests. Nine cover the private database and 16 cover the throwaway cluster. The root command `bun run test` runs them also.
+`testing/pg.test.ts` has 28 tests. Nine cover the private database, 16 cover the throwaway cluster and three cover the scratch directory of a test. The root command `bun run test` runs them also.
 
 - `TEST_DATABASE_URL` names the server of the test. The test refuses a server on another host before it connects: in the URL, in the `host` parameter of the URL, and in `PGHOST`.
 - The test creates its database on the local server and drops it at the end. On PostgreSQL 15 and later, the helper sends `create database` with the strategy `wal_log`.
@@ -110,6 +118,12 @@ The throwaway cluster tests cover these cases.
 - With the default wait, a cluster that never accepts a connection gives its error when that wait passed. The test makes the clock of `Date.now` run 80 times as fast, so the wait takes one second.
 
 The first six tests of the throwaway cluster need the PostgreSQL server binaries of the machine, and `bun test` skips them without the binaries. The last ten tests use fake `initdb` and `postgres` programs, so they need no binaries. The test of the postmaster that ignores its fast shutdown waits `STOP_MS`. The time limit of the wait for the first connection is `READY_MS` (see the section "Private database"). The option `readyTimeoutMs` of `createPrivateDatabase` changes that limit for a test, for the server and for the cluster.
+
+The scratch directory tests cover these cases. They need no PostgreSQL server binaries.
+
+- When Bun exits before the body of a test ends, the supervisor of the scratch directory removes the directory, and the supervisor ends. A second process of Bun runs a test file with a test that never ends. The directory is still there while Bun runs after the limit of that test, so the supervisor does not act at that limit.
+- The supervisor removes only a directory with the marker of the operation. It keeps a directory that has no marker, and a directory with the marker of another operation. It also removes a directory in it that permits no removal.
+- The registered cleanup removes the scratch directory of an interrupted test only when the directory belongs to the operation. The block is in the cleanup file before the directory exists, and it passes when the directory is gone. It ends a postmaster that runs from below the directory. When the block cannot remove the directory, it reports the reason, and the cleanup goes on.
 
 The forced points are the values of `--hold POINT@N`. The process stops at the Nth pass of the point in that process. It writes a mark row and waits up to 8 seconds for the test.
 

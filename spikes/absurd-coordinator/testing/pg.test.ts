@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -14,8 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import pg from "pg";
 import {
   createDatabaseStatement,
@@ -29,6 +28,7 @@ import {
   type PrivateDatabaseOptions,
 } from "./pg";
 import { resourcePrefix, sh } from "./resources";
+import { withScratch } from "./scratch";
 
 const DROP_ENTRY = join(import.meta.dir, "drop-database.ts");
 /** A server for the checks: the cluster of this file, or the server of `TEST_DATABASE_URL`. */
@@ -105,16 +105,6 @@ async function withFastClock<T>(factor: number, run: (realNow: () => number) => 
   } finally {
     // Bun does not restore a spy at the end of a test.
     clock.mockRestore();
-  }
-}
-
-/** Gives `run` a new directory and removes it at the end. */
-async function withScratch(run: (dir: string) => Promise<void>): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), `${resourcePrefix()}_checks-`));
-  try {
-    await run(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -1271,5 +1261,238 @@ afterAll(() => {
         expect(readFileSync(join(dir, "looper-resource-prefix"), "utf8")).toBe("another-operation\n");
       }),
     );
+  }, SLOW);
+});
+
+/** The supervisor of a scratch directory of a test: `testing/scratch-supervisor.ts`. */
+const SCRATCH_SUPERVISOR = join(import.meta.dir, "scratch-supervisor.ts");
+/** The file that says that a directory belongs to an operation. Its content is the resource prefix. */
+const SCRATCH_MARKER = "looper-resource-prefix";
+
+/**
+ * A test file for a second process of Bun. Its first test makes a scratch directory and writes the path of that
+ * directory to `record`. Then the body of the test never ends: the limit of the test ends it. The body writes
+ * `finished` at its end.
+ */
+function fixtureThatScratches(record: string, finished: string): string {
+  return `
+import { test } from "bun:test";
+import { renameSync, writeFileSync } from "node:fs";
+import { withScratch } from ${JSON.stringify(join(import.meta.dir, "scratch.ts"))};
+
+test("the body of this test never ends", async () => {
+  await withScratch(async (dir) => {
+    writeFileSync(${JSON.stringify(`${record}.part`)}, dir);
+    renameSync(${JSON.stringify(`${record}.part`)}, ${JSON.stringify(record)});
+    try {
+      await new Promise(() => {});
+    } finally {
+      writeFileSync(${JSON.stringify(finished)}, "");
+    }
+  });
+}, 100);
+
+// The other tests of the file sleep for 2 seconds after the limit of the first test. Bun exits at their end.
+test("the other tests of the file", async () => {
+  await Bun.sleep(2000);
+});
+`;
+}
+
+/** Starts a second process of Bun on the test file `file`. The temporary directory of that process is under `scratch`. */
+function startSecondBunOn(scratch: string, file: string) {
+  const tmp = join(scratch, "tmp");
+  mkdirSync(tmp);
+  return Bun.spawn([process.execPath, "test", "--no-env-file", file], {
+    env: {
+      TMPDIR: tmp,
+      LOOPER_RESOURCE_PREFIX: resourcePrefix(),
+      LOOPER_RESOURCE_CLEANUP_FILE: join(scratch, "cleanup.sh"),
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+    stdin: "ignore",
+    timeout: 2 * SLOW,
+  });
+}
+
+/** Makes a directory with a file in it. `marker` is the content of its marker, or null when it has no marker. */
+function makeScratchDirectory(dir: string, marker: string | null): void {
+  mkdirSync(dir);
+  if (marker !== null) writeFileSync(join(dir, SCRATCH_MARKER), marker);
+  writeFileSync(join(dir, "file"), "");
+}
+
+describe("the scratch directory of a test", () => {
+  test("when Bun exits before the body of a test ends, the supervisor of the scratch directory removes the directory", async () => {
+    await withScratch(async (scratch) => {
+      const record = join(scratch, "scratch.path");
+      const finished = join(scratch, "finished");
+      const fixture = join(scratch, "limit.test.ts");
+      writeFileSync(fixture, fixtureThatScratches(record, finished));
+      const runner = startSecondBunOn(scratch, fixture);
+      const output = new Response(runner.stderr).text();
+      let exited = false;
+      const ended = runner.exited.then((code) => {
+        exited = true;
+        return code;
+      });
+      try {
+        let deadline = Date.now() + SLOW;
+        while (!existsSync(record) && !exited && Date.now() < deadline) await Bun.sleep(25);
+        // The file made its scratch directory, and Bun still runs.
+        expect([exited, existsSync(record)]).toEqual([false, true]);
+        const dir = readFileSync(record, "utf8");
+        // The limit of the first test (100 ms) ended one second after the record, so Bun sent SIGTERM to the
+        // supervisor. The directory is still there: the body of the test can still get its turn, so the supervisor
+        // waits for the end of Bun.
+        await Bun.sleep(1_000);
+        expect([exited, existsSync(dir)]).toEqual([false, true]);
+        // Bun exited before the body of the first test ended. So the block `finally` of that test did not run.
+        const [code, text] = await Promise.all([ended, output]);
+        expect([code, existsSync(finished)]).toEqual([1, false]);
+        expect(text).toContain("(fail) the body of this test never ends");
+        expect(text).toContain("this test timed out after 100ms");
+        // The supervisor removed the directory when its connection to Bun ended. Then the supervisor ended.
+        deadline = Date.now() + SLOW;
+        while ((existsSync(dir) || processesWith(dir).length > 0) && Date.now() < deadline) await Bun.sleep(25);
+        expect([existsSync(dir), processesWith(dir)]).toEqual([false, []]);
+      } finally {
+        if (!exited) runner.kill(9);
+        await ended;
+      }
+    });
+  }, 2 * SLOW);
+
+  test("the supervisor of a scratch directory removes only a directory with the marker of the operation, and it removes a directory in it that permits no removal", async () => {
+    const prefix = resourcePrefix();
+    await withScratch(async (scratch) => {
+      const dir = join(scratch, "case");
+      // The supervisor without a connection to a test process acts at once.
+      const supervisor = async () => {
+        const proc = Bun.spawn([process.execPath, SCRATCH_SUPERVISOR, dir, prefix], {
+          stdout: "ignore",
+          stderr: "pipe",
+          stdin: "ignore",
+        });
+        const [output, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+        return { code, output };
+      };
+
+      // The directory belongs to this operation: the supervisor removes it, and it prints nothing.
+      makeScratchDirectory(dir, `${prefix}\n`);
+      expect(await supervisor()).toEqual({ code: 0, output: "" });
+      expect(existsSync(dir)).toBe(false);
+      // The directory is gone: the supervisor passes.
+      expect(await supervisor()).toEqual({ code: 0, output: "" });
+      // The marker names another operation: the directory stays.
+      makeScratchDirectory(dir, "another-operation\n");
+      expect(await supervisor()).toEqual({ code: 0, output: "" });
+      expect(existsSync(join(dir, "file"))).toBe(true);
+      // The directory has no marker: it stays.
+      rmSync(join(dir, SCRATCH_MARKER));
+      expect(await supervisor()).toEqual({ code: 0, output: "" });
+      expect(existsSync(join(dir, "file"))).toBe(true);
+
+      // The directory belongs to this operation, and a directory in it permits no removal. A test of a statement that
+      // fails makes such a directory, and its block `finally` restores the right of removal. That block did not run
+      // when Bun exited first.
+      rmSync(dir, { recursive: true, force: true });
+      makeScratchDirectory(dir, `${prefix}\n`);
+      mkdirSync(join(dir, "stuck"));
+      writeFileSync(join(dir, "stuck", "file"), "");
+      chmodSync(join(dir, "stuck"), 0o500);
+      try {
+        expect(await supervisor()).toEqual({ code: 0, output: "" });
+        expect(existsSync(dir)).toBe(false);
+      } finally {
+        // The supervisor can have kept the directory. The end of the test must be able to remove it.
+        if (existsSync(dir)) chmodSync(join(dir, "stuck"), 0o700);
+      }
+    });
+  }, SLOW);
+
+  test("the registered cleanup removes the scratch directory of an interrupted test only when the directory belongs to the operation", async () => {
+    await withScratch((scratch) => {
+      const file = join(scratch, "looper-cleanup.sh");
+      const tmp = join(scratch, "tmp");
+      mkdirSync(tmp);
+      return withEnvironment({ LOOPER_RESOURCE_CLEANUP_FILE: file, TMPDIR: tmp }, async () => {
+        let dir = "";
+        await withScratch(async (made) => {
+          dir = made;
+          // The cleanup file of Looper has the block while the directory exists.
+          expect(await Bun.file(file).text()).toContain(`# BEGIN ${basename(dir)}`);
+        });
+        // The block `finally` removed the directory before `withScratch` ended.
+        expect(existsSync(dir)).toBe(false);
+        // Looper sources the file under `set -e`. `path` replaces the PATH of the block.
+        const source = async (path = process.env.PATH) => {
+          const proc = Bun.spawn(["bash", "-e", "-c", '. "$1"', "bash", file], {
+            env: { ...process.env, PATH: path },
+            stdout: "pipe",
+            stderr: "pipe",
+            stdin: "ignore",
+          });
+          const [output, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+          return { code, output };
+        };
+
+        // The block must pass when its resource is gone.
+        expect(await source()).toEqual({ code: 0, output: "" });
+        // The directory belongs to this operation: the block removes it.
+        makeScratchDirectory(dir, `${resourcePrefix()}\n`);
+        expect(await source()).toEqual({ code: 0, output: "" });
+        expect(existsSync(dir)).toBe(false);
+        // The marker names another operation: the directory stays.
+        makeScratchDirectory(dir, "another-operation\n");
+        expect(await source()).toEqual({ code: 0, output: "" });
+        expect(existsSync(join(dir, "file"))).toBe(true);
+        // The directory has no marker: it stays.
+        rmSync(join(dir, SCRATCH_MARKER));
+        expect(await source()).toEqual({ code: 0, output: "" });
+        expect(existsSync(join(dir, "file"))).toBe(true);
+
+        // A directory in it permits no removal, as when Bun exited before the block `finally` of a test ran: the block
+        // makes the directory writable and removes it.
+        rmSync(dir, { recursive: true, force: true });
+        makeScratchDirectory(dir, `${resourcePrefix()}\n`);
+        mkdirSync(join(dir, "stuck"));
+        writeFileSync(join(dir, "stuck", "file"), "");
+        chmodSync(join(dir, "stuck"), 0o500);
+        expect(await source()).toEqual({ code: 0, output: "" });
+        expect(existsSync(dir)).toBe(false);
+
+        // The block cannot remove the directory. It reports that, and the cleanup of Looper goes on: a failure under
+        // `set -e` would stop the cleanup of the resources that follow.
+        makeScratchDirectory(dir, `${resourcePrefix()}\n`);
+        const bin = join(scratch, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "rm"), '#!/bin/sh\necho "rm: the test made rm fail" >&2\nexit 1\n', { mode: 0o755 });
+        const failed = await source(`${bin}:${process.env.PATH}`);
+        expect([failed.code, failed.output]).toEqual([
+          0,
+          `rm: the test made rm fail\ncannot remove the scratch directory ${dir}\n`,
+        ]);
+        expect(existsSync(dir)).toBe(true);
+        rmSync(dir, { recursive: true, force: true });
+
+        // A postmaster of a cluster runs from the directory, as it can when each process of Bun died at once. The
+        // block ends it, then it removes the directory.
+        rmSync(dir, { recursive: true, force: true });
+        makeScratchDirectory(dir, `${resourcePrefix()}\n`);
+        const postmaster = spawn("sleep", ["60"], { argv0: join(dir, `${resourcePrefix()}_fake-pg/data`), stdio: "ignore" });
+        const postmasterEnded = new Promise<void>((resolve) => postmaster.once("exit", () => resolve()));
+        try {
+          await once(postmaster, "spawn");
+          expect(await source()).toEqual({ code: 0, output: "" });
+          // The limit of the test ends the wait when the block did not end the postmaster: it sleeps for 60 seconds.
+          await postmasterEnded;
+          expect(existsSync(dir)).toBe(false);
+        } finally {
+          postmaster.kill("SIGKILL");
+        }
+      });
+    });
   }, SLOW);
 });
