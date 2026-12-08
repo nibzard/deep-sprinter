@@ -63,7 +63,9 @@ const INSIDE = String.raw`(?:[^.!?]|\.(?=\S)|\.(?=\s+\p{Ll})|${ABBREVIATION}\.)`
 // follows and that no lowercase letter follows. A text with no such end at the end of a line is a sentence also.
 const SENTENCE = new RegExp(String.raw`${INSIDE}*(?<!${ABBREVIATION})[.!?]["')\]]?(?=\s+(?!\p{Ll})|$)|${INSIDE}+$`, 'gu');
 const LEADING_JUNK = /^[\s,;:–—-]+/;
-const CONNECTIVE = /^(?:and|or|but|while|whereas|which|so|yet|though|although|because|since|as)[ \t]+/i;
+// `as` is a conjunction only when no preposition follows it: `as of 2026` and `as in 2019` are parts of a statement.
+const CONNECTIVE =
+  /^(?:and|or|but|while|whereas|which|so|yet|though|although|because|since|as(?![ \t]+(?:of|in|at|from|to|per|with|for|against|between|among|if|regards?|compared|opposed)\b))[ \t]+/i;
 const HAS_CONTENT = /[\p{L}\p{N}]/u;
 const LIST_ITEM = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/;
 // A line in emphasis, as `**Key finding:**`, opens no sentence.
@@ -290,13 +292,14 @@ export function extractStatements(text: string, dossier: ResearchDossier): Locat
       const rest = before.slice(boundary);
       const trimmed = rest.trimStart();
       const plain = trimmed.replace(LEADING_JUNK, '');
-      // A statement that follows another in the same sentence starts with its conjunction, as ", while revenue fell".
-      const stripped = plain.replace(CONNECTIVE, '');
-      const body = stripped.trim();
       // The statement opens a sentence, and its sentence can leave the line: it starts the content of the line, or it
       // follows the citations of the statement before it and the end of that sentence. After a sentence with no
       // citation, a removal can leave the start of a line, as a name that ends in `Inc.`. There the statement stays.
       const opens = position === 0 ? boundary === 0 : FULL_SENTENCE_END.test(before.slice(0, boundary).trimEnd());
+      // A statement that follows another in the same sentence starts with its conjunction, as ", while revenue fell".
+      // A statement that opens its sentence keeps its first word: "As of late 2026, ..." states its time in it.
+      const stripped = opens ? plain : plain.replace(CONNECTIVE, '');
+      const body = stripped.trim();
       // A line break cuts the sentence of the statement: the text of the line before completes it. The hedge and the
       // removal stay on the line of the citations.
       const opening = position === 0 && boundary === 0 && HAS_CONTENT.test(body) ? openingOf(lines, inCode, index) : undefined;

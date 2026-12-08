@@ -321,6 +321,35 @@ describe('the statements of a draft: acceptance 1', () => {
     ]);
   });
 
+  test('a statement that opens its sentence keeps its first word, and "as" before a preposition is no conjunction: a hedge comes before "As of late 2026"', () => {
+    const text = [
+      '## Executive summary', '',
+      'As of late 2026, the toll is $9.75 [S1].',
+      'The toll is $9.75 [S1] as of 2026 [S2].',
+      'While the toll rose, the fee stayed [S3].',
+      '', '## Direct answer', '',
+      'The toll is $9.75 [S1].',
+    ].join('\n');
+    const found = extractStatements(text, dossierOf());
+    expect(found.map(({ statement }) => [statement.text, statement.citations])).toEqual([
+      ['As of late 2026, the toll is $9.75', ['S1']],
+      ['The toll is $9.75', ['S1']],
+      ['as of 2026', ['S2']],
+      // The statement of the direct answer is the second statement again: one claim with two lines.
+      ['While the toll rose, the fee stayed', ['S3']],
+    ]);
+    const { text: patched, unsupported } = patchClaims(text, found, () => 'unsupported', dossierOf());
+    expect(patched).toBe([
+      '## Executive summary', '',
+      `${HEDGE_UNSUPPORTED}As of late 2026, the toll is $9.75 [S1].`,
+      `${HEDGE_UNSUPPORTED}The toll is $9.75 [S1] ${HEDGE_UNSUPPORTED}as of 2026 [S2].`,
+      `${HEDGE_UNSUPPORTED}While the toll rose, the fee stayed [S3].`,
+      '', '## Direct answer', '',
+      `${HEDGE_UNSUPPORTED}The toll is $9.75 [S1].`,
+    ].join('\n'));
+    expect(unsupported.map(({ text: statement }) => statement)).toEqual(found.map(({ statement }) => statement.text));
+  });
+
   test('the citations of a phrase that names its source belong to the statement after them, and a citation inside a statement does not cut it', () => {
     const text = [
       '## Executive summary', '',
