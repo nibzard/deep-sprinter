@@ -224,12 +224,15 @@ function editBody(rest: string, completion: DraftCompletion): ReportResult<Edite
 }
 
 /**
- * The line of a source in the source list: the citation identifier, the title and the captured URL as a link. A URL
- * that is not a safe link stays out of the report, and a source without a title shows its link or its identifier.
+ * The line of a source in the source list: the citation identifier, the title and the link of its page as a link. The
+ * link of a page is its canonical link, which has no parameter that tracks a reader; a source that states none has its
+ * captured URL as its link. A URL that is not a safe link stays out of the report, and a source without a title shows
+ * its link or its identifier.
  */
 function sourceLine(source: ReportSource): string {
-  const linkable = AUTOLINK_URL.test(source.url);
-  const link = linkable ? `<${source.url}>` : '';
+  const url = source.canonicalUrl ?? source.url;
+  const linkable = AUTOLINK_URL.test(url);
+  const link = linkable ? `<${url}>` : '';
   const title = escapeInline(source.title) || (linkable ? '' : `Source ${source.citationId}`);
   return `- ${source.citationId}: ${[title, link].filter((part) => part !== '').join(' ')}`;
 }

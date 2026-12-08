@@ -6,14 +6,18 @@ import { escapeInline } from './markdown';
 import type { NewArtifactIdentity, ReportArtifact, ReportDraft, ReportFrame, ReportResult, ReportSource } from './types';
 import { citationVerification, withVerification } from './verification';
 
-/** The citation index of a fallback report: `S1`, `S2` and so on, in the order in which the research captured the sources. */
+/**
+ * The citation index of a report: one source for each page that the research captured, in the order of the identifiers
+ * of the index of the dossier. The source of a page is its first capture. The index of the dossier decides the
+ * identifiers (`citationIndexFor`), so a dossier that an older build froze keeps the identifiers that its draft cites.
+ */
 export function sourcesFromDossier(dossier: ResearchDossier): ReportSource[] {
-  return dossier.sources.map((source, index) => ({
-    citationId: `S${index + 1}`,
-    sourceId: source.id,
-    title: source.title,
-    url: source.url,
-  }));
+  const pages = new Map<string, ReportSource>();
+  for (const { citationId, sourceId, title, url, canonicalUrl } of dossier.citations) {
+    if (pages.has(citationId)) continue;
+    pages.set(citationId, { citationId, sourceId, title, url, ...(canonicalUrl === undefined ? {} : { canonicalUrl }) });
+  }
+  return [...pages.values()];
 }
 
 interface SourcedClaim {
@@ -25,7 +29,7 @@ interface SourcedClaim {
 /** A link of a claim that the citation index resolves: the passage and the citation of the source that captured it. */
 export interface ClaimEvidence {
   readonly passageId: Id;
-  /** The identifier of the source of the passage in the index of the dossier, such as `S1`. */
+  /** The identifier of the page of the passage in the index of the dossier, such as `S1`. */
   readonly citation: string;
 }
 
@@ -37,11 +41,12 @@ export interface ClaimLinks {
 
 /**
  * The links of each claim that name a passage of a source of the citation index (spec.md §6). The identifiers are
- * those of the index of the dossier: `S1` is its first source. A claim without such a link has no entry. The fallback
- * report and the context of the writer read the same rule.
+ * those of the index of the dossier: `S1` is its first page. A passage of each capture of a page gives the identifier
+ * of that page. A claim without such a link has no entry. The fallback report and the context of the writer read the
+ * same rule.
  */
 export function claimLinksByClaim(dossier: ResearchDossier): ReadonlyMap<Id, ClaimLinks> {
-  const citationOfSource = new Map(sourcesFromDossier(dossier).map((source) => [source.sourceId, source.citationId]));
+  const citationOfSource = new Map(dossier.citations.map((citation) => [citation.sourceId, citation.citationId]));
   const sourceOfPassage = new Map(dossier.passages.map((passage) => [passage.id, passage.sourceId]));
   const links = new Map<string, { supports: ClaimEvidence[]; contradicts: ClaimEvidence[] }>();
   for (const link of dossier.links) {

@@ -1323,7 +1323,8 @@ describe('the tables and the keys', () => {
     await save(ledger);
     expect(await fresh.evidence.listSources(id)).toEqual([...ledger.sources]);
     expect(sameContent(await loadedLedger(id), ledger)).toBe(true);
-    // The citation identifiers of a frozen dossier follow the stored order of the sources.
+    // The citation identifiers of a frozen dossier follow the pages of the sources in their stored order. The sources
+    // `src-b` and `src-d` are two captures of one page, so they have one identifier.
     const frozen = freezeDossier(await loadedLedger(id), { frozenAt: AT, stopReason: 'sufficient' });
     if (!frozen.success) throw new Error(frozen.error.message);
     await save(frozen.ledger, frozen.events);
@@ -1331,7 +1332,7 @@ describe('the tables and the keys', () => {
       ['S1', 'src-b'],
       ['S2', 'src-a'],
       ['S3', 'src-c'],
-      ['S4', 'src-d'],
+      ['S1', 'src-d'],
     ];
     expect(frozen.dossier.citations?.map((item) => [item.citationId, item.sourceId])).toEqual(citations);
     expect((await loadedLedger(id)).dossier?.citations?.map((item) => [item.citationId, item.sourceId])).toEqual(citations);

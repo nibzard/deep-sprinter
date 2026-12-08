@@ -56,7 +56,7 @@ export type OmittedGroup = (typeof OMITTED_GROUPS)[number];
 
 /** A passage of a captured source, with the identifier that a report cites for it. */
 export interface WriterEvidence {
-  /** `S1`, `S2`…: the identifier of the source of the passage in the citation index of the dossier. */
+  /** `S1`, `S2`…: the identifier of the page of the passage in the citation index of the dossier. */
   readonly citation: string;
   readonly passage: EvidencePassage;
 }
@@ -115,7 +115,7 @@ export interface WriterContext {
   /** The number of items of each part that do not fit the budget of the context. */
   readonly omitted: Readonly<Record<OmittedGroup, number>>;
   /**
-   * The citation index of the context: each source that the context cites, in the order of the index of the dossier.
+   * The citation index of the context: each page that the context cites, in the order of the index of the dossier.
    * The identifiers are those of `sourcesFromDossier(dossier)`. The index of the context can be a subset of that index,
    * and each identifier of the subset is the identifier of the index of the dossier.
    */
@@ -221,7 +221,8 @@ type Candidate = Omit<WriterFinding, 'rank'> & { readonly size: number };
 export function writerContextOf(dossier: ResearchDossier, mode: ResearchMode = 'deep', contextTokens: number = WRITER_CONTEXT_TOKENS[mode]): WriterContext {
   const budget = contextTokens * CHARACTERS_PER_TOKEN;
   const index = sourcesFromDossier(dossier);
-  const citationOfSource = new Map(index.map((source) => [source.sourceId, source.citationId]));
+  // Each capture of a page gives the identifier of the page.
+  const citationOfSource = new Map(dossier.citations.map((citation) => [citation.sourceId, citation.citationId]));
   const passageOf = new Map(dossier.passages.map((passage) => [passage.id, passage]));
   const linksOf = claimLinksByClaim(dossier);
   const withPassages = (links: readonly ClaimEvidence[]): WriterEvidence[] =>

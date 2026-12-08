@@ -149,7 +149,10 @@ export interface ReportSource {
   readonly citationId: string;
   readonly sourceId: Id;
   readonly title: string;
+  /** The link that the provider captured. */
   readonly url: string;
+  /** The link that identifies the page of the source. A source of a dossier that an older build froze has no such member. */
+  readonly canonicalUrl?: string;
 }
 
 /**

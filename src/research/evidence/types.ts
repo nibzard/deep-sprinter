@@ -244,11 +244,14 @@ export interface UnresolvedItem {
 
 /** One source of the citation index of a frozen dossier: the identifier that a report cites, and the source that it resolves to (spec.md §6). */
 export interface Citation {
-  /** `S` and a number without a leading zero, such as `S1`. */
+  /** `S` and a number without a leading zero, such as `S1`. Each capture of one page has the identifier of the page. */
   citationId: string;
   sourceId: Id;
   title: string;
+  /** The link that the provider captured. */
   url: string;
+  /** The link that identifies the page of the source. Each capture of one page has the same. A dossier that an older build froze has no such member. */
+  canonicalUrl?: string;
 }
 
 /** The `FrozenEvidenceSnapshot` of a run: the complete immutable record that freeze captures (spec.md §6). */
@@ -271,7 +274,12 @@ export interface ResearchDossier {
   coverage: readonly CoverageEntry[];
   /** The verdicts at the freeze. The freeze sets it on each dossier that it makes. */
   verdicts: readonly Verdict[];
-  /** The citation index: `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`. The freeze sets it on each dossier that it makes. */
+  /**
+   * The citation index: `citations[i]` names `sources[i]`. A source is one capture of a page, and each capture of one
+   * page has the identifier of the page: `S` and the position of the first capture of that page in `sources`, plus one.
+   * The freeze sets it on each dossier that it makes. A dossier that an older build froze keeps the index that it has,
+   * because a report of that time cites that index.
+   */
   citations: readonly Citation[];
   stopReason: DossierStopReason;
 }

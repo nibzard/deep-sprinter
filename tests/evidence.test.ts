@@ -2997,8 +2997,8 @@ describe('freeze: acceptance 8', () => {
       coverage: [{ requiredQuestionId: 'q_toll', state: 'covered', claimIds: ['claim-1'] }],
       verdicts: [],
       citations: [
-        { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL },
-        { citationId: 'S2', sourceId: 'src_news', title: 'Bay News: the toll in 2026', url: NEWS_URL },
+        { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL, canonicalUrl: DISTRICT_URL },
+        { citationId: 'S2', sourceId: 'src_news', title: 'Bay News: the toll in 2026', url: NEWS_URL, canonicalUrl: NEWS_URL },
       ],
       stopReason: 'sufficient',
     });
@@ -3104,7 +3104,9 @@ describe('freeze: acceptance 8', () => {
     if (!result.success) throw new Error(result.error.message);
     expect(result.dossier.claims[0]).toMatchObject({ contradictionGroupIds: [] });
     expect(result.dossier.contradictionGroups).toEqual([]);
-    expect(result.dossier.citations).toEqual([{ citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL }]);
+    expect(result.dossier.citations).toEqual([
+      { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL, canonicalUrl: DISTRICT_URL },
+    ]);
   });
 });
 
@@ -3120,9 +3122,9 @@ describe('citations: acceptance 9', () => {
   test('the citation index numbers the sources from 1 in their order, and no code can change the result', () => {
     const index = citationIndexFor(snapshots);
     expect(index).toEqual([
-      { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL },
-      { citationId: 'S2', sourceId: 'src_news', title: 'Bay News: the toll in 2026', url: NEWS_URL },
-      { citationId: 'S3', sourceId: 'src_forum', title: 'Bridge fans forum', url: FORUM_URL },
+      { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT_URL, canonicalUrl: DISTRICT_URL },
+      { citationId: 'S2', sourceId: 'src_news', title: 'Bay News: the toll in 2026', url: NEWS_URL, canonicalUrl: NEWS_URL },
+      { citationId: 'S3', sourceId: 'src_forum', title: 'Bridge fans forum', url: FORUM_URL, canonicalUrl: FORUM_URL },
     ]);
     expect(citationIndexFor([])).toEqual([]);
     expect(Object.isFrozen(index)).toBe(true);
@@ -3137,18 +3139,18 @@ describe('citations: acceptance 9', () => {
       ['S2', 'src_district'],
       ['S3', 'src_news'],
     ]);
-    // The link of a citation is the captured link, and not the canonical link.
+    // The link of a citation is the captured link, and not the canonical link. The citation states both.
     const tracked = { ...snapshots[0]!, url: `${DISTRICT_URL}?utm_source=search`, canonicalUrl: DISTRICT_URL };
     expect(citationIndexFor([tracked])).toEqual([
-      { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: `${DISTRICT_URL}?utm_source=search` },
+      { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: `${DISTRICT_URL}?utm_source=search`, canonicalUrl: DISTRICT_URL },
     ]);
   });
 
-  test('two sources with one canonical URL and another content hash are two sources with two identifiers', () => {
+  test('two sources with one canonical URL and another content hash are two sources with one identifier: the number of their page', () => {
     const again = { ...snapshots[0]!, id: 'src_district_again', contentHash: 'hash-changed', title: 'A later capture' };
     expect(pairs(citationIndexFor([again, snapshots[0]!]))).toEqual([
       ['S1', 'src_district_again'],
-      ['S2', 'src_district'],
+      ['S1', 'src_district'],
     ]);
     const ledger = commit(newLedger(), {
       id: 'batch_1',
@@ -3162,7 +3164,18 @@ describe('citations: acceptance 9', () => {
     expect(ledger.sources.map((source) => source.id)).toEqual(['src_district_again', 'src_district']);
     expect(pairs(citationsOf(ledger))).toEqual([
       ['S1', 'src_district_again'],
-      ['S2', 'src_district'],
+      ['S1', 'src_district'],
+    ]);
+  });
+
+  test('a page has the number of its first capture, and the pages after it take the next numbers', () => {
+    const again = { ...snapshots[0]!, id: 'src_district_again', contentHash: 'hash-changed', title: 'A later capture' };
+    // The district page comes back after the newspaper, so it keeps its number and the forum page takes the next one.
+    expect(pairs(citationIndexFor([snapshots[0]!, snapshots[1]!, again, snapshots[2]!]))).toEqual([
+      ['S1', 'src_district'],
+      ['S2', 'src_news'],
+      ['S1', 'src_district_again'],
+      ['S3', 'src_forum'],
     ]);
   });
 
@@ -3184,9 +3197,10 @@ describe('citations: acceptance 9', () => {
       const citations = citationsOf(ledger);
       expect(citations.map((citation) => citation.citationId)).toEqual(expected);
       for (const citation of citations) expect(citation.citationId).toMatch(/^S[1-9]\d*$/);
-      // The n-th citation has the identifier of the n-th source, and the title and the captured link of that source.
+      // The n-th citation has the identifier of the n-th source, and the title, the captured link and the canonical link
+      // of that source.
       expect(citations).toEqual(
-        ledger.sources.map((source, index) => ({ citationId: `S${index + 1}`, sourceId: source.id, title: source.title, url: source.url })),
+        ledger.sources.map((source, index) => ({ citationId: `S${index + 1}`, sourceId: source.id, title: source.title, url: source.url, canonicalUrl: source.canonicalUrl })),
       );
       // The source with the tracked link is the fourth source of the first ledger and the eighth of the second.
       expect(citations.find((citation) => citation.sourceId === 'src_3')).toEqual({
@@ -3194,6 +3208,7 @@ describe('citations: acceptance 9', () => {
         sourceId: 'src_3',
         title: 'Source 3',
         url: 'https://host03.org/toll?ref=search',
+        canonicalUrl: 'https://host03.org/toll',
       });
     }
     // The order of the batches decides the identifiers: the first ledger has `src_0` as `S1`, the second has `src_10`.

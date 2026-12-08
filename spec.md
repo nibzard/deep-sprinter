@@ -428,6 +428,8 @@ interface Citation {
   sourceId: Id;
   title: string;
   url: string;
+  // The link that identifies the page of the source. A dossier that an older build froze has no such member.
+  canonicalUrl?: string;
 }
 
 interface DerivedCalculation {
@@ -458,7 +460,8 @@ interface ResearchDossier {
   links: ClaimEvidenceLink[];
   contradictionGroups: ContradictionGroup[];
   sources: SourceSnapshot[];
-  // `citations[i]` has the identifier `S<i + 1>` and names `sources[i]`, in the order in which the run appended the sources.
+  // `citations[i]` names `sources[i]`, in the order in which the run appended the sources. Each capture of one page
+  // has the identifier of that page: `S` and the position of the first capture of the page, plus one.
   citations: Citation[];
   structuredTables?: StructuredTable[];
   derivedCalculations?: DerivedCalculation[];
@@ -473,6 +476,8 @@ interface ResearchDossier {
 Maintain append-only source snapshots and passage references. The UI and report must resolve references against immutable captured evidence rather than trusting model-authored URLs. Use a deterministic citation mapping such as `S1`, `S2`, … assigned to sources in the frozen dossier; the writer can emit `[S1]` and the renderer can map it to a human-readable hyperlink and bibliography. Validate each citation ID and its associated claim. A source may be present in the dossier without being cited in the final report.
 
 **Note 2026-11-28 (T011).** The sketches above now list the contradiction groups and the citation index of the evidence domain. `ResearchClaim` has `contradictionGroupIds`. `ResearchDossier` has `contradictionGroups` and `citations`. The offsets of `EvidencePassage` count Unicode code points. The types of the evidence domain are in `src/research/evidence/types.ts`.
+
+**Note 2026-12-08.** A source of the ledger is one capture of a page. A search can capture one page two times with two excerpts, so the ledger keeps two sources for that page. Before this date, each capture had its own identifier. Then a report listed one page two times, and the checks of a statement that cited one capture did not read the passage of the other capture. Now the citation index gives one identifier to each page: `citations[i]` names `sources[i]` and has the identifier of the page of that source, which is `S` and the position of the first capture of the page, plus one. `Citation` has `canonicalUrl`. A report, the context of the writer and the checks of the claims read one page as one source, and a statement that cites a page reads the passages of each capture of that page. The canonical link of a source is its captured link without an empty fragment and without a parameter that tracks a click or a reader (`utm_*`, `fbclid`, `email_hash` and such). The source list of a report states the canonical link of a page. A dossier that froze before this date keeps the index that it has, because a report of that time cites that index. The count `sourcesExamined` of a run counts the pages and not the captures.
 
 ### 6.1 Finding payload contract
 

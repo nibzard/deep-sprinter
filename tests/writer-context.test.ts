@@ -747,7 +747,7 @@ describe('the citation index of the context: acceptance 3', () => {
       context.sources.map(({ sourceId }) => {
         const source = dossier.sources.find((item) => item.id === sourceId) as SourceSnapshot;
         const citation = dossier.citations.find((item) => item.sourceId === sourceId) as { citationId: string };
-        return { citationId: citation.citationId, sourceId, title: source.title, url: source.url };
+        return { citationId: citation.citationId, sourceId, title: source.title, url: source.url, canonicalUrl: source.canonicalUrl };
       }),
     );
   });
@@ -794,6 +794,58 @@ describe('the citation index of the context: acceptance 3', () => {
         '- S3: Transportation agency: the toll (www.dot.ca.gov)',
       ].join('\n'),
     );
+  });
+
+  test('two captures of one page are one source of the index of the context, and each passage of the page cites its identifier', () => {
+    // A search answer states the district page again with another excerpt: the ledger keeps a second capture of it.
+    const LATER: Source = ['src_district_later', 'District toll page: a later excerpt', 'https://goldengate.org/toll'];
+    const sources = [...SOURCES, LATER].map(snapshotOf);
+    const table: StructuredTable = {
+      id: 'table_1',
+      title: 'Toll by vehicle',
+      columns: ['Vehicle', 'Toll'],
+      rows: [['Two axles', '$9.75']],
+      // A cell of the row names the later capture of the page.
+      cellProvenance: [[{ sourceIds: ['src_district_later'] }, null]],
+    };
+    const dossier = dossierOf(
+      [
+        { id: 'c_toll', text: TOLL_CLAIM, questions: ['q_toll'], support: [quote(DISTRICT, 'the toll for a two-axle vehicle is $9.75')] },
+        { id: 'c_later', text: 'The district states the toll of each vehicle.', questions: ['q_toll'], support: [quote(LATER, 'A two-axle vehicle pays $9.75')] },
+      ],
+      { sources, citations: citationIndexFor(sources), structuredTables: [table] },
+    );
+    // The citation index has one entry for each capture, and the later capture has the identifier of the page.
+    expect(dossier.citations.map(({ citationId, sourceId }) => [citationId, sourceId])).toEqual([
+      ['S1', 'src_district'],
+      ['S2', 'src_news'],
+      ['S3', 'src_agency'],
+      ['S4', 'src_blog'],
+      ['S5', 'src_forum'],
+      ['S6', 'src_fastrak'],
+      ['S1', 'src_district_later'],
+    ]);
+    // The report has one source for the page, and the index of the context states the page once.
+    expect(sourcesFromDossier(dossier).map(({ citationId, sourceId }) => [citationId, sourceId])).toEqual([
+      ['S1', 'src_district'],
+      ['S2', 'src_news'],
+      ['S3', 'src_agency'],
+      ['S4', 'src_blog'],
+      ['S5', 'src_forum'],
+      ['S6', 'src_fastrak'],
+    ]);
+    const context = writerContextOf(dossier);
+    expect(context.sources.map(({ citationId, sourceId }) => [citationId, sourceId])).toEqual([['S1', 'src_district']]);
+    expect(blockOf(context, 'citation index')).toBe('- S1: District toll page (goldengate.org)');
+    expect(blockOf(context, FINDINGS)).toBe(
+      [
+        `- ${TOLL_CLAIM} (fact; answers Q1) [S1]`,
+        '  S1: "the toll for a two-axle vehicle is $9.75"',
+        '- The district states the toll of each vehicle. (fact; answers Q1) [S1]',
+        '  S1: "A two-axle vehicle pays $9.75"',
+      ].join('\n'),
+    );
+    expect(context.tables.map(({ rowCitations }) => rowCitations)).toEqual([[['S1']]]);
   });
 });
 

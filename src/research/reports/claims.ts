@@ -1,6 +1,6 @@
 import type { DerivedCalculation, JudgmentSource, ResearchDossier } from '../evidence/index';
 import { REPORT_HEADINGS, isNoticeSection, sectionIndex } from './artifact';
-import { claimLinksByClaim, sourcesFromDossier } from './fallback';
+import { claimLinksByClaim } from './fallback';
 import { codeBlockLines, inlineCodeSpans, outline, type Heading } from './markdown';
 import type { ClaimVerdict, DraftStatement, StatementKind, UnsupportedClaim } from './types';
 
@@ -379,7 +379,7 @@ function lineageOf(dossier: ResearchDossier, statement: DraftStatement): string[
 
 /** The rows of the structured tables of the dossier with the citations of the sources that their cells name. */
 function citedRows(dossier: ResearchDossier): { readonly cells: readonly string[]; readonly citations: readonly string[] }[] {
-  const citationOf = new Map(sourcesFromDossier(dossier).map((source) => [source.sourceId, source.citationId]));
+  const citationOf = new Map(dossier.citations.map((citation) => [citation.sourceId, citation.citationId]));
   return (dossier.structuredTables ?? []).flatMap((table) =>
     table.rows.map((cells, index) => ({
       cells,
@@ -389,15 +389,21 @@ function citedRows(dossier: ResearchDossier): { readonly cells: readonly string[
 }
 
 /**
- * The passage that a statement cites: each passage of each source that it cites, up to the limit of a passage of the
- * decision provider. A source without a passage gives the rows of the tables of the dossier that cite it. A statement of a calculation also reads the lineage of the
- * calculation. The pass gives this passage to the screening with the statement.
+ * The passage that a statement cites: each passage of each capture of each page that it cites, up to the limit of a
+ * passage of the decision provider. A page without a passage gives the rows of the tables of the dossier that cite it.
+ * A statement of a calculation also reads the lineage of the calculation. The pass gives this passage to the screening
+ * with the statement.
  */
 export function passageOf(dossier: ResearchDossier, statement: DraftStatement): string {
-  const sourceOf = new Map(sourcesFromDossier(dossier).map((source) => [source.citationId, source.sourceId]));
+  const sourcesOf = new Map<string, string[]>();
+  for (const { citationId, sourceId } of dossier.citations) {
+    sourcesOf.set(citationId, [...(sourcesOf.get(citationId) ?? []), sourceId]);
+  }
   // The passages stand in the order of the citations of the statement.
-  const parts = statement.citations.flatMap((citation) =>
-    dossier.passages.filter((passage) => passage.sourceId === sourceOf.get(citation)).map((passage) => passage.text));
+  const parts = statement.citations.flatMap((citation) => {
+    const sources = new Set(sourcesOf.get(citation));
+    return dossier.passages.filter((passage) => sources.has(passage.sourceId)).map((passage) => passage.text);
+  });
   if (parts.length === 0) {
     parts.push(...citedRows(dossier).filter((row) => row.citations.some((citation) => statement.citations.includes(citation))).map((row) => `Row: ${row.cells.join(' | ')}`));
   }

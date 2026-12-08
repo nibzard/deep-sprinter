@@ -21,18 +21,29 @@ function invalid(path: string, message: string): FreezeResult {
 }
 
 /**
- * The citation index of the sources of a dossier (spec.md §5.3, §6): `S1`, `S2` and so on, in the order of `sources`.
- * The ledger appends each source snapshot once, and the order of the appended sources does not change, so a frozen
- * dossier always gives the same identifiers to its sources.
- * The identifiers of a report are the identifiers of this index: a citation of `S1` names the first source of the
- * frozen dossier.
+ * The citation index of the sources of a dossier (spec.md §5.3, §6): one entry for each source, in the order of
+ * `sources`. A source is one capture of a page, so the entry of a capture states the page: the identifier is `S` and
+ * the position of the first capture of the page in `sources`, plus one. A page that a later capture repeats keeps the
+ * identifier of its first capture. The ledger appends each source snapshot once, and the order of the appended sources
+ * does not change, so a frozen dossier always gives the same identifiers to its pages.
+ * The identifiers of a report are the identifiers of this index: a citation of `S1` names the first page of the frozen
+ * dossier.
  */
 export function citationIndexFor(sources: readonly SourceSnapshot[]): readonly Citation[] {
   if (sources.length === 0) return NOTHING;
+  const pages = new Map<string, number>();
   return Object.freeze(
-    sources.map((source, index) =>
-      Object.freeze({ citationId: `S${index + 1}`, sourceId: source.id, title: source.title, url: source.url }),
-    ),
+    sources.map((source) => {
+      let page = pages.get(source.canonicalUrl);
+      if (page === undefined) pages.set(source.canonicalUrl, (page = pages.size + 1));
+      return Object.freeze({
+        citationId: `S${page}`,
+        sourceId: source.id,
+        title: source.title,
+        url: source.url,
+        canonicalUrl: source.canonicalUrl,
+      });
+    }),
   );
 }
 

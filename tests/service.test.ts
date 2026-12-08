@@ -2849,7 +2849,9 @@ describe('the research service', () => {
           question: TOPIC,
           claims: [{ text: TOLL_CLAIM }],
         });
-        expect(frozen.dossier.citations).toEqual([{ citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT.url }]);
+        expect(frozen.dossier.citations).toEqual([
+          { citationId: 'S1', sourceId: 'src_district', title: 'District toll page', url: DISTRICT.url, canonicalUrl: DISTRICT.url },
+        ]);
         expect((await storedLedger(r, run.id)).dossier).toEqual(frozen.dossier);
         expect(frozen.ledger.pending).toBe(false);
       });

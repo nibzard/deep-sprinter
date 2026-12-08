@@ -78,6 +78,7 @@ const DISTRICT_TEXT = 'The toll for a two-axle vehicle is $9.75.';
 const NEWS_TEXT = 'A two-axle vehicle pays $9.75 to cross the bridge.';
 const REVENUE_TEXT = 'Toll revenue reached $95 million in 2023 and $25 million in 2024.';
 const BLOG_TEXT = 'A two-axle vehicle paid $7 to cross the bridge in 2019.';
+const LATER_TEXT = 'A two-axle vehicle pays $9.75, also in a later excerpt of the page.';
 
 const claimOf = (id: string, text: string, status: ResearchClaim['status'], requiredQuestionIds: readonly string[], patch: Partial<ResearchClaim> = {}): ResearchClaim => ({
   id, runId: RUN, version: 1, text, kind: 'fact', status, requiredQuestionIds: [...requiredQuestionIds], branchIds: [], evidenceIds: [], contradictionGroupIds: [], ...patch,
@@ -473,6 +474,44 @@ describe('the passage that a statement cites: acceptance 3', () => {
     const bare = dossierOf(RUN, { structuredTables: [], derivedCalculations: [] });
     const [nothing] = extractStatements('## Direct answer\n\nNothing [S3].', bare).map(({ statement }) => statement);
     expect(passageOf(bare, nothing)).toBe('');
+  });
+
+  test('a statement that cites a page reads the passages of each capture of the page, and the rows that cite a later capture', () => {
+    // A search answer states the district page again with another excerpt. The ledger keeps the second capture, and the
+    // page keeps its identifier.
+    const base = dossierOf();
+    const later = { ...snapshotOf('src_b_later', 'District toll page, a later excerpt', 'https://goldengate.org/toll'), contentHash: 'hash_later' };
+    const sources = [...base.sources, later];
+    const dossier = dossierOf(RUN, {
+      sources,
+      citations: citationIndexFor(sources),
+      passages: [...base.passages, evidencePassage('p_later', 'src_b_later', LATER_TEXT)],
+      structuredTables: [],
+      derivedCalculations: [],
+    });
+    // The citation index has one entry for each capture. The second capture of the district page has `S1`.
+    expect(dossier.citations.map(({ citationId, sourceId }) => [citationId, sourceId])).toEqual([
+      ['S1', 'src_b'],
+      ['S2', 'src_a'],
+      ['S3', 'src_c'],
+      ['S4', 'src_d'],
+      ['S1', 'src_b_later'],
+    ]);
+    const [statement] = extractStatements('## Executive summary\n\nThe toll is $9.75 [S1].', dossier);
+    if (statement === undefined) throw new Error('The draft states one statement.');
+    expect(passageOf(dossier, statement.statement)).toBe([DISTRICT_TEXT, REVENUE_TEXT, LATER_TEXT].join('\n'));
+    // No passage of the carpool page exists. A row that cites a later capture of that page is the passage.
+    const carpoolLater = snapshotOf('src_c_later', 'FasTrak carpool rules, a later excerpt', 'https://www.bayareafastrak.org/en/carpool.dor');
+    const table: StructuredTable = { ...TOLLS_TABLE, cellProvenance: [[{ sourceIds: ['src_c_later'] }, null], [null, null]] };
+    const rows = dossierOf(RUN, {
+      sources: [...base.sources, carpoolLater],
+      citations: citationIndexFor([...base.sources, carpoolLater]),
+      structuredTables: [table],
+      derivedCalculations: [],
+    });
+    const [fees] = extractStatements('## Direct answer\n\nCarpools cross for free [S3].', rows).map(({ statement }) => statement);
+    if (fees === undefined) throw new Error('The draft states one statement.');
+    expect(passageOf(rows, fees)).toBe('Row: Two axles | $9.75');
   });
 });
 

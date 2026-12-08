@@ -13,6 +13,7 @@ import {
   buildReportArtifact,
   caveatsFromDossier,
   checkCitations,
+  claimLinksByClaim,
   checkUrls,
   coverageLimitationsFor,
   draftFromChunks,
@@ -786,10 +787,53 @@ describe('fallback reports: acceptance 4', () => {
 
   test('the citation index of a fallback report is deterministic: S1, S2 and so on in the order of the dossier', () => {
     expect(sourcesFromDossier(dossier())).toEqual([
-      { citationId: 'S1', sourceId: 'src_b', title: 'Provider B pricing', url: 'https://b.example.com/pricing' },
-      { citationId: 'S2', sourceId: 'src_a', title: 'Provider A _pricing_ [2026]', url: 'https://a.example.com/pricing' },
+      { citationId: 'S1', sourceId: 'src_b', title: 'Provider B pricing', url: 'https://b.example.com/pricing', canonicalUrl: 'https://b.example.com/pricing' },
+      { citationId: 'S2', sourceId: 'src_a', title: 'Provider A _pricing_ [2026]', url: 'https://a.example.com/pricing', canonicalUrl: 'https://a.example.com/pricing' },
     ]);
     expect(sourcesFromDossier(dossier())).toEqual(sourcesFromDossier(dossier()));
+  });
+
+  test('two captures of one page are one source of a report, and a passage of each capture cites it', () => {
+    // A search answer states the page of provider A again, with another excerpt and a tracked link.
+    const later = { ...snapshot('src_a_later', 'Provider A pricing, a later excerpt', 'https://a.example.com/pricing?ref=search'), canonicalUrl: 'https://a.example.com/pricing' };
+    const captured = [...sources, later];
+    const base = dossier();
+    const twice = dossier({
+      sources: captured,
+      citations: citationIndexFor(captured),
+      claims: [...base.claims, researchClaim('c_again', 'Provider A published its price again.', 'supported', [])],
+      passages: [...base.passages, { id: 'p_a_later', sourceId: 'src_a_later', text: 'A published its price again.' }],
+      links: [...base.links, { claimId: 'c_again', passageId: 'p_a_later', relation: 'supports' }],
+    });
+    // The source of the report is the first capture of the page: its identifier, its title and its captured link.
+    expect(sourcesFromDossier(twice)).toEqual(sourcesFromDossier(base));
+    // A passage of the second capture cites the page with the identifier of the first.
+    expect(claimLinksByClaim(twice).get('c_again')).toEqual({ supports: [{ passageId: 'p_a_later', citation: 'S2' }], contradicts: [] });
+    // The fallback report cites the claim with that identifier, its summary counts the page once, and its source list
+    // states the page once.
+    const report = buildFallbackReport(twice, 1, IDENTITY);
+    expect(report.success, report.success ? '' : report.error.message).toBe(true);
+    if (!report.success) return;
+    expect(report.value.markdown).toContain('- Provider A published its price again. [S2]');
+    expect(report.value.markdown).toContain('from 2 sources.');
+    expect(report.value.markdown).toContain(
+      ['## Sources', '', '- S1: Provider B pricing <https://b.example.com/pricing>', '- S2: Provider A \\_pricing\\_ \\[2026\\] <https://a.example.com/pricing>'].join('\n'),
+    );
+  });
+
+  test('a dossier that an older build froze keeps its identifiers, because a draft of that time cites them', () => {
+    // An older build gave each capture its own identifier, and a citation had no canonical link.
+    const later = snapshot('src_a_later', 'Provider A pricing, a later excerpt', 'https://a.example.com/pricing');
+    const captured = [...sources, later];
+    const older = dossier({
+      sources: captured,
+      citations: captured.map((source, index) => ({ citationId: `S${index + 1}`, sourceId: source.id, title: source.title, url: source.url })),
+    });
+    expect(sourcesFromDossier(older)).toEqual([
+      { citationId: 'S1', sourceId: 'src_b', title: 'Provider B pricing', url: 'https://b.example.com/pricing' },
+      { citationId: 'S2', sourceId: 'src_a', title: 'Provider A _pricing_ [2026]', url: 'https://a.example.com/pricing' },
+      { citationId: 'S3', sourceId: 'src_a_later', title: 'Provider A pricing, a later excerpt', url: 'https://a.example.com/pricing' },
+    ]);
   });
 
   test('a fallback draft is built from the supported claims that a captured source supports, and it is degraded', () => {
@@ -1785,6 +1829,14 @@ describe('URLs that the writer wrote', () => {
     expect(artifact.verificationStatus).toBe('verified');
     expect(artifact.markdown).toContain(`Provider A publishes prices [S1](${S1_URL}). See also <${S2_URL}> and ${S1_URL}.`);
     expect(SOURCE_LINES).toContain(`- S1: Inference provider pricing index <${S1_URL}>`);
+  });
+
+  test('the source list states the canonical link of a page, which has no parameter that tracks a reader', () => {
+    const tracked = SOURCES.map((source) =>
+      source.citationId === 'S1' ? { ...source, url: 'https://pricing.example.com/index?email_hash=abc', canonicalUrl: S1_URL } : source,
+    );
+    const artifact = artifactOf(checked(draft()), frame({ sources: tracked }));
+    expect(sectionsOf(artifact.markdown).Sources).toContain(`- S1: Inference provider pricing index <${S1_URL}>`);
   });
 
   test('a URL in inline code or in a code block passes', () => {
