@@ -22,4 +22,4 @@ export { TasksRepository } from './postgres/tasks';
 export type { EvidenceRepository } from './postgres/evidence';
 export type { EventsRepository } from './postgres/events';
 export type { ArtifactsRepository } from './postgres/artifacts';
-export { PostgresProviderAttemptLedger } from './postgres/provider-attempts';
+export { PostgresProviderAttemptLedger, attemptsOfRun } from './postgres/provider-attempts';

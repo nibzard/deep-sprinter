@@ -3629,9 +3629,11 @@ describe('the job adapter', () => {
     expect((input.passages ?? []).length).toBe(2);
     expect(input.sources).toHaveLength(2);
     expect(input.sources.map((source) => source.id)).toEqual((input.passages ?? []).map((passage) => passage.sourceId));
-    // The batch of the task states each passage of the branch. Only the model read fewer.
+    // The batch of the task states each passage of the branch. Only the model read fewer. The result states both
+    // counts: each passage of the task can be read, and the extraction read the limit of the run.
     const { ledger } = await service.loadRun(run.id);
     expect(ledger?.passages.length).toBe(result.sources as number);
+    expect(result.reading).toMatchObject({ passages: result.sources, unreadable: 0, read: 2 });
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
@@ -4504,6 +4506,9 @@ describe('the evidence batch above the limit of the store', () => {
       [`passages[${long}]`, 'unknown_source'],
     ]);
     expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: found - 1 } });
+    // The task has one passage for each source that it found. No model can read the passage of the capture above the
+    // limit, and the extraction read each other passage.
+    expect(result.reading).toMatchObject({ passages: found, unreadable: 1, read: found - 1 });
     // The adapter writes through one operation only: one batch for each query that found a source, and the batch of
     // the claims, which has the key of the task.
     expect([...new Set(spy.writes())]).toEqual(['recordEvidence']);
@@ -4573,6 +4578,67 @@ describe('the evidence batch above the limit of the store', () => {
     const { ledger } = await service.loadRun(run.id);
     expect([ledger?.sources.length, ledger?.passages.length]).toEqual([found, found]);
     expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0 });
+    // The task lost no passage: a model can read each one, and the extraction read each one.
+    expect(result.reading).toMatchObject({ passages: found, unreadable: 0, read: found });
+    expect(log.text()).not.toContain('"level":"error"');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the result of a branch task states its passages, the passages that the extraction read and those that no model can read, and the claims that it stated and kept', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // The deployment seals its tuning values into each run that it admits: one extraction reads two passages.
+    const tuned = createResearchService({ store, configuration: { ...DEPLOYMENT, tuning: { fast: { extractionPassages: 2 } } } });
+    const created = await tuned.createRun(OWNER, {
+      topic: TOPIC,
+      depth: 'quick',
+      harness: { type: 'massively_parallel', researchDeadlineMs: 30_000 },
+      idempotencyKey: `worker-test-key-${++keys}`,
+    } as CreateRunInput);
+    const run = await runOf(created.id);
+    await service.advanceRun(run.id, { to: 'researching' });
+    const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+    await service.setPlan(run.id, { plan });
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The search of the test adds one result whose captured content is above the limit of the store: no model can
+    // read its passage.
+    const search = providers.retrieval.default.search;
+    const firstQuery = normalizeQuery(branch.queries[0] as string);
+    const wide: SearchProvider = {
+      ...search,
+      search: async (request, context) => (request.query === firstQuery ? [...(await search.search(request, context)), OVERSIZED_RESULT] : search.search(request, context)),
+    };
+    const retrieval = createRetrievalPolicy({ default: { name: providers.retrieval.default.name, search: wide }, configuration: ONE_PROVIDER_RETRIEVAL_CONFIGURATION, reserve: () => randomUUID(), now: Date.now });
+    // The model of the test states two claims. The quote of the first is in the passage that it cites. The quote of the
+    // second is in no passage.
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input) => {
+        const passage = (input.passages ?? [])[0];
+        if (passage === undefined) throw new Error('The model of the test got no passage.');
+        return {
+          claims: [
+            { text: 'A claim that quotes its passage.', quote: Array.from(passage.text).slice(0, 60).join(''), sourceId: passage.sourceId },
+            { text: 'A claim that quotes no passage of the branch.', quote: 'This quote is in no passage of the branch.', sourceId: passage.sourceId },
+          ],
+        };
+      },
+    };
+    const { handler, log } = jobHandler('research.branch', { ...providers, retrieval, research }, { operations: spyOperations().operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    const found = result.sources as number;
+    expect(found).toBeGreaterThan(3);
+    // The task has one passage for each source that it found. One is unreadable, and the extraction read two of the
+    // others: the limit of the run. The model stated two claims, and the task kept one: the quote of the other is not
+    // in the passage that it cites.
+    expect(result.reading).toEqual({ passages: found, unreadable: 1, read: 2, stated: 2, kept: 1 });
+    expect(result.accepted).toMatchObject({ candidates: 1 });
+    expect(result.outcome).toBe('applied');
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);

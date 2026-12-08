@@ -155,6 +155,13 @@ bun run ops:inspect-run <run-id> --full
 
 The inspection command reads the database in `DATABASE_URL`. With a run ID it prints JSON with task outcomes, provider timing and errors, and the reasons that search branches were admitted, skipped, or delayed. Decision records are available for rounds run after the diagnostics migration. The full form includes report text, source captures, and stored provider answers. It is intended for local operator use and may contain private research content.
 
+The member `summary` comes first in the JSON. It has the totals of the run, so that you do not sum the calls and the tasks:
+
+- `summary.cost` has the calls of the run and their charge, as a whole and in `byOperation` for each operation. `knownUsd` is the sum of the charges that the providers stated and of the charges that an adapter estimated. `uncertainUsd` is the sum of the reservations of the calls that reached a provider and stated no charge, for example a call that timed out. The API states the same charge in `usage` of the run.
+- `summary.evidence` has the passages and the claims of the branch tasks. `passages` is the sum of three counts. A model can read no passage of `unreadable`, because the ledger or the store refuses the capture of its source. No model read a passage of `aboveLimit`, because it was above the limit of passages of one extraction (`RESEARCH_<MODE>_EXTRACTION_PASSAGES`). The extractions read `read`. `stated` is the count of the claims that the extractions stated. `kept` is the count of the claims that quote a passage that the model read. `candidates` is the count of the claims that the ledger accepted. Each sum counts a value once for each task.
+
+The result of each branch task in `tasks` states the same counts of the evidence in `reading`.
+
 Two commands delete a run:
 
 - The owner of the run sends `DELETE /v1/research-runs/{id}` with its key. The API answers `204`. A request without the key receives `401`. The API answers `404` for a run of another owner, and it deletes nothing.
@@ -227,7 +234,7 @@ The variables work in this way:
 7. The task of the plan starts with the speculative search of the run. It waits at most `RESEARCH_<MODE>_PLAN_EVIDENCE_WAIT_MS` for the results of that search. It then reads the question, and the title, the link and the start of the text of at most 10 results that the run has at that moment. The plan can then use the usual spelling or the usual name of the subject of the question. A value of 0 makes the plan read the question only. The wait delays the plan and the first branches of the run: in a measurement of 12 Fast runs, the first search recorded its results 1.01 to 1.46 seconds after the creation of the run. A plan that read results is model output that a page can change. It keeps no query that has a link, an operator of a search engine, an address of this host, a mark of a block or a credential. Its objectives and its questions have no guard. The value of Deep has no measurement.
 8. The two follow-up values are the `balanced` preference of the ranking of the follow-ups. The priority of a follow-up is `importance * uncertainty * novelty / (expected latency + cost weight * expected cost)`, and the run admits a follow-up when its benefit `importance * uncertainty * novelty` is at least the least benefit. `optimizeFor` of the request moves the two values: `latency` lets a cost weigh 3.5 times more and needs twice the benefit, and `quality` lets a cost weigh 80/35 as much and needs 60 percent of the benefit. No measurement supports a value other than those of the presets.
 
-Measure before you change a value. `python3 -B -m eval.harness bench` runs a fixed set of questions and stores the cost, the latency and the score of each run, and `bun run ops:inspect-run <run-id>` shows each call of one run.
+Measure before you change a value. `python3 -B -m eval.harness bench` runs a fixed set of questions and stores the cost, the latency and the score of each run, and `bun run ops:inspect-run <run-id>` shows the cost of one run, where it lost evidence, and each of its calls.
 
 ### The frontier writer
 

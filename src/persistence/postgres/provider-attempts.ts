@@ -1,4 +1,4 @@
-import type { QueryResultRow } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { storableValue } from '../../research/evidence/index';
 import type { Id } from '../../research/runs/index';
 import type {
@@ -84,6 +84,12 @@ export function attemptOf(row: AttemptRow): ProviderAttempt {
 
 export function summarizeAttemptRows(rows: readonly AttemptRow[]): UsageSummary {
   return usageSummaryOf(rows.map(attemptOf));
+}
+
+/** The attempts of a run that a connection reads, for each owner. The operator reads a run in one transaction on that connection. */
+export async function attemptsOfRun(client: PoolClient, runId: Id): Promise<ProviderAttempt[]> {
+  const result = await client.query<AttemptRow>(`select ${COLUMNS} from provider_attempts where run_id = $1 order by start_seq`, [runId]);
+  return result.rows.map(attemptOf);
 }
 
 /**

@@ -467,6 +467,10 @@ function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: Readonl
  * the other queries end. An error or a timeout of one query does not discard the results of the other queries: the
  * result of the task names the queries that failed. When each query fails, the task fails with the first error.
  *
+ * The result of the task states what became of the evidence that its searches found (`reading`): the passages of the
+ * task, the passages that no model can read, the passages that the extraction read, and the claims that the extraction
+ * stated and kept. A task that ends before its extraction states no `reading`.
+ *
  * The job records the evidence in batches. A query records the batch `<task key>:q<number>` when that query ends.
  * After the extraction, the job records the batch with the key of the task: each source of the task with one passage,
  * and the candidate claims with the passages that they cite. That batch is the evidence of the task, and it is the
@@ -914,6 +918,15 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     dependence: { ...dependence },
     // The location of a rejection is in the batch of the task, which states each source and its passage.
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
+    // What became of the evidence that the searches found. A reader of the task sees where the task lost some: a
+    // passage that no model can read, a passage above the limit of one extraction, and a claim that the task dropped.
+    reading: {
+      passages: passages.length,
+      unreadable: passages.length - readable.length,
+      read: extractionPassages.length,
+      stated: extraction.claims.length,
+      kept: checked.length,
+    },
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
     notes: analysis === null ? BUDGET_NOTES : hasUnstorableText(analysis.notes) ? '' : analysis.notes,
     ...(analysisError === undefined ? {} : { analysisError }),
