@@ -244,6 +244,10 @@ describe('presets: acceptance 6', () => {
       // The prompt of the plan asks for at most five branches when a caller states no count.
       expect(tuning.planMaxBranches, mode).toBe(PLAN_CAPS.branches);
     }
+    // The task of the plan waits for the results of the first search. Fast measured 1.01 to 1.46 seconds for that
+    // search in the baseline of 2026-12-08, so its wait covers them. Deep has no measurement, and twice the time.
+    expect(RESEARCH_MODE_PRESETS.fast.tuning.planEvidenceWaitMs).toBe(1_500);
+    expect(RESEARCH_MODE_PRESETS.deep.tuning.planEvidenceWaitMs).toBe(3_000);
   });
 
   test('the prices of the reserve of the report are the prices of the adapter of the research model', () => {

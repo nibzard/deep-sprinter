@@ -2787,12 +2787,14 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const worker = await startInProcess({ settings: { idleWakeMs: 60_000, reconcileIntervalMs: 250 }, providers: { fixtures: STALLED_FIXTURES } });
     const created = await worker.operations.createRun(OWNER, requestOf({ topic: STALL_QUESTION }));
     const planKey = await until(async () => jobs(await tasksOf(created.id), 'research.plan').find((task) => task.state === 'running')?.taskKey, 20_000, 'the plan in its call');
-    // The speculative search ended. Its evidence is in the ledger before the request of the client.
+    // The speculative search ended. Its evidence is in the ledger before the request of the client. The plan read
+    // that evidence, and its call is in flight.
     await until(
       async () => (jobs(await tasksOf(created.id), 'research.branch').some((task) => task.input?.speculative === true && task.state === 'succeeded') ? true : undefined),
       20_000,
       'the end of the speculative search',
     );
+    await until(async () => ((await attemptsOf(created.id)).some((attempt) => attempt.operation === 'plan') ? true : undefined), 20_000, 'the call of the plan');
 
     const answeredAt = Date.now();
     expect(await worker.operations.finalizeRun(OWNER, created.id)).toMatchObject({ status: 'synthesizing' });

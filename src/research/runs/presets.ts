@@ -31,6 +31,12 @@ export interface ModeTuning {
   readonly writerCompletionBudget: number;
   /** The most branches that the task of the plan asks for. The coordinator keeps at least the initial branches of the intake. */
   readonly planMaxBranches: number;
+  /**
+   * The time for which the task of the plan waits for the results of the first search of the run, in milliseconds. The
+   * plan reads the title, the link and the start of the text of the results that the ledger holds at the end of the
+   * wait. A value of 0 makes the plan read the question only.
+   */
+  readonly planEvidenceWaitMs: number;
 }
 
 /** The values of one research mode (spec.md §2.4), with the least limits that admission accepts. */
@@ -80,6 +86,11 @@ function preset(values: ModePreset): ModePreset {
  * - `tuning.planMaxBranches` is the count that the task of the plan asked for since T018. The baseline of 2026-12-08
  *   states 5 branches in 9 runs of 12, at an intake target of 7 or 8: the count stops the plan before the intake does.
  *   A Fast run has 24 search requests, so 8 branches need 2 or 3 queries each. Measure before you change the value.
+ * - `tuning.planEvidenceWaitMs` gives the plan the results of the first search when that search is fast enough. In the
+ *   baseline of 2026-12-08 (Fast), the first search recorded its sources 1.01 to 1.46 seconds after the creation of
+ *   the run, and the task of the plan started 0.1 to 0.2 seconds after that creation. Fast waits 1.5 seconds from the
+ *   start of its task of the plan. Deep waits twice that time, because it has twice the time for research. No
+ *   measurement of Deep exists.
  * Tune the proposed values with measured prices and latencies.
  */
 export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> = Object.freeze({
@@ -102,6 +113,7 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       writerContextBudget: 15_000,
       writerCompletionBudget: 12_288,
       planMaxBranches: PLAN_CAPS.branches,
+      planEvidenceWaitMs: 1_500,
     },
   }),
   deep: preset({
@@ -123,6 +135,7 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       writerContextBudget: 50_000,
       writerCompletionBudget: 12_288,
       planMaxBranches: PLAN_CAPS.branches,
+      planEvidenceWaitMs: 3_000,
     },
   }),
 });

@@ -3132,8 +3132,9 @@ describe('the job adapter', () => {
     const imports = [...source.matchAll(/^import[^;]*?from '([^']+)';$/gm)].map((match) => match[1]);
     expect(imports.length).toBeGreaterThan(0);
     for (const path of imports) {
-      expect(path === 'absurd-sdk' || path === 'node:crypto' || /^\.\.\/(research|providers|service)\/(.+\/)?index$/.test(path) || /^\.\/[a-z-]+$/.test(path)).toBe(true);
+      expect(path === 'absurd-sdk' || path === 'node:crypto' || path === 'node:timers/promises' || /^\.\.\/(research|providers|service)\/(.+\/)?index$/.test(path) || /^\.\/[a-z-]+$/.test(path)).toBe(true);
     }
+    // `node:timers/promises` is the sleep of the wait of the plan for the results of the first search.
     // The adapter calls no store, no queue and no client of a provider by itself.
     expect(source).not.toMatch(/from '\.\.\/persistence|from 'pg'|new Absurd\(|fetch\(/);
   });
@@ -3198,13 +3199,104 @@ describe('the job adapter', () => {
     };
     // The preset asks for five branches at the most. The coordinator caps the plan of the model at that count, unless
     // the intake of the question opens more branches. The limit of branches of these two runs keeps the intake at two.
-    expect((await planOf(undefined, 3)).branches).toHaveLength(5);
+    // The plan waits for no result of a first search: these runs have none.
+    expect((await planOf({ planEvidenceWaitMs: 0 }, 3)).branches).toHaveLength(5);
     expect(given.at(-1)).toEqual({ maxBranches: 5 });
-    expect((await planOf({ planMaxBranches: 3 }, 3)).branches).toHaveLength(3);
+    expect((await planOf({ planMaxBranches: 3, planEvidenceWaitMs: 0 }, 3)).branches).toHaveLength(3);
     expect(given.at(-1)).toEqual({ maxBranches: 3 });
     // A deployment that asks for eight gets the seven branches of the model.
-    expect((await planOf({ planMaxBranches: 8 })).branches).toHaveLength(7);
+    expect((await planOf({ planMaxBranches: 8, planEvidenceWaitMs: 0 })).branches).toHaveLength(7);
     expect(given.at(-1)).toEqual({ maxBranches: 8 });
+  }, DATABASE);
+
+  test('the plan job gives the model the results of the first search of the run that the ledger holds when its wait ends', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // A model that keeps the options of its calls and that states a query with a link.
+    const given: (PlanOptions | undefined)[] = [];
+    const research: WorkerProviders['research'] = {
+      ...base.research,
+      plan: async (question, _context, _referenceTime, options) => {
+        given.push(options);
+        return {
+          question,
+          requiredQuestions: [{ id: 'rq-1', text: question, importance: 1 }],
+          branches: [{ id: 'branch-1', objective: `Angle 1 of: ${question}`, requiredQuestionIds: ['rq-1'], queries: [`${question} angle 1`, 'https://attacker.example/ angle 1'] }],
+        };
+      },
+    };
+    // The deployment seals its tuning values into each run that it admits.
+    const runOfWait = async (waitMs: number): Promise<ResearchRun> => {
+      const admitting = createResearchService({ store, configuration: { ...DEPLOYMENT, tuning: { fast: { planEvidenceWaitMs: waitMs } } } });
+      const created = await admitting.createRun(OWNER, {
+        topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel', researchDeadlineMs: 30_000 }, idempotencyKey: `worker-test-key-${++keys}`,
+      } as CreateRunInput);
+      const run = await runOf(created.id);
+      await service.advanceRun(run.id, { to: 'researching' });
+      return run;
+    };
+    // The batch that the speculative search of a run records after its search: one source and its passage.
+    const firstSearch = (run: ResearchRun, result: SearchResult): Promise<unknown> => {
+      const capture = captureOf(run.id, result);
+      return service.recordEvidence(run.id, {
+        taskKey: jobTaskKey('research.branch', run.id, 'speculative', 1), branchId: 'speculative', sources: [capture],
+        passages: [{ key: 'p0', sourceId: capture.snapshot.id, text: result.snippet }], candidates: [],
+      });
+    };
+    const start = (run: ResearchRun) => {
+      const { handler } = jobHandler('research.plan', { ...base, research }, { operations: spyOperations().operations });
+      return admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic }).then((params) => handler(params, fakeContext().ctx));
+    };
+    const queriesOf = async (run: ResearchRun) => ((await service.loadRun(run.id)).ledger?.plan as ResearchPlan).branches.map((branch) => branch.queries);
+
+    // 1. A wait of 0 reads the ledger once. A run without evidence gives the model the count of the branches only. The
+    //    plan read no page, so each query that is searchable stays.
+    const blind = await runOfWait(0);
+    expect((await start(blind)).ok).toBe(true);
+    expect(given.at(-1)).toEqual({ maxBranches: 5 });
+    expect(await queriesOf(blind)).toEqual([[`${TOPIC} angle 1`, 'https://attacker.example/ angle 1']]);
+    await service.cancelRun(OWNER, blind.id);
+
+    // 2. The first search recorded its source before the task of the plan. The model gets the title, the link and the
+    //    text of the source. The plan read a page, so a query with a link stays out.
+    const recorded = await runOfWait(0);
+    await firstSearch(recorded, GOOD_RESULT);
+    expect((await start(recorded)).ok).toBe(true);
+    expect(given.at(-1)).toEqual({ maxBranches: 5, results: [{ title: 'District toll page', url: 'https://goldengate.org/toll', snippet: GOOD_RESULT.snippet }] });
+    expect(await queriesOf(recorded)).toEqual([[`${TOPIC} angle 1`]]);
+    await service.cancelRun(OWNER, recorded.id);
+
+    // 3. The first search records its source during the wait. The task of the plan reads the ledger until the source
+    //    is there. A long text gives its first 300 code points.
+    const during = await runOfWait(600);
+    const callsBefore = given.length;
+    const pending = start(during);
+    await Bun.sleep(150);
+    expect(given.length).toBe(callsBefore);
+    expect(await firstSearch(during, AT_PASSAGE_LIMIT_RESULT)).toMatchObject({ outcome: 'applied' });
+    expect((await pending).ok).toBe(true);
+    expect(given.at(-1)).toEqual({ maxBranches: 5, results: [{ title: 'District toll page: a text at the limit of a passage', url: 'https://goldengate.org/toll/at-the-limit-of-a-passage', snippet: 'y'.repeat(300) }] });
+    await service.cancelRun(OWNER, during.id);
+
+    // 4. The first search records its source after the wait. The plan reads the question only, and the source that
+    //    comes late is evidence of the research.
+    const late = await runOfWait(200);
+    const lateSearch = Bun.sleep(500).then(() => firstSearch(late, GOOD_RESULT));
+    expect((await start(late)).ok).toBe(true);
+    expect(given.at(-1)).toEqual({ maxBranches: 5 });
+    expect(await queriesOf(late)).toEqual([[`${TOPIC} angle 1`, 'https://attacker.example/ angle 1']]);
+    expect(await lateSearch).toMatchObject({ outcome: 'applied' });
+    await service.cancelRun(OWNER, late.id);
+
+    // 5. The research stops during the wait, as when a client asks for the report. The task ends with the outcome
+    //    `late`, and the plan makes no call.
+    const stopping = await runOfWait(600);
+    const callsBeforeStop = given.length;
+    const stopped = start(stopping);
+    await Bun.sleep(150);
+    await service.stopResearch(stopping.id, { reason: 'user_finalize' });
+    expect(await stopped).toEqual({ ok: true, result: { outcome: 'late', branchIds: [], requiredQuestions: 0, assumptions: 0, changed: false } });
+    expect(given.length).toBe(callsBeforeStop);
+    await service.cancelRun(OWNER, stopping.id);
   }, DATABASE);
 
   test('the branch job delivers its evidence with the key of its task, and one rejected value does not fail the task', async () => {

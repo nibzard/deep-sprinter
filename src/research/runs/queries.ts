@@ -93,26 +93,35 @@ export function cappedPlan(plan: ResearchPlan, branchCap: number = PLAN_CAPS.bra
 /**
  * The plan in the form that the coordinator dispatches: each query is searchable, has at most `SEARCH_QUERY_CHARS` code
  * points and has its purpose. A query that is not searchable stays out. A branch that states its purposes keeps them.
+ *
+ * `readRetrievedText` is `true` for a plan that read the results of a search. That plan is model output that retrieved
+ * text can change, so each of its queries also passes the first rule of `isSafeFollowUpQuery`, as a query of a
+ * follow-up does (spec.md §11): it states no link, no operator of a search engine, no address of this host, no mark
+ * of a block and no credential. A query that fails stays out, and a branch with no query left stays out. The rule of
+ * the topic does not apply to a plan: its objective and its questions are model output of the same call as its queries.
  */
-export function dispatchablePlan(plan: ResearchPlan): ResearchPlan {
+export function dispatchablePlan(plan: ResearchPlan, readRetrievedText = false): ResearchPlan {
   return {
     ...plan,
-    branches: plan.branches.map((branch) => {
-      const purposes = queryPurposesOf(branch);
-      const seen = new Set<string>();
-      const queries: string[] = [];
-      const queryPurposes: QueryPurpose[] = [];
-      branch.queries.forEach((query, index) => {
-        if (!isSearchableText(query)) return;
-        // The cut of two queries can give one query. The purpose of the first one stays with it.
-        const fitted = normalizeSpaces(fitQuery(normalizeSpaces(query)));
-        if (seen.has(fitted)) return;
-        seen.add(fitted);
-        queries.push(fitted);
-        queryPurposes.push(purposes[index] ?? 'broad');
-      });
-      return { ...branch, queries, queryPurposes };
-    }),
+    branches: plan.branches
+      .map((branch) => {
+        const purposes = queryPurposesOf(branch);
+        const seen = new Set<string>();
+        const queries: string[] = [];
+        const queryPurposes: QueryPurpose[] = [];
+        branch.queries.forEach((query, index) => {
+          if (!isSearchableText(query)) return;
+          // The cut of two queries can give one query. The purpose of the first one stays with it.
+          const fitted = normalizeSpaces(fitQuery(normalizeSpaces(query)));
+          if (seen.has(fitted)) return;
+          if (readRetrievedText && !isSafeFollowUpQuery(fitted)) return;
+          seen.add(fitted);
+          queries.push(fitted);
+          queryPurposes.push(purposes[index] ?? 'broad');
+        });
+        return { ...branch, queries, queryPurposes };
+      })
+      .filter((branch) => !readRetrievedText || branch.queries.length > 0),
   };
 }
 

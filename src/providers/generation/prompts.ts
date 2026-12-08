@@ -31,6 +31,13 @@ export const PLAN_SYSTEM =
   DATA_RULE +
   ' Return JSON only.';
 
+/** The label of the block of the results of the first search of the question. */
+const RESULTS_LABEL = 'results of the first search for the question';
+/** What the task tells the model about the results: they are first findings, and they can name the subject. */
+export const RESULTS_SENTENCE =
+  'The results are first findings and not established facts. They can show the usual spelling or the usual name of the ' +
+  'subject of the question: use that spelling in the objectives and in the queries.';
+
 const planTask = (maxBranches: number): string =>
   'Plan the research. Give 1 to 6 "requiredQuestions". Each has a "text" (one question) and an "importance" ' +
   `(1 for essential, 0 for optional). Give 1 to ${maxBranches} "branches" with different angles, and include counter-evidence ` +
@@ -42,16 +49,23 @@ const planTask = (maxBranches: number): string =>
   'sentence). A question with one meaning needs no "assumptions".';
 
 /**
- * The user message of a call of `plan`. The question is the research question as the caller stated it. The task asks
- * for at most the branches that the caller states, or at most `PLAN_CAPS.branches`.
+ * The user message of a call of `plan`. The question is the research question as the caller stated it. The results of
+ * a first search of the question, when the caller gives them, are a second block of data: the plan can then use the
+ * usual spelling or the usual name of the subject of the question. The task asks for at most the branches that the
+ * caller states, or at most `PLAN_CAPS.branches`.
  */
 export function planUser(question: string, referenceTime?: string, options: PlanOptions = {}): string {
   const window = referenceTime === undefined ? undefined : researchTimeWindow(question, referenceTime);
+  const results = options.results ?? [];
   const blocks: [string, string][] = [['research question', question]];
+  if (results.length > 0) {
+    blocks.push([RESULTS_LABEL, results.map(({ title, url, snippet }, index) => `[${index}] ${title} <${url}>\n${snippet}`).join('\n')]);
+  }
   if (referenceTime !== undefined) blocks.push(['research reference time (UTC)', referenceTime]);
   if (window !== undefined) blocks.push(['requested event window (UTC)', `${window.start} through ${window.end}`]);
   const timing = referenceTime === undefined ? '' : ' Use the supplied clock for relative dates. For a strict time window, focus the first branches on dated primary records and include the actual calendar dates in targeted searches. The run clock is already known. Preserve the requested action, such as a release or launch. A page update, mention or discovery does not establish that the action occurred.';
-  return `${dataOf(blocks)}\n${planTask(options.maxBranches ?? PLAN_CAPS.branches)}${timing}`;
+  const evidence = results.length === 0 ? '' : ` ${RESULTS_SENTENCE}`;
+  return `${dataOf(blocks)}\n${planTask(options.maxBranches ?? PLAN_CAPS.branches)}${timing}${evidence}`;
 }
 
 /** The most claims that one extraction asks for when its input states no count. The limit of the completion tokens of the role bounds the answer. */

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
 import {
   PASSAGE_TEXT_CHARS,
@@ -9,6 +10,7 @@ import {
   unstorableTextPath,
   type AcceptedCounts,
   type CandidateClaimInput,
+  type EvidenceLedger,
   type EvidenceRejection,
   type PassageInput,
   type SourceCapture,
@@ -45,6 +47,8 @@ import {
   type CallContext,
   type DependenceJudgment,
   type ExtractionResult,
+  type PlanOptions,
+  type PlanResult,
   type ReportWriter,
   type ReportWriters,
   type ResearchModel,
@@ -313,10 +317,71 @@ function versionOf(task: StoredTask): number {
   return version;
 }
 
+/** The results of the first search of a run that the task of the plan reads, and the most code points of a title and of a text of one result. */
+const PLAN_RESULTS = 10;
+const PLAN_RESULT_TITLE_CHARS = 200;
+const PLAN_RESULT_TEXT_CHARS = 300;
+/** The time between two reads of the ledger while the task of the plan waits for the results of the first search. */
+const PLAN_EVIDENCE_POLL_MS = 100;
+
+/**
+ * The results of the first search of the run that the task of the plan reads (spec.md §4.2): the title, the link and
+ * the start of the text of the first `PLAN_RESULTS` sources of the ledger, in the order in which the search found
+ * them. A source with no title or with no passage stays out.
+ */
+function planResultsOf(ledger: EvidenceLedger | null): PlanResult[] {
+  const results: PlanResult[] = [];
+  for (const source of ledger?.sources ?? []) {
+    const title = source.title.trim();
+    const text = ledger?.passages.find((passage) => passage.sourceId === source.id)?.text.trim();
+    if (title === '' || text === undefined || text === '') continue;
+    results.push({
+      title: [...title].slice(0, PLAN_RESULT_TITLE_CHARS).join(''),
+      url: source.url,
+      snippet: [...text].slice(0, PLAN_RESULT_TEXT_CHARS).join(''),
+    });
+    if (results.length === PLAN_RESULTS) break;
+  }
+  return results;
+}
+
+/** What the task of the plan has when its wait for the first search ends. `stopped` is `true` when the research of the run stopped during the wait. */
+interface FirstSearch {
+  readonly results: PlanResult[];
+  readonly stopped: boolean;
+}
+const LATE_NONE: FirstSearch = { results: [], stopped: false };
+/** The result of a task of the plan whose research stopped while the task waited for the results of the first search. */
+const LATE_PLAN = Object.freeze({ outcome: 'late', branchIds: [], requiredQuestions: 0, assumptions: 0, changed: false });
+
+/**
+ * The results of the first search of the run for the task of the plan, after at most `waitMs`. The speculative search
+ * of the run starts with the task of the plan, and it records its sources when its search ends, before its extraction.
+ * The task reads the ledger until the sources are there. A wait of 0 reads the ledger once. The wait ends when the
+ * research of the run stops, and the plan is then late (spec.md §4.6).
+ */
+async function firstSearchResultsOf(work: JobWork, waitMs: number): Promise<FirstSearch> {
+  const startedAt = work.now();
+  for (let polls = 0; ; polls += 1) {
+    const { run, ledger } = await work.operations.loadRun(work.run.id);
+    const results = planResultsOf(ledger);
+    if (results.length > 0 || run.status !== 'researching') return { results, stopped: run.status !== 'researching' };
+    const elapsed = work.now() - startedAt;
+    // A clock that does not move, as the clock of a test, ends the wait after the polls that the interval allows.
+    if (elapsed >= waitMs || polls * PLAN_EVIDENCE_POLL_MS >= waitMs) return LATE_NONE;
+    await sleep(Math.min(PLAN_EVIDENCE_POLL_MS, waitMs - elapsed));
+  }
+}
+
 /**
  * The plan of the run. The job states the plan in the form that the coordinator dispatches: each query fits a search
  * request and has its purpose. The result has the identifiers of the branches, so that a reader of the task sees what
  * it did.
+ *
+ * The plan reads the results of the first search of the run that the ledger holds when its wait ends (spec.md §4.2).
+ * The plan can then use the usual spelling or the usual name of the subject of the question. A plan that read the
+ * results is model output that retrieved text can change, so each of its queries passes the first rule of a follow-up
+ * query.
  */
 const planJob: Job = async (work) => {
   const { run, task, operations, providers, call } = work;
@@ -324,13 +389,19 @@ const planJob: Job = async (work) => {
   if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
   // The task of the plan asks for at most the branches of the tuning values of the run. The coordinator keeps at least
   // the initial branches of the intake, because Deep opens one branch for each query of a branch of the plan.
-  const { planMaxBranches } = tuningOf(run);
-  const [stated, classification] = await Promise.all([
-    providers.research.plan(run.request.topic, call(), run.createdAt, { maxBranches: planMaxBranches }),
+  const { planMaxBranches, planEvidenceWaitMs } = tuningOf(run);
+  // The classification of the question reads the question only, so it needs no result of the first search.
+  const [first, classification] = await Promise.all([
+    firstSearchResultsOf(work, planEvidenceWaitMs),
     classifyIntake(run.request.topic, providers.decisions, call()),
   ]);
+  // The research stopped during the wait, for example because a client asked for the report. The plan makes no call.
+  if (first.stopped) return LATE_PLAN;
+  const results = first.results;
   const intake = run.configuration.intake ?? intakeOf(run, classification);
-  const plan = dispatchablePlan(cappedPlan(stated, Math.max(planMaxBranches, intake.initialBranches)));
+  const options: PlanOptions = { maxBranches: planMaxBranches, ...(results.length === 0 ? {} : { results }) };
+  const stated = await providers.research.plan(run.request.topic, call(), run.createdAt, options);
+  const plan = dispatchablePlan(cappedPlan(stated, Math.max(planMaxBranches, intake.initialBranches)), results.length > 0);
   // The research model bounds no count. A plan with no required question, no branch or a branch without a query
   // cannot guide the research, and a new attempt gives another plan only by chance: it stays out of the ledger, and
   // the coordinator makes the deterministic plan. The class of the question sets the number of branches that the plan

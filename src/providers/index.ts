@@ -185,10 +185,25 @@ export interface SearchProvider {
   extractWithStatus?(request: ExtractRequest, context: CallContext): Promise<ExtractOutcome>;
 }
 
-/** What a call of `plan` states. Each member is optional. */
+/**
+ * What a call of `plan` reads and states (spec.md §4.2). Each member is optional. A call that states no result reads
+ * the question only, and its task asks for at most five branches.
+ */
 export interface PlanOptions {
+  /**
+   * The results of a search of the question that the run made before the plan. The task tells the model that the
+   * results are data: the first findings of the research, and not established facts.
+   */
+  readonly results?: readonly PlanResult[];
   /** The most branches that the plan states. Without it, the task of the plan asks for at most five branches. */
   readonly maxBranches?: number;
+}
+
+/** A result of a search that a call of `plan` reads: its title, its link and the start of its text. */
+export interface PlanResult {
+  readonly title: string;
+  readonly url: string;
+  readonly snippet: string;
 }
 
 export interface ResearchModel {

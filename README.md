@@ -212,6 +212,7 @@ A tuning value sets how a run of a mode does its work. It is not a limit. `<MODE
 | `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` | 15000 | 50000 | 1 to 66666 | The input tokens of the evidence that the report writer reads, at the most. |
 | `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` | 12288 | 12288 | 1 to 32768 | The completion tokens of one call of the report writer, at the most. The reasoning tokens are completion tokens. |
 | `RESEARCH_<MODE>_PLAN_MAX_BRANCHES` | 5 | 5 | 1 to 24 | The most branches that the plan of a run states. |
+| `RESEARCH_<MODE>_PLAN_EVIDENCE_WAIT_MS` | 1500 | 3000 | 0 to 86400000 | The time for which the plan waits for the results of the first search of the run, in milliseconds. |
 
 The variables work in this way:
 
@@ -221,6 +222,7 @@ The variables work in this way:
 4. The window of synthesis and verification must leave time for the research in the wall clock. A window that leaves less than 3 seconds makes admission refuse each run of the mode with `limits_below_minimum`. When you increase `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS`, increase `RESEARCH_<MODE>_WALL_CLOCK_MS` also.
 5. The plan states at most `RESEARCH_<MODE>_PLAN_MAX_BRANCHES` branches, and a branch has 1 to 4 queries. Each query is one search request of the run. A Fast run has 24 search requests: 8 branches with 3 queries each leave one for the speculative search and none for a follow-up. Deep opens one branch for each query of a branch of the plan, so its plan needs no more branches than 5.
 6. The two writer variables set the spend that a run keeps for its report: `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` with 4,000 more input tokens at the input price, and `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` at the output price of the hosted research model. A larger value keeps more spend for the report, so the research admits less work and the least cost limit of the mode is higher.
+7. The task of the plan starts with the speculative search of the run. It waits at most `RESEARCH_<MODE>_PLAN_EVIDENCE_WAIT_MS` for the results of that search. It then reads the question, and the title, the link and the start of the text of at most 10 results that the run has at that moment. The plan can then use the usual spelling or the usual name of the subject of the question. A value of 0 makes the plan read the question only. The wait delays the plan and the first branches of the run: in a measurement of 12 Fast runs, the first search recorded its results 1.01 to 1.46 seconds after the creation of the run. A plan that read results is model output that a page can change. It keeps no query that has a link, an operator of a search engine, an address of this host, a mark of a block or a credential. Its objectives and its questions have no guard. The value of Deep has no measurement.
 
 Measure before you change a value. `python3 -B -m eval.harness bench` runs a fixed set of questions and stores the cost, the latency and the score of each run, and `bun run ops:inspect-run <run-id>` shows each call of one run.
 

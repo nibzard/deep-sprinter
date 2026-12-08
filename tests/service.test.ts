@@ -829,6 +829,7 @@ describe('the research service', () => {
           RESEARCH_FAST_WRITER_CONTEXT_TOKENS: '12000',
           RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS: '16384',
           RESEARCH_FAST_PLAN_MAX_BRANCHES: '7',
+          RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS: '2500',
           RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000',
           // An empty variable is the same as a variable that is not set.
           RESEARCH_DEEP_EXTRACTION_CLAIMS: '  ',
@@ -842,7 +843,10 @@ describe('the research service', () => {
         writerContextBudget: 12_000,
         writerCompletionBudget: 16_384,
         planMaxBranches: 7,
+        planEvidenceWaitMs: 2_500,
       });
+      // A wait of 0 is a value: the plan reads the question only.
+      expect((await admittedConfiguration({ RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS: '0' }, 'quick')).tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, planEvidenceWaitMs: 0 });
       // The window of synthesis and verification is inside the wall clock, so a larger window shortens the research deadline.
       expect((await admittedConfiguration({ RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: '55000' }, 'quick')).limits.researchDeadlineMs).toBe(5_000);
       expect((await admittedConfiguration({ RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000' }, 'deep')).tuning).toEqual({
@@ -865,6 +869,9 @@ describe('the research service', () => {
         ['RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS', '-1', 'an integer from 1 to 32768'],
         ['RESEARCH_FAST_PLAN_MAX_BRANCHES', '0', 'an integer from 1 to 24'],
         ['RESEARCH_DEEP_PLAN_MAX_BRANCHES', '25', 'an integer from 1 to 24'],
+        ['RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS', '-1', `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_DEEP_PLAN_EVIDENCE_WAIT_MS', String(MAX_WALL_CLOCK_MS + 1), `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS', '1500.5', `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
       ];
       for (const [name, value, range] of refused) {
         const error = await errorOf(async () => deploymentConfiguration({ [name]: value }), `${name}="${value}"`);

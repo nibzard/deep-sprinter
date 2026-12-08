@@ -13,6 +13,7 @@ import type {
   GenerationMessage,
   JudgmentInput,
   PlanOptions,
+  PlanResult,
   ScoreInput,
 } from './index';
 import { isSourceUrl } from './sources';
@@ -62,6 +63,8 @@ const CLASSIFICATION_TEXT = field(PROVIDER_LIMITS.classificationTextChars);
 const CLAIM = field(PROVIDER_LIMITS.claimChars);
 const PASSAGE = field(PROVIDER_LIMITS.passageChars);
 const TEXT_MESSAGE = field(PROVIDER_LIMITS.textMessageChars);
+// The title, the link and the text of one result that a call of `plan` reads.
+const PLAN_RESULT_TEXT = field(CONTRACT_LIMITS.topicChars);
 const IDENTIFIER = field(CONTRACT_LIMITS.idChars);
 
 function invalidInput(site: ProviderCallSite, detail: string, message: string): ProviderError {
@@ -243,13 +246,32 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Pa
 
 /** The most branches that a call of `plan` can state. */
 export const MOST_PLAN_BRANCHES = 50;
+/** The most results that a call of `plan` reads in one request. */
+export const MOST_PLAN_RESULTS = 50;
 
-/** Checks the options of a call of `plan`. `maxBranches` is an integer from 1 to `MOST_PLAN_BRANCHES`. */
+/**
+ * Checks the options of a call of `plan`. `maxBranches` is an integer from 1 to `MOST_PLAN_BRANCHES`, and `results`
+ * is a list of at most `MOST_PLAN_RESULTS` results. A result has a `title`, a `url` and a `snippet`, and each is text
+ * with at most the characters of a topic of a run.
+ */
 export function parsePlanOptions(options: unknown, site: ProviderCallSite): PlanOptions {
   if (options === undefined) return {};
   const record = requireObject(site, 'options', options);
   const maxBranches = requireCount(site, 'options.maxBranches', record.maxBranches, MOST_PLAN_BRANCHES);
-  return Object.freeze(maxBranches === undefined ? {} : { maxBranches });
+  const list = record.results === undefined ? [] : requireList(site, 'options.results', record.results, 0, MOST_PLAN_RESULTS);
+  const results = list.map((value, index): PlanResult => {
+    const detail = `options.results[${index}]`;
+    const result = requireObject(site, detail, value);
+    return {
+      title: requireText(site, `${detail}.title`, result.title, PLAN_RESULT_TEXT),
+      url: requireText(site, `${detail}.url`, result.url, PLAN_RESULT_TEXT),
+      snippet: requireText(site, `${detail}.snippet`, result.snippet, PLAN_RESULT_TEXT),
+    };
+  });
+  return Object.freeze({
+    ...(maxBranches === undefined ? {} : { maxBranches }),
+    ...(results.length === 0 ? {} : { results: Object.freeze(results) }),
+  });
 }
 
 export function parseBranchInput(input: unknown, site: ProviderCallSite): BranchInput {

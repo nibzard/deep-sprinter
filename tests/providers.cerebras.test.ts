@@ -46,6 +46,7 @@ import {
   type ProviderAttemptLedger,
   type ProviderErrorCode,
   type ProviderOperation,
+  type PlanOptions,
   type ReasoningEffort,
   type ResearchRole,
   type TokenUsage,
@@ -59,6 +60,7 @@ import {
   strictSchemaOf,
 } from '../src/providers/cerebras/contract';
 import { answerOf, streamAnswerOf } from '../src/providers/cerebras/http';
+import { RESULTS_SENTENCE } from '../src/providers/generation/prompts';
 import { acceptExtraction } from '../src/providers/generation/answers';
 import { ClaimShapeSchema } from '../src/providers/generation/schemas';
 
@@ -431,6 +433,8 @@ function objectNodes(node: unknown): Record<string, unknown>[] {
   return [...(record.type === 'object' ? [record] : []), ...children.flatMap(objectNodes)];
 }
 
+/** One result of a search, as the plan of a run reads it. */
+const RESULT = { title: 'Golden Gate Bridge toll schedule', url: 'https://www.example.org/toll', snippet: 'The toll for a two-axle vehicle is $9.75.' };
 const PLAN_ANSWER = {
   requiredQuestions: [
     { text: 'Which reliability indicators do transit agencies publish?', importance: 1 },
@@ -857,6 +861,21 @@ describe('the research model of Cerebras', () => {
       }
       // The sentences on the assumptions are one part of the task, after the sentences on the branches.
       expect(user?.content).toMatch(/a "hypothesis"\. When the question has more than one common meaning[\s\S]* A question with one meaning needs no "assumptions"\.$/);
+    });
+
+    test('the caller gives the plan the results of a first search, and the request holds them in one block of data', async () => {
+      const { model } = cerebras();
+      answers(completion(JSON.stringify(PLAN_ANSWER)));
+      const results = [
+        { title: 'Golden Gate Bridge toll schedule', url: 'https://www.example.org/toll/schedule', snippet: 'The toll for a two-axle vehicle is $9.75.' },
+        { title: 'Golden Gate Bridge District: tolls', url: 'https://www.example.org/toll/district', snippet: 'FasTrak pays less.' },
+      ];
+      await model.plan(QUESTION, context(), undefined, { results });
+      const user = messagesOf(0)[1]?.content ?? '';
+      // The question and the results are two blocks of data. Each result has its number, its title, its link and the start of its text.
+      expect(user).toContain(`\n[0] Golden Gate Bridge toll schedule <https://www.example.org/toll/schedule>\nThe toll for a two-axle vehicle is $9.75.\n[1] Golden Gate Bridge District: tolls <https://www.example.org/toll/district>\nFasTrak pays less.\n<<<END `);
+      // The task comes after the blocks. Its last sentences say what the results are for.
+      expect(user.endsWith(RESULTS_SENTENCE)).toBe(true);
     });
 
     test('the caller states the most branches that the task of the plan asks for', async () => {
@@ -2671,6 +2690,11 @@ describe('the model of generation without a provider', () => {
       ['plan', () => model.plan('q', context(), undefined, { maxBranches: 0 }), 'options.maxBranches'],
       ['plan', () => model.plan('q', context(), undefined, { maxBranches: 51 }), 'options.maxBranches'],
       ['plan', () => model.plan('q', context(), undefined, { maxBranches: 'eight' as unknown as number }), 'options.maxBranches'],
+      ['plan', () => model.plan('q', context(), undefined, { results: 'none' as unknown as [] }), 'options.results'],
+      ['plan', () => model.plan('q', context(), undefined, { results: new Array(51).fill(RESULT) }), 'options.results'],
+      ['plan', () => model.plan('q', context(), undefined, { results: [{ title: 'A page' }] as unknown as PlanOptions['results'] }), 'options.results[0].url'],
+      ['plan', () => model.plan('q', context(), undefined, { results: [{ ...RESULT, snippet: '  ' }] }), 'options.results[0].snippet'],
+      ['plan', () => model.plan('q', context(), undefined, { results: [{ ...RESULT, title: OVERLONG(CONTRACT_LIMITS.topicChars) }] }), 'options.results[0].title'],
       ['extract', extract({ question: 'q', objective: 'o' }), 'input.sources'],
       ['extract', extract({ question: 'q', objective: 'o', sources: [], passages: 'none' }), 'input.passages'],
       [

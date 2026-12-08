@@ -114,6 +114,13 @@ describe('the scheduling of the coordinator in the process of the API', () => {
       'the end of the speculative search',
     );
 
+    // The plan read the evidence of that search. Its call is in flight.
+    await eventually(
+      async () => ((await worker.store.listProviderAttempts(runId)).some((attempt) => attempt.operation === 'plan') ? true : undefined),
+      30_000,
+      'the call of the plan',
+    );
+
     const answeredAt = Date.now();
     const answer = await client.call('POST', `/v1/research-runs/${runId}/actions/finalize`);
     expect([answer.status, answer.body.status, answer.body.report]).toEqual([200, 'finalizing', null]);
