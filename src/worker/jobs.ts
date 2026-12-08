@@ -36,9 +36,11 @@ import {
   PROVIDER_LIMITS,
   dependenceByScreen,
   excerptSnapshotOf,
+  isStorableContent,
   normalizeQuery,
   ProviderError,
   selectReportWriter,
+  startOf,
   writeReport,
   type CallContext,
   type DependenceJudgment,
@@ -162,11 +164,22 @@ function storableSnapshot(snapshot: SourceSnapshot): boolean {
 }
 
 /**
- * `true` when a request of a decision can read the capture. The ledger accepts its texts, and the passage is not longer
- * than the ledger accepts. Such a capture gives no snippet to a hosted model.
+ * The text of the passage of one source: the start of its captured content, with at most `PASSAGE_TEXT_CHARS` code
+ * points. A search answer states the excerpts of a page as one text, and most of these texts are longer than the
+ * ledger accepts for a passage. One source gives one passage, so a model reads the start of the page. The capture
+ * keeps the complete text.
+ */
+function passageTextOf(content: string): string {
+  return startOf(content, PASSAGE_TEXT_CHARS);
+}
+
+/**
+ * `true` when a request of a model can read the capture, because the ledger and the store accept it: the ledger
+ * accepts each text of its snapshot, and the store can keep its content. Such a capture gives the start of its
+ * content to a hosted model as the passage of the source. The other captures give no passage.
  */
 function readableCapture(capture: SourceCapture): boolean {
-  return storableSnapshot(capture.snapshot) && [...capture.content].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(capture.content);
+  return storableSnapshot(capture.snapshot) && !hasUnstorableText(capture.content) && isStorableContent(capture.content);
 }
 
 export interface JobWork {
@@ -473,7 +486,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     for (let at = 0; at < readable.length; at += PROVIDER_LIMITS.sourcesPerJudgment) {
       const batch = readable.slice(at, at + PROVIDER_LIMITS.sourcesPerJudgment);
       const results = await judge(
-        { question: run.request.topic, sources: batch.map(({ capture }) => ({ title: capture.snapshot.title, snippet: capture.content })) },
+        { question: run.request.topic, sources: batch.map(({ capture }) => ({ title: capture.snapshot.title, snippet: passageTextOf(capture.content) })) },
         call(),
       ).catch(() => undefined);
       if (results === undefined) {
@@ -518,7 +531,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     const judge = providers.decisions?.judgeDependence?.bind(providers.decisions);
     if (judge === undefined) return;
     /** The title and the excerpt of a source, as the judgment of dependence reads them. */
-    const textOf = (item: Found): { title: string; snippet: string } => ({ title: item.capture.snapshot.title, snippet: item.capture.content });
+    const textOf = (item: Found): { title: string; snippet: string } => ({ title: item.capture.snapshot.title, snippet: passageTextOf(item.capture.content) });
     /** The group that a source has before this answer: the group of its adapter, or the group of an earlier answer. */
     const knownOf = (item: Found): string | undefined => item.capture.snapshot.independenceGroup ?? groups.get(item.capture.snapshot.id);
     const parentOf = new Map<string, string>();
@@ -644,7 +657,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     // repetition here too.
     for (const item of items) if (item.repeated) repeated.add(item.capture.snapshot.id);
     const sources = orderSources(items.map(captureOf));
-    const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
+    const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: passageTextOf(content) }));
     foundSources.push(...sources);
     try {
       const recorded = await operations.recordEvidence(run.id, {
@@ -690,10 +703,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   }
 
   // The text of each passage goes with the sources. A source snapshot has no text, and a hosted model reads no store.
-  // The model reads only a passage that the ledger accepts: the ledger refuses a longer text and a text with U+0000 or
-  // a lone surrogate, in the passage or in the snapshot of its source, and a hosted model has its own limit for the
-  // text of a passage. One long search result must not fail the call. The result of the task names each value that
-  // the ledger did not accept.
+  // The model reads only a passage of a source whose capture the ledger and the store accept (`readableCapture`). Each
+  // passage is the start of the captured content, within the limit of the ledger, and a hosted model has a higher
+  // limit for the text of a passage. The result of the task names each value that the ledger did not accept.
   // The searches of two queries can find one source. The ledger keeps it once, by its canonical link and the hash of
   // its content.
   // The queries ended together, so the order of `found` is the order in which they ended. The batch of the claims
@@ -704,11 +716,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   // The batch of the claims states each source in the rank of the branch: a source of a primary source comes first,
   // and a repetition comes last. The first passage that a query found stays the passage of its source.
   const sources = orderSources(uniqueSources(ordered.flatMap((item) => item.sources)));
-  const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: content }));
-  const storable = new Set(sources.filter(({ snapshot }) => storableSnapshot(snapshot)).map(({ snapshot }) => snapshot.id));
-  const readable = passages.filter(
-    (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
-  );
+  const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: passageTextOf(content) }));
+  const readableIds = new Set(sources.filter(readableCapture).map(({ snapshot }) => snapshot.id));
+  const readable = passages.filter((passage) => readableIds.has(passage.sourceId));
   // The extraction reads at most `EXTRACTION_SOURCES` passages, and it gets only the sources of the passages that it reads.
   const sourceById = new Map(sources.map(({ snapshot }) => [snapshot.id, snapshot]));
   const dateRank = (sourceId: string): number => {
@@ -810,8 +820,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       const relevance = judged.get(snapshot.id)?.relevance.decision;
       const unjudged = relevance === undefined && judgeFailed && !unreadable.has(snapshot.id);
       const ambiguous = unjudged || relevance?.label === 'no' || relevance?.uncertain === true;
-      const contradiction = [...content].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(content) &&
-        supported.some((claim) => contradictsByRule(claim.text, content));
+      const contradiction = !hasUnstorableText(content) && supported.some((claim) => contradictsByRule(claim.text, passageTextOf(content)));
       return ambiguous || contradiction || input.adversarial === true;
     })
     .map(({ snapshot }) => ({ source: snapshot.id, questions: [...(input.requiredQuestionIds ?? [])] }));

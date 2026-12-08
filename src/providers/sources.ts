@@ -4,7 +4,7 @@ import { isNonPublicHost } from '../research/evidence/links';
 import { hasUnstorableText } from '../research/evidence/text';
 import type { Id } from '../research/runs/index';
 import { ContractValidationError, parseContract, safeParseContract } from '../service/validation/errors';
-import { CONTRACT_LIMITS } from '../service/validation/limits';
+import { CONTRACT_LIMITS, STORE_LIMITS } from '../service/validation/limits';
 import { SourceUrlSchema, text } from '../service/validation/primitives';
 import { SourceSnapshotSchema } from '../service/validation/schemas';
 import { ProviderError, type ProviderCallSite } from './errors';
@@ -51,6 +51,15 @@ export function contentHashOf(content: string): string {
 /** The start of `value` with at most `maxChars` code points. Text lengths of the contract count code points. */
 export function startOf(value: string, maxChars: number): string {
   return Array.from(value).slice(0, maxChars).join('');
+}
+
+/**
+ * `true` when a store can keep `content` as the captured content of a source: its UTF-8 encoding has at most
+ * `STORE_LIMITS.sourceContentBytes` bytes. The service refuses a capture above that limit before the store receives
+ * the batch of evidence.
+ */
+export function isStorableContent(content: string): boolean {
+  return Buffer.byteLength(content, 'utf8') <= STORE_LIMITS.sourceContentBytes;
 }
 
 // Whitespace, control and format characters do not show. It is the rule of the required text of the contract.

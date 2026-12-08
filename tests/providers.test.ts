@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { SourceSnapshot } from '../src/research/evidence/index';
 import type { ContractIssueReason } from '../src/service/validation/errors';
 import { parseContract, safeParseContract } from '../src/service/validation/errors';
-import { CONTRACT_LIMITS } from '../src/service/validation/limits';
+import { CONTRACT_LIMITS, STORE_LIMITS } from '../src/service/validation/limits';
 import { SourceUrlSchema } from '../src/service/validation/primitives';
 import { SOURCE_CAPTURE_TYPES, SOURCE_PROVIDERS, SourceSnapshotSchema } from '../src/service/validation/schemas';
 import {
@@ -28,6 +28,7 @@ import {
   createSourceSnapshot,
   excerptSnapshotOf,
   isSourceUrl,
+  isStorableContent,
   loadFixtureSet,
   matchKey,
   microUsdToUsd,
@@ -2949,6 +2950,16 @@ describe('provider adapters', () => {
       expect(cutAtStart.startsWith(`…\u{10400}${'a'.repeat(30)} decoding `)).toBe(true);
       expect(cutAtStart.length).toBeLessThanOrEqual(100);
       for (const snippet of [cutAtEnd, cutAtStart]) expect(loneSurrogate.test(snippet)).toBe(false);
+    });
+
+    test('a content that a store keeps has at most the limit of the store in bytes of UTF-8', () => {
+      const { sourceContentBytes } = STORE_LIMITS;
+      expect(isStorableContent('')).toBe(true);
+      expect(isStorableContent('a'.repeat(sourceContentBytes))).toBe(true);
+      expect(isStorableContent('a'.repeat(sourceContentBytes + 1))).toBe(false);
+      // The limit counts bytes and not characters. `€` has three bytes.
+      const whole = '€'.repeat(Math.floor(sourceContentBytes / 3));
+      expect([isStorableContent(`${whole}a`), isStorableContent(`${whole}aa`)]).toEqual([true, false]);
     });
 
     test('the canonical link is the parsed link without an empty fragment', () => {

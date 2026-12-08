@@ -193,9 +193,9 @@ const AT_LIMIT_RESULT: SearchResult = { url: 'https://www.baynews.com/toll-2026'
 const REFUSED_LINK_RESULT: SearchResult = { url: 'javascript:alert(1)', title: 'A refused link', snippet: 'A snippet of a refused link.' };
 /** A search result with a text above the limit of a passage for a model (50,000 characters) and for the ledger (1,000 characters). */
 const LONG_RESULT: SearchResult = { url: 'https://goldengate.org/toll/long-excerpt', title: 'District toll page: the long excerpt', snippet: 'x'.repeat(60_000) };
-/** A search result with a text of exactly the limit of a passage of the ledger, and one with one code point more. */
+/** A search result with a text of exactly the limit of a passage of the ledger, and one whose text continues above the limit. */
 const AT_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/at-the-limit-of-a-passage', title: 'District toll page: a text at the limit of a passage', snippet: 'y'.repeat(PASSAGE_TEXT_CHARS) };
-const ABOVE_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/above-the-limit-of-a-passage', title: 'District toll page: a text above the limit of a passage', snippet: 'y'.repeat(PASSAGE_TEXT_CHARS + 1) };
+const ABOVE_PASSAGE_LIMIT_RESULT: SearchResult = { url: 'https://goldengate.org/toll/above-the-limit-of-a-passage', title: 'District toll page: a text above the limit of a passage', snippet: `${'z'.repeat(PASSAGE_TEXT_CHARS)} The text of the page continues above the limit of a passage.` };
 
 let database: PrivateDatabase;
 let admin: pg.Pool;
@@ -516,6 +516,8 @@ async function attemptsOf(runId: string): Promise<{ provider: string; operation:
 }
 
 const captureCount = async (runId: string): Promise<number> => Number((await admin.query<{ count: number }>('select count(*)::int as count from source_contents where run_id = $1', [runId])).rows[0]?.count);
+/** The text of one stored capture. */
+const storedContent = async (runId: string, sourceId: string): Promise<string | null> => (await admin.query<{ content: string }>('select content from source_contents where run_id = $1 and source_id = $2', [runId, sourceId])).rows[0]?.content ?? null;
 
 /** The error that `work` throws, or rejects with. A call that does not fail fails the test. */
 async function errorOf<T = Error>(work: () => Promise<unknown> | unknown): Promise<T> {
@@ -4030,7 +4032,7 @@ describe('the evidence batch above the limit of the store', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
-  test('the branch job keeps its batch when one search result is above the limit of the store and another is too long for a passage', async () => {
+  test('the branch job keeps its batch when one search result is above the limit of the store, and it reads the start of a result above the limit of a passage', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
     const branch = plan.branches[0] as ResearchPlan['branches'][number];
@@ -4038,7 +4040,8 @@ describe('the evidence batch above the limit of the store', () => {
     const params = await admitJob(run, 'research.branch', work, work);
     // The search of the test adds two results to the first query: one with a captured content above the limit of the
     // store, and one with a text above the limit of a passage. Each adapter of a research model refuses a passage
-    // above its limit: with that text in the call, the call fails and the task fails with it.
+    // above its limit: with that text in the call, the call fails and the task fails with it. The model reads the
+    // start of the long text, as one passage that the ledger accepts.
     const search = providers.retrieval.default.search;
     const firstQuery = normalizeQuery(branch.queries[0] as string);
     const wide: SearchProvider = {
@@ -4071,24 +4074,26 @@ describe('the evidence batch above the limit of the store', () => {
     const accepted = result.accepted as { sources: number; passages: number; candidates: number };
     expect(found).toBeGreaterThan(2);
     expect(accepted.candidates).toBeGreaterThan(0);
-    // The model read no text above the limit of a passage, and it got the sources of the passages that it read.
+    // The model read no text above the limit of a passage, and it got the sources of the passages that it read. The
+    // long result is there with the start of its text, and the capture above the limit of the store is not there.
     const input = given as ExtractionInput;
     const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
-    expect(read).toHaveLength(found - 2);
-    expect(input.sources).toHaveLength(found - 2);
+    expect(read).toHaveLength(found - 1);
+    expect(input.sources).toHaveLength(found - 1);
     expect(read.every((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS)).toBe(true);
     expect(input.sources.map((source) => source.id)).toEqual(read.map((passage) => passage.sourceId));
-    for (const refused of [OVERSIZED_RESULT, LONG_RESULT]) expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(refused.url))).toBe(false);
+    const longSource = input.sources.find((source) => source.canonicalUrl === canonicalizeUrl(LONG_RESULT.url));
+    expect(read.find((passage) => passage.sourceId === longSource?.id)?.text).toBe('x'.repeat(PASSAGE_TEXT_CHARS));
+    expect(input.sources.some((source) => source.canonicalUrl === canonicalizeUrl(OVERSIZED_RESULT.url))).toBe(false);
     // The outcome of the task names each refused value with its location and its code: the capture above the limit of
-    // the store, the passage that quotes it, and the passage above the limit of the ledger.
+    // the store, and the passage that quotes it.
     const rejected = result.rejected as { path: string; code: string }[];
     const long = Number(/sources\[(\d+)\]\.content/.exec(rejected.find((item) => item.code === 'too_big')?.path ?? '')?.[1]);
     expect(rejected.map(({ path, code }) => [path, code])).toEqual([
       [`sources[${long}].content`, 'too_big'],
       [`passages[${long}]`, 'unknown_source'],
-      [`passages[${long + 1}].text`, 'too_big'],
     ]);
-    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: found - 2 } });
+    expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0, accepted: { sources: found - 1, passages: found - 1 } });
     // The adapter writes through one operation only: one batch for each query that found a source, and the batch of
     // the claims, which has the key of the task.
     expect([...new Set(spy.writes())]).toEqual(['recordEvidence']);
@@ -4096,22 +4101,23 @@ describe('the evidence batch above the limit of the store', () => {
     expect(ledger?.batchIds.at(-1)).toBe(params.taskKey);
     expect(spy.writes()).toHaveLength(ledger?.batchIds.length ?? 0);
     for (const batch of ledger?.batchIds ?? []) expect(batch === params.taskKey || /^:q\d+$/.test(batch.slice(params.taskKey.length))).toBe(true);
-    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 2, accepted.candidates]);
-    // The store has the capture of each source but the one above its limit.
+    expect([ledger?.sources.length, ledger?.passages.length, ledger?.candidates.length]).toEqual([found - 1, found - 1, accepted.candidates]);
+    // The store has the capture of each source but the one above its limit, and the capture keeps the complete text.
     expect(await captureCount(run.id)).toBe(found - 1);
+    expect(await storedContent(run.id, longSource?.id ?? '')).toBe(LONG_RESULT.snippet);
     expect(await store.tasks.get(run.id, params.taskKey)).toMatchObject({ state: 'succeeded', result: outcome.ok ? outcome.result : null });
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
-  test('the branch job gives the model a passage with exactly the limit of a passage and no passage with one code point more', async () => {
+  test('the branch job gives the model a passage with exactly the limit of a passage, and the start of a text above the limit', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     const { run, plan } = await plannedRun(providers);
     const branch = plan.branches[0] as ResearchPlan['branches'][number];
     const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
     const params = await admitJob(run, 'research.branch', work, work);
     // The search of the test adds two results to the first query: one with a text of exactly the limit of a passage,
-    // and one with one code point more.
+    // and one whose text continues above the limit.
     const search = providers.retrieval.default.search;
     const firstQuery = normalizeQuery(branch.queries[0] as string);
     const wide: SearchProvider = {
@@ -4139,21 +4145,23 @@ describe('the evidence batch above the limit of the store', () => {
     expect(outcome.ok).toBe(true);
     const result = outcome.ok ? outcome.result : {};
     const found = result.sources as number;
-    // The model read each passage but the one above the limit. The passage with exactly the limit is there, with the
-    // text that the search gave.
+    // The model read each passage. The passage with exactly the limit is there with the text that the search gave.
+    // The passage of the longer text is the start of that text, with exactly the limit.
     const input = given as ExtractionInput;
     const read = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
     expect(found).toBeGreaterThan(2);
-    expect(read).toHaveLength(found - 1);
+    expect(read).toHaveLength(found);
     expect(read.filter((passage) => passage.text === AT_PASSAGE_LIMIT_RESULT.snippet)).toHaveLength(1);
     expect(read.every((passage) => [...passage.text].length <= PASSAGE_TEXT_CHARS)).toBe(true);
     const givenUrls = new Set(input.sources.map((source) => source.canonicalUrl));
     expect(input.sources).toHaveLength(read.length);
     expect(givenUrls.has(canonicalizeUrl(AT_PASSAGE_LIMIT_RESULT.url))).toBe(true);
-    expect(givenUrls.has(canonicalizeUrl(ABOVE_PASSAGE_LIMIT_RESULT.url))).toBe(false);
-    // The batch states the passage above the limit for its source, and the ledger refuses that text.
-    const rejected = result.rejected as { path: string; code: string }[];
-    expect(rejected.map(({ path, code }) => [path.replace(/\d+/g, 'n'), code])).toEqual([['passages[n].text', 'too_big']]);
+    const above = input.sources.find((source) => source.canonicalUrl === canonicalizeUrl(ABOVE_PASSAGE_LIMIT_RESULT.url));
+    expect(read.find((passage) => passage.sourceId === above?.id)?.text).toBe('z'.repeat(PASSAGE_TEXT_CHARS));
+    // The ledger accepted each passage of the batch.
+    expect(result.rejected).toEqual([]);
+    const { ledger } = await service.loadRun(run.id);
+    expect([ledger?.sources.length, ledger?.passages.length]).toEqual([found, found]);
     expect(result).toMatchObject({ outcome: 'applied', round: 1, skipped: 0 });
     expect(log.text()).not.toContain('"level":"error"');
     await service.cancelRun(OWNER, run.id);
