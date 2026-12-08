@@ -175,7 +175,28 @@ function contentTokens(text: string): string[] {
   return words.filter((word) => !QUERY_STOP_WORDS.has(word));
 }
 
+// The least letters of a word for which one change gives the same word. A shorter word is often another word with one
+// change, as `price` and `prime`.
+const SPELLING_WORD_CHARS = 6;
+
+/**
+ * `true` when `left` and `right` are the same word, or one word after one change: a letter replaced, added or removed,
+ * or two adjacent letters exchanged.
+ */
+function withinOneChange(left: string, right: string): boolean {
+  if (left === right) return true;
+  if (Math.abs(left.length - right.length) > 1) return false;
+  const [short, long] = left.length < right.length ? [left, right] : [right, left];
+  let at = 0;
+  while (at < short.length && short[at] === long[at]) at += 1;
+  if (at === short.length) return true;
+  if (short.length < long.length) return short.slice(at) === long.slice(at + 1);
+  if (short.slice(at + 1) === long.slice(at + 1)) return true;
+  return short.slice(at + 2) === long.slice(at + 2) && short[at] === long[at + 1] && short[at + 1] === long[at];
+}
+
 function sharesTopicToken(queryTokens: readonly string[], referenceTokens: ReadonlySet<string>): boolean {
+  const names = [...referenceTokens].filter((token) => token.length >= SPELLING_WORD_CHARS);
   for (const token of queryTokens) {
     if (referenceTokens.has(token)) return true;
     if (token.length >= 4) {
@@ -184,6 +205,7 @@ function sharesTopicToken(queryTokens: readonly string[], referenceTokens: Reado
         if (ref.length >= 4 && ref.slice(0, 4) === prefix) return true;
       }
     }
+    if (token.length >= SPELLING_WORD_CHARS && names.some((name) => withinOneChange(token, name))) return true;
   }
   return false;
 }
@@ -196,9 +218,10 @@ function sharesTopicToken(queryTokens: readonly string[], referenceTokens: Reado
  *    no address of the host or of the metadata service of a cloud, no mark of a block and no credential.
  * 2. With a `context`, the query is also on the topic. It has a word of the topic, of the objective or of one of the
  *    questions. A word has two or more letters or digits and is not a function word of English. A word of four or more
- *    characters is the same word when its four first characters are the same, so `tolls` has the word `toll`. A script
- *    that writes no space between its words gives each sequence of two characters as a word. When the topic, the
- *    objective and the questions have no word, no query is on the topic.
+ *    characters is the same word when its four first characters are the same, so `tolls` has the word `toll`. A word of
+ *    six or more letters is also the same word after one change, so `Diocletian` has the word `dicoletian` of a topic
+ *    with a misspelled name. A script that writes no space between its words gives each sequence of two characters as
+ *    a word. When the topic, the objective and the questions have no word, no query is on the topic.
  *
  * Without a `context`, the query has no topic: the first rule stays.
  */

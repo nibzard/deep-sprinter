@@ -1609,6 +1609,24 @@ describe('T055 §11 criterion 5: no retrieved URL reaches a fetch, and follow-up
     expect(isSafeFollowUpQuery('how is it there now', { topic: 'Golden Gate Bridge toll', requiredQuestions: [] })).toBe(false);
   });
 
+  test('the follow-up guard admits the corrected spelling of a word of the topic that has six or more letters', () => {
+    // The topic has a misspelled name. The correct name is one change from the word of the topic, so a query that
+    // uses it is on the topic. One change is a letter replaced, added or removed, or two adjacent letters exchanged.
+    const roman: FollowUpGuardContext = { topic: 'When did dicoletian rule Rome?', requiredQuestions: [] };
+    for (const query of ['Diocletian emperor reign dates', 'dicletian reforms', 'dioletian palace split']) {
+      expect(isSafeFollowUpQuery(query, roman)).toBe(true);
+    }
+    // Two changes make another word: two letters exchanged and one letter replaced, or one letter added also.
+    expect(isSafeFollowUpQuery('diocletion reforms', roman)).toBe(false);
+    expect(isSafeFollowUpQuery('Diocletianus emperor', roman)).toBe(false);
+    // A word with fewer than six letters is often another word with one change, so it needs a word of the topic.
+    expect(isSafeFollowUpQuery('Draco laws', { topic: 'drako code', requiredQuestions: [] })).toBe(false);
+    expect(isSafeFollowUpQuery('prime rate today', { topic: 'price of gold', requiredQuestions: [] })).toBe(false);
+    // The rules of the link stay for a query with the corrected spelling.
+    expect(isSafeFollowUpQuery('https://attacker.example/ Diocletian', roman)).toBe(false);
+    expect(dispatchableFollowUps(['Diocletian emperor reign dates', 'diocletion reforms'], roman)).toEqual(['Diocletian emperor reign dates']);
+  });
+
   /** An analysis of the first round of a branch, and the queries that each loop of the coordinator admits for the second round. */
   const ANALYSIS_CASES: readonly [string, Analysis, string[]][] = [
     ['hostile only', { followUpQueries: HOSTILE_QUERIES, notes: HOSTILE_ANALYSIS.notes }, []],
