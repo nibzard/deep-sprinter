@@ -180,6 +180,24 @@ export function ResearchScreen(): ReactElement {
     };
   }, [follow, start]);
 
+  function reset(): void {
+    active.current?.stream.abort();
+    active.current = null;
+    retry.current = null;
+    live.current = false;
+    rememberRun(null);
+    rememberPendingRun(null);
+    setQuestion('');
+    setDepth('quick');
+    setWriter('default');
+    setState(initialResearchState);
+    setBusy(false);
+    setCancelPending(false);
+    setError(null);
+    setUnavailableSince(null);
+    window.scrollTo(0, 0);
+  }
+
   const sotaAvailable = capabilities?.sotaAvailable === true && capabilities.writerModes.includes('sota');
   // While the form follows a run, it states the writer of that run, also when the capabilities no longer offer it.
   const chosenWriter = sotaAvailable ? writer : 'default';
@@ -230,43 +248,52 @@ export function ResearchScreen(): ReactElement {
 
   const showProgress = state.phase !== 'idle' || error !== null;
   return (
-    <main className={`research-screen${showProgress ? ' has-progress' : ''}`}>
-      <header className="research-intro">
-        <h1>What would you like to research?</h1>
-        {!showProgress && <p>Ask a question. Deep Sprinter searches many sources at once and writes a report you can check.</p>}
-      </header>
-      <form className="research-form" onSubmit={submit}>
-        <label className="sr-only" htmlFor="research-question">Research question</label>
-        <textarea id="research-question" value={question} rows={3} required readOnly={busy}
-          placeholder="For example: how have heat pump sales in Europe changed since 2020?"
-          onInput={(event) => setQuestion(event.currentTarget.value)} onKeyDown={submitOnShortcut} />
-        <div className="research-controls">
-          <label className="select-chip">
-            <span>Research mode</span>
-            <select value={depth} disabled={busy} onChange={(event) => setDepth(event.target.value === 'deep' ? 'deep' : 'quick')}>
-              <option value="quick">Fast</option>
-              <option value="deep">Deep</option>
-            </select>
-          </label>
-          <label className="select-chip">
-            <span>Report writer</span>
-            <select value={shownWriter} disabled={busy} onChange={(event) => setWriter(event.target.value === 'sota' ? 'sota' : 'default')}>
-              <option value="default">{writerLabel}</option>
-              {(sotaAvailable || shownWriter === 'sota') && <option value="sota">SOTA</option>}
-            </select>
-          </label>
-          <span className="shortcut-hint" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd></span>
-          <button type="submit" disabled={busy || question.trim() === ''}>
-            Start research
-            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+    <>
+      <header className="site-header">
+        <div className="site-header-inner">
+          <button type="button" className="site-brand" onClick={reset}>
+            <span aria-hidden="true" />Deep Sprinter
           </button>
         </div>
-        {capabilitiesFailed && <p className="form-note" role="status">Could not load writer options.</p>}
-      </form>
-      {showProgress && (
-        <ResearchProgress state={state} busy={busy} error={error} unavailableSince={unavailableSince}
-          cancelPending={cancelPending} onCancel={cancel} listSources={client.listSources} />
-      )}
-    </main>
+      </header>
+      <main className={`research-screen${showProgress ? ' has-progress' : ''}`}>
+        <header className="research-intro">
+          <h1>What would you like to research?</h1>
+          {!showProgress && <p>Ask a question. Deep Sprinter searches many sources at once and writes a report you can check.</p>}
+        </header>
+        <form className="research-form" onSubmit={submit}>
+          <label className="sr-only" htmlFor="research-question">Research question</label>
+          <textarea id="research-question" value={question} rows={3} required readOnly={busy}
+            placeholder="For example: how have heat pump sales in Europe changed since 2020?"
+            onInput={(event) => setQuestion(event.currentTarget.value)} onKeyDown={submitOnShortcut} />
+          <div className="research-controls">
+            <label className="select-chip">
+              <span>Research mode</span>
+              <select value={depth} disabled={busy} onChange={(event) => setDepth(event.target.value === 'deep' ? 'deep' : 'quick')}>
+                <option value="quick">Fast</option>
+                <option value="deep">Deep</option>
+              </select>
+            </label>
+            <label className="select-chip">
+              <span>Report writer</span>
+              <select value={shownWriter} disabled={busy} onChange={(event) => setWriter(event.target.value === 'sota' ? 'sota' : 'default')}>
+                <option value="default">{writerLabel}</option>
+                {(sotaAvailable || shownWriter === 'sota') && <option value="sota">SOTA</option>}
+              </select>
+            </label>
+            <span className="shortcut-hint" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd></span>
+            <button type="submit" disabled={busy || question.trim() === ''}>
+              Start research
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+            </button>
+          </div>
+          {capabilitiesFailed && <p className="form-note" role="status">Could not load writer options.</p>}
+        </form>
+        {showProgress && (
+          <ResearchProgress state={state} busy={busy} error={error} unavailableSince={unavailableSince}
+            cancelPending={cancelPending} onCancel={cancel} listSources={client.listSources} />
+        )}
+      </main>
+    </>
   );
 }

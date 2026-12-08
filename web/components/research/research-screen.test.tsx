@@ -264,6 +264,53 @@ function submitRun(view: ReturnType<typeof render>): void {
   fireEvent.click(view.getByRole('button', { name: 'Start research' }));
 }
 
+test('returns to a blank start screen from a run with findings', async () => {
+  const stream = runStream();
+  const fetch = mockRun((url) => url === `/api${runPath}/stream?after=0` ? stream.response() : undefined);
+  const view = render(<ResearchScreen />);
+  await view.findByRole('option', { name: 'SOTA' });
+  fireEvent.change(view.getByRole('combobox', { name: 'Research mode' }), { target: { value: 'deep' } });
+  fireEvent.change(view.getByRole('combobox', { name: 'Report writer' }), { target: { value: 'sota' } });
+  submitRun(view);
+  stream.emit(...draftEvents());
+  await view.findByRole('heading', { name: 'Bridge toll' });
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId);
+
+  fireEvent.click(view.getByRole('button', { name: 'Deep Sprinter' }));
+
+  const question = view.getByRole('textbox', { name: 'Research question' });
+  expect(question).toHaveProperty('value', '');
+  expect(question).toHaveProperty('readOnly', false);
+  expect(view.getByRole('option', { name: 'Fast', selected: true })).toBeTruthy();
+  expect(view.getByRole('option', { name: 'Configured Qwen model', selected: true })).toBeTruthy();
+  expect(view.queryByRole('region', { name: 'Research progress' })).toBeNull();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBeNull();
+  await waitFor(() => expect(stream.stop).toHaveBeenCalled());
+
+  view.unmount();
+  fetch.mockClear();
+  const fresh = render(<ResearchScreen />);
+  await fresh.findByRole('option', { name: 'Configured Qwen model' });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/v1/capabilities']);
+  expect(fresh.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', '');
+});
+
+test('clears a pending submission and ignores its late response', async () => {
+  const create = Promise.withResolvers<Response>();
+  const fetch = mockRun((url) => url === `/api${runsPath}` ? create.promise : undefined);
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  expect(window.sessionStorage.getItem(pendingRunKey)).not.toBeNull();
+
+  fireEvent.click(view.getByRole('button', { name: 'Deep Sprinter' }));
+  await act(async () => { create.resolve(Response.json(queued, { status: 202 })); });
+
+  expect(window.sessionStorage.getItem(pendingRunKey)).toBeNull();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBeNull();
+  expect(view.queryByRole('region', { name: 'Research progress' })).toBeNull();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/v1/capabilities', `/api${runsPath}`]);
+});
+
 test('stores the pending submission before a 202 and clears it afterward', async () => {
   const previousRun = 'run_previous';
   window.sessionStorage.setItem(currentRunKey, previousRun);

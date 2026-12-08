@@ -10,12 +10,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }): ReactElement {
   return (
     <html lang="en">
-      <body>
-        <header className="site-header">
-          <div className="site-brand"><span aria-hidden="true" />Deep Sprinter</div>
-        </header>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }
