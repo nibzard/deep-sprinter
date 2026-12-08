@@ -37,7 +37,7 @@ import type { WorkerDecisions } from './decisions';
  * 1. The pass screens each statement of the material claims with the entailment screening of the decision provider.
  *    One request holds 50 statements with the passage that each cites.
  * 2. The research model reads a statement that the screening did not settle, and each synthesis and calculation that
- *    the screening did not entail with certainty.
+ *    the screening did not entail with certainty. The calls start together.
  * 3. The pass patches the text: a hedge before a statement that the evidence does not support, and the removal of a
  *    statement that the evidence contradicts.
  *
@@ -122,12 +122,13 @@ const stopsPass = (error: unknown): boolean => error instanceof ProviderError &&
  * the statements of the executive summary and of the direct answer. It sends each one to the screening with the passage
  * that it cites. A statement of the decision provider that is certain settles its statement, except a synthesis and a
  * calculation that the screening does not entail: those go to the research model. The research model also reads each
- * statement with an uncertain screening, the conclusions first and at most `MAX_ESCALATIONS` in one pass.
+ * statement with an uncertain screening: at most `MAX_ESCALATIONS` in one pass, and the conclusions first. The calls
+ * start together, so the pass takes the time of the slowest call.
  *
  * When the decision provider fails, a rule in code judges the statements of the request. A statement that no one
  * judged stays unsettled, and the report is `partial` when the statement is material. The time limit of the job ends
- * the screening and the escalation: the statements that they did not reach stay unsettled. A refusal of the budget
- * ends the pass with its error.
+ * the screening and the escalation: the statements that they did not settle stay unsettled. A refusal of the budget
+ * of the run ends the pass with its error.
  */
 export async function checkClaims(work: ClaimPassWork, draft: ReportDraft): Promise<CheckedDraft> {
   const { dossier, decisions, judge, call, now } = work;
@@ -193,20 +194,21 @@ export async function checkClaims(work: ClaimPassWork, draft: ReportDraft): Prom
     if (after.escalate) escalation.push({ located, passage: passages.get(located.key) ?? '' });
   }
 
-  // 3. The escalation to the research model. The conclusions go first, and each group keeps the order of the draft.
+  // 3. The escalation to the research model. The conclusions go first, and the calls start together: a slow statement
+  //    delays no other, and the pass takes the time of the slowest call.
   let escalationMs = 0;
-  if (judge !== undefined && escalation.length > 0) {
+  if (judge !== undefined && escalation.length > 0 && now() < deadline) {
     const escalationStartedAt = now();
     escalation.sort((left, right) => Number(right.located.statement.conclusion) - Number(left.located.statement.conclusion));
-    for (const { located, passage } of escalation.slice(0, MAX_ESCALATIONS)) {
-      if (now() >= deadline) break;
+    /** Reads one statement and keeps the judgment of the model. A model that gave no usable answer leaves the screening. */
+    const read = async ({ located, passage }: Item): Promise<void> => {
       let answer: { entailed: boolean; confidence: number } | undefined;
       try {
         answer = await judge.complete(entailmentRequestOf({ statement: located.statement.text, passage }), call());
       } catch (error) {
         if (stopsPass(error)) throw error;
       }
-      if (answer === undefined) continue;
+      if (answer === undefined) return;
       judgments.set(located.key, {
         ...located.statement,
         source: 'research_model',
@@ -214,6 +216,21 @@ export async function checkClaims(work: ClaimPassWork, draft: ReportDraft): Prom
         certain: true,
         verdict: afterEscalation(answer.entailed, !answer.entailed && contradictsByRule(located.statement.text, passage)),
       });
+    };
+    // The reservations of the calls in flight count as spend. The budget of the run can refuse a call for that reason
+    // while it admits the other calls. The pass reads each refused statement one after another when the others end.
+    const refused: Item[] = [];
+    await Promise.all(escalation.slice(0, MAX_ESCALATIONS).map(async (item) => {
+      try {
+        await read(item);
+      } catch (error) {
+        if (!(error instanceof ProviderError && error.budgetRefused)) throw error;
+        refused.push(item);
+      }
+    }));
+    for (const item of refused) {
+      if (now() >= deadline) break;
+      await read(item);
     }
     escalationMs = now() - escalationStartedAt;
   }

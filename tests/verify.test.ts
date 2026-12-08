@@ -60,6 +60,9 @@ import type { WorkerDecisions } from '../src/worker/decisions';
 import { createJobHandler, createResearchLoop, jobTaskKey, type WorkerProviders } from '../src/worker/index';
 import { TERMINAL_REASONS } from '../src/worker/research-loop';
 import { checkClaims, MAX_ESCALATIONS } from '../src/worker/report-verification';
+import { createProviderCaller } from '../src/providers/call';
+import { RESEARCH_ROLE_LIMITS } from '../src/providers/generation/roles';
+import { MEASURED_CEREBRAS_CONFIGURATION, reservationOf } from '../src/providers/cerebras/contract';
 import { OPERATIONS_CONFIGURATION, WORKER_SETTINGS, type WorkerLog } from '../src/worker/settings';
 
 // The pass of `research.verify` on the claims of a report (spec.md §5.3, §7.3, §13.5). No test reaches a provider: the
@@ -1048,6 +1051,41 @@ function judgeOf(answer: (request: GenerationRequest<unknown>) => unknown) {
   return { judge, requests, contexts };
 }
 
+/**
+ * The research model of a fixture. Each call ends `latencyMs` after its start on the clock of the rig, so calls that
+ * start together end together. `mostAtOnce` states the most calls that started at the same time.
+ *
+ * - `answer` gives the answer of a call. The default is that the evidence entails the statement.
+ * - With `admits`, the fixture is behind a budget: a call that starts while `admits` calls read is refused before the
+ *   adapter sends it, as the budget of a run refuses a call whose reservation does not fit.
+ */
+function slowJudgeOf(r: Rig, latencyMs: number, options: { readonly answer?: (request: GenerationRequest<unknown>) => unknown; readonly admits?: number } = {}) {
+  let reading = 0;
+  let most = 0;
+  const judge: GenerationModel = {
+    provider: 'fixture',
+    complete: async <T>(request: GenerationRequest<T>): Promise<T> => {
+      const endAt = r.now() + latencyMs;
+      reading += 1;
+      most = Math.max(most, reading);
+      const refused = reading > (options.admits ?? Number.POSITIVE_INFINITY);
+      // The calls of one pass start before the first one moves the clock.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      reading -= 1;
+      if (refused) throw BUDGET_REFUSED();
+      r.tick(Math.max(0, endAt - r.now()));
+      return (options.answer?.(request) ?? { entailed: true, confidence: 0.9 }) as T;
+    },
+  };
+  return { judge, mostAtOnce: () => most };
+}
+
+/** A draft of the fixture with `count` more statements in its direct answer. Each one cites the district. */
+function draftWithStatements(count: number): string {
+  const bullets = Array.from({ length: count }, (_, index) => `- Statement ${index + 1} of the fixture states a fact of the district [S1].`);
+  return DRAFT.replace('- The toll is $9.75 for two axles [S1] [S2].', ['- The toll is $9.75 for two axles [S1] [S2].', ...bullets].join('\n'));
+}
+
 /** The refusal of the ledger that enforces the budget, as a call of a provider receives it. */
 const BUDGET_REFUSED = (): ProviderError =>
   new ProviderError('ledger_unavailable', {
@@ -1375,6 +1413,45 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(outcome).toMatchObject({ ok: true, result: { verificationStatus: 'partial', claims: { checked: 13, verdicts: { supported: 8, unsettled: 5 }, sources: { research_model: 8, decision_provider: 5 }, unsettled: 5 } } });
   });
 
+  test('the research model reads the statements of one pass at the same time, so the pass takes the time of the slowest call', async () => {
+    const r = rig();
+    // The draft has eight statements of the material claims. The screening of each one is uncertain, so the research model reads each one.
+    const text = draftWithStatements(3);
+    const run = await writtenRun(r, writerOf(text).writer, text);
+    const { decisions } = decisionProvider({ labelOf: () => ({ label: 'entailed', uncertain: true }) }, () => r.tick(200));
+    // The screening takes 200 ms, and each call of the research model 800 ms.
+    const slow = slowJudgeOf(r, 800);
+    const { outcome } = await verify(r, run.id, providersOf({ decisions, judge: slow.judge }));
+    expect(slow.mostAtOnce()).toBe(8);
+    // One call after another takes 6,400 ms. Calls that start together take the time of one call.
+    expect(outcome).toMatchObject({ ok: true, result: { verificationStatus: 'verified', claims: { checked: 8, verdicts: { supported: 8 }, screeningMs: 200, escalationMs: 800, latencyMs: 1_000 } } });
+  });
+
+  test('when the budget refuses a call while other calls are in flight, the pass reads that statement one after another when they end', async () => {
+    const r = rig();
+    const text = draftWithStatements(3);
+    const run = await writtenRun(r, writerOf(text).writer, text);
+    const { decisions } = decisionProvider({ labelOf: () => ({ label: 'entailed', uncertain: true }) });
+    // The reservations of the calls in flight count as spend. The budget admits two calls at their start, and it refuses the other six.
+    const slow = slowJudgeOf(r, 800, { admits: 2 });
+    const { outcome } = await verify(r, run.id, providersOf({ decisions, judge: slow.judge }));
+    // The two calls ended together after 800 ms. The six that the budget refused followed one after another.
+    expect(outcome).toMatchObject({ ok: true, result: { verificationStatus: 'verified', claims: { checked: 8, verdicts: { supported: 8 }, sources: { research_model: 8 }, escalationMs: 800 + 6 * 800 } } });
+  });
+
+  test('a refusal of the budget for a statement that the pass reads with no other call in flight ends the pass, and the record of the task states the limit', async () => {
+    const r = rig();
+    const text = draftWithStatements(3);
+    const run = await writtenRun(r, writerOf(text).writer, text);
+    const { decisions } = decisionProvider({ labelOf: () => ({ label: 'entailed', uncertain: true }) });
+    // The budget of the fixture admits no call.
+    const slow = slowJudgeOf(r, 800, { admits: 0 });
+    const { outcome, taskKey, draft } = await verify(r, run.id, providersOf({ decisions, judge: slow.judge }));
+    expect(outcome).toEqual({ ok: false, error: { code: 'budget', retryable: false } });
+    expect(await r.store.tasks.get(run.id, taskKey)).toMatchObject({ state: 'failed', error: { code: 'budget', retryable: false } });
+    expect((draft?.verification as { claims?: unknown }).claims).toBeUndefined();
+  });
+
   test('a refusal of the budget ends the pass, and the record of the task states the limit', async () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
@@ -1554,6 +1631,21 @@ describe('the repair of the writer', () => {
     expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'verified', revised: true, claims: { patched: 1, repaired: false } } });
     expect(report?.markdown).toContain(`${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`);
   });
+
+  test('when the research model reads the statements at the same time, a pass with many escalations leaves time for the repair', async () => {
+    const r = rig();
+    const text = draftWithStatements(4);
+    const fixture = writerOf(text, text.replace('- The toll is $9.75 for two axles [S1] [S2].\n', ''));
+    // The writer wrote for 2.5 seconds, and the verification starts 200 ms after its report. The screening takes 200 ms, and each of the eight calls of the research model 800 ms.
+    const run = await writtenRun(r, fixture.writer, text, { writingMs: 2_500, afterMs: 200 });
+    const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'The toll is $9.75 for two axles' ? 'not_entailed' : { label: 'entailed', uncertain: true }) }, () => r.tick(200));
+    // The research model agrees that the evidence does not entail the statement that the screening found.
+    const slow = slowJudgeOf(r, 800, { answer: (request) => ({ entailed: !JSON.stringify(request.messages).includes('The toll is $9.75 for two axles'), confidence: 0.9 }) });
+    const { outcome } = await verify(r, run.id, providersOf({ decisions, judge: slow.judge, writers: writersOf(fixture.writer) }));
+    // The pass took 1 second, so the run has time for a call of the writer and for the pass on its draft.
+    expect(fixture.calls).toHaveLength(2);
+    expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'verified', claims: { repaired: true, patched: 0, verdicts: { supported: 8 }, latencyMs: 1_000, verificationLatencyMs: 2_000 } } });
+  });
 });
 
 describe('the loop and the pass of the claims', () => {
@@ -1671,6 +1763,60 @@ describe('the ledger that enforces the budget', () => {
       expect(refused?.budgetRefused).toBe(true);
       expect(sent).toHaveLength(1);
       expect(await ledger.listAttempts(id)).toHaveLength(1);
+    } finally {
+      await pool.end();
+      await database.close();
+    }
+  }, 240_000);
+
+  test('on a run at its least cost limit whose writer spent its reserve, the budget admits two escalations at a time and the pass reads each statement', async () => {
+    const database = await createPrivateDatabase({ suffix: 'verify_escalations' });
+    const pool = new pg.Pool({ connectionString: database.url });
+    try {
+      await migrate(pool);
+      const postgres = PostgresStore.open(pool);
+      const service = createResearchService({ store: PostgresRunStore.open(pool), configuration: OPERATIONS_CONFIGURATION });
+      // The least cost limit of a Fast run with the default writer: the minimum of the research, the reserve of the writer and the reserve of the verification.
+      const { id } = await service.createRun('verify-owner', { topic: QUESTION, depth: 'quick', idempotencyKey: randomUUID(), harness: { type: 'massively_parallel', maxCostUsd: 0.066 } });
+      await service.advanceRun(id, { to: 'researching' });
+      const ledger = postgres.providerAttempts.budgeted(Date.now);
+      /** A call that ended with the charge that it reserved. */
+      const spent = async (operation: 'plan' | 'synthesize', costMicroUsd: number): Promise<void> => {
+        const startedAtMs = Date.now();
+        const { id: attemptId } = await ledger.startAttempt({ runId: id, taskId: randomUUID(), traceId: randomUUID(), reservationId: randomUUID(), provider: 'fixture', operation, startedAtMs, deadlineMs: startedAtMs + 10_000, timeoutMs: 10_000, reservation: { costMicroUsd, requests: 1, inputTokens: 0, outputTokens: 0 } });
+        await ledger.finishAttempt(attemptId, { status: 'succeeded', endedAtMs: startedAtMs, charge: { kind: 'reported', costMicroUsd } });
+      };
+      // The research spent its minimum, and the writer spent its whole reserve. The checks of the report have the reserve of the verification: 18,000 micro-USD.
+      await spent('plan', 10_000);
+      await service.stopResearch(id, { reason: 'sufficient' });
+      await spent('synthesize', 38_000);
+      await service.advanceRun(id, { to: 'verifying' });
+      // A call of the research model reserves what the adapter of Cerebras reserves for 900 tokens of prompt and the limit of completion tokens of the role. It ends with a charge of 2,000 micro-USD.
+      const costMicroUsd = reservationOf(900, RESEARCH_ROLE_LIMITS.contradiction_resolution, MEASURED_CEREBRAS_CONFIGURATION.prices).costMicroUsd;
+      const caller = createProviderCaller({ ledger });
+      let inFlight = 0;
+      let mostInFlight = 0;
+      const judge: GenerationModel = {
+        provider: 'fixture',
+        complete: <T>(request: GenerationRequest<T>, context: CallContext) =>
+          caller<T>(context, { provider: 'fixture', model: 'research-1', operation: 'analyze', request: request.messages, reservation: { costMicroUsd, requests: 1, inputTokens: 900, outputTokens: 4_096 } }, async () => {
+            inFlight += 1;
+            mostInFlight = Math.max(mostInFlight, inFlight);
+            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+            inFlight -= 1;
+            return { value: { entailed: true, confidence: 0.9 } as T, estimatedCostMicroUsd: 2_000 };
+          }),
+      };
+      const { decisions } = decisionProvider({ labelOf: () => ({ label: 'entailed', uncertain: true }) });
+      const draft: ReportDraft = { runId: id, version: 1, origin: 'writer', completion: 'complete', text: DRAFT };
+      const context: CallContext = { runId: id, taskId: randomUUID(), traceId: randomUUID(), reservationId: randomUUID(), deadlineMs: Date.now() + 30_000, signal: new AbortController().signal };
+      const checked = await checkClaims({ dossier: dossierOf(id), decisions, judge, call: () => context, now: Date.now }, draft);
+      // The five calls started together. The budget admitted two and refused three, because the reservations of the two count as spend. The pass read the three when the two ended.
+      expect(mostInFlight).toBe(2);
+      expect(costMicroUsd * 2).toBeLessThanOrEqual(18_000);
+      expect(costMicroUsd * 3).toBeGreaterThan(18_000);
+      expect(checked.pass.judgments.map(({ source, verdict }) => [source, verdict])).toEqual(Array.from({ length: 5 }, () => ['research_model', 'supported']));
+      expect((await ledger.listAttempts(id)).map(({ operation, status }) => `${operation}:${status}`)).toEqual(['plan:succeeded', 'synthesize:succeeded', ...Array.from({ length: 5 }, () => 'analyze:succeeded')]);
     } finally {
       await pool.end();
       await database.close();
