@@ -2136,12 +2136,12 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const worker = await startInProcess({ providers: { fixtures: WIDE_FIXTURES } });
     const { id } = await worker.operations.createRun(OWNER, requestOf({
       topic: WIDE_QUESTION,
-      harness: { type: 'massively_parallel', maxCostUsd: 0.036 },
+      harness: { type: 'massively_parallel', maxCostUsd: 0.066 },
     }));
     const ended = await waitTerminal(id);
     expect(ended.stopReason).toBe('budget');
     const snapshot = await worker.operations.getRun(OWNER, id);
-    expect(snapshot.limits.maxCostUsd).toBe(0.036);
+    expect(snapshot.limits.maxCostUsd).toBe(0.066);
     expect(snapshot.usage.reportedCostUsd).toBeGreaterThan(0);
     expect(snapshot.usage.estimatedCostUsd).toBeLessThanOrEqual(0.01);
     const branches = jobs(await tasksOf(id), 'research.branch');
@@ -2265,7 +2265,7 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const worker = await startInProcess({ providers: { fixtures: NOTHING_FIXTURES } });
     const { id } = await worker.operations.createRun(CLIENT, requestOf({
       topic: NOTHING_QUESTION,
-      harness: { type: 'massively_parallel', maxCostUsd: 0.036 },
+      harness: { type: 'massively_parallel', maxCostUsd: 0.066 },
     }));
     try {
       const ended = await waitTerminal(id);
@@ -5097,8 +5097,8 @@ describe('adaptive admission', () => {
 
   test('a follow-up that does not fit the spend that the research has left gets no task, and the dossier keeps the gap', async () => {
     const providers = fixtures(undefined, GAP_FIXTURES);
-    // The limit of the run is 0.05 USD. The reserve of the report leaves 0.024 USD for the research.
-    const harness = { type: 'massively_parallel', researchDeadlineMs: 30_000, maxCostUsd: 0.05 };
+    // The limit of the run is 0.08 USD. The reserve of the report leaves 0.024 USD for the research.
+    const harness = { type: 'massively_parallel', researchDeadlineMs: 30_000, maxCostUsd: 0.08 };
     const run = await runOf((await controlled().createRun(OWNER, requestOf({ topic: GAP_QUESTION, harness }))).id);
     const opening = await roundOf(run, { now: startedAt });
     for (const task of opening.tasks) expect((await perform(run, task, providers, { now: () => startedAt })).ok).toBe(true);

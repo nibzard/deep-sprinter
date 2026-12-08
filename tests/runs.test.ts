@@ -14,6 +14,8 @@ import {
   CreateRunPayloadSchema,
 } from '../src/service/validation/schemas';
 import {
+  defaultWriterCostUsd,
+  RESEARCH_MODEL_PRICES,
   RESEARCH_MODE_PRESETS,
   RUN_STOP_REASONS,
   TERMINAL_RUN_STATUSES,
@@ -51,7 +53,8 @@ import {
   type RunStopReason,
   type StopReason,
 } from '../src/research/runs/index';
-import { PROVIDER_LIMITS, WRITER_BUDGETS, WRITER_CONTEXT_TOKENS } from '../src/providers/index';
+import { PROVIDER_LIMITS, WRITER_BUDGETS, WRITER_CONTEXT_TOKENS, WRITER_SYSTEM, writerTask } from '../src/providers/index';
+import { MEASURED_CEREBRAS_CONFIGURATION, promptTokensOf, reservationOf } from '../src/providers/cerebras/contract';
 import { MAX_CLAIMS } from '../src/providers/generation/prompts';
 import { capabilitiesFixture } from './fixtures/contracts';
 
@@ -181,7 +184,7 @@ describe('research modes', () => {
 
 describe('presets: acceptance 6', () => {
   // The table of spec.md §2.4.
-  const SPEC: Record<ResearchMode, Omit<ModePreset, 'minimumResearchMs' | 'minimumResearchCostUsd' | 'synthesisCostUsd' | 'verificationCostUsd' | 'tuning'>> = {
+  const SPEC: Record<ResearchMode, Omit<ModePreset, 'minimumResearchMs' | 'minimumResearchCostUsd' | 'sotaCostUsd' | 'verificationCostUsd' | 'tuning'>> = {
     fast: {
       initialBranches: { min: 4, max: 8 },
       maxBranches: 16,
@@ -219,7 +222,6 @@ describe('presets: acceptance 6', () => {
     for (const mode of MODES) {
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode])).toBe(true);
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].initialBranches)).toBe(true);
-      expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].synthesisCostUsd)).toBe(true);
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].tuning)).toBe(true);
     }
   });
@@ -239,6 +241,11 @@ describe('presets: acceptance 6', () => {
         WRITER_BUDGETS[mode].maxCompletionTokens,
       ]);
     }
+  });
+
+  test('the prices of the reserve of the report are the prices of the adapter of the research model', () => {
+    // The reserve estimates the reservation of the adapter. Another price would make the two disagree.
+    expect({ ...MEASURED_CEREBRAS_CONFIGURATION.prices.tokens }).toEqual(RESEARCH_MODEL_PRICES);
   });
 
   test('the ceiling limits of the presets are the published limits of /v1/capabilities', () => {
@@ -308,6 +315,40 @@ describe('the tuning values of a run', () => {
     const shorter = policy({ tuning: { fast: { synthesisVerificationMs: 10_000 } } });
     const low = admit(request({ harness: harness({ maxWallClockMs: 13_000 }) }), shorter);
     expect([low.configuration.limits.researchDeadlineMs, finalizationDeadlineOf(low) - Date.parse(low.createdAt)]).toEqual([3_000, 13_000]);
+  });
+
+  test('the reserve of the report covers the reservation of one call of the writer at the budgets of the run', () => {
+    for (const mode of MODES) {
+      const run = admit(request({ depth: mapResearchModeToDepth(mode) }));
+      const { tuning } = RESEARCH_MODE_PRESETS[mode];
+      // The reservation that the adapter makes for a request whose evidence fills the budget of its context: the prompt
+      // and the limit of the completion tokens (spec.md §7.2).
+      const messages = [
+        { role: 'system' as const, content: WRITER_SYSTEM },
+        { role: 'user' as const, content: `${'x'.repeat(tuning.writerContextBudget * 3)}\n${writerTask(mode)}` },
+      ];
+      const reservation = reservationOf(promptTokensOf(messages, {}), WRITER_BUDGETS[mode], MEASURED_CEREBRAS_CONFIGURATION.prices);
+      expect(finalizationReserveOf(run).writerCostUsd * 1_000_000, mode).toBeGreaterThanOrEqual(reservation.costMicroUsd);
+      // The largest charge of a writer in the baseline of 2026-12-08: 18,046 input tokens and 8,334 output tokens.
+      expect(finalizationReserveOf(run).writerCostUsd, mode).toBeGreaterThanOrEqual(0.0293);
+    }
+  });
+
+  test('the reserve of the default writer grows with the budgets of the run, and the reserve of the sota writer does not', () => {
+    const tuned = policy({ tuning: { fast: { writerContextBudget: 30_000, writerCompletionBudget: 24_576 } } });
+    const wider = admit(request(), tuned);
+    const plain = admit(request());
+    expect(finalizationReserveOf(wider).writerCostUsd).toBeGreaterThan(finalizationReserveOf(plain).writerCostUsd);
+    // The least limit of cost grows with the reserve.
+    expect(minimumLimits(resolvePreset(tuned, 'fast'), 'default').maxCostUsd).toBeGreaterThan(minimumLimits(RESEARCH_MODE_PRESETS.fast, 'default').maxCostUsd);
+    // The sota writer has the estimate of the preset.
+    const sota = { type: 'massively_parallel' as const, reportWriterMode: 'sota' as const };
+    expect(finalizationReserveOf(admit(request({ harness: sota }), tuned)).writerCostUsd).toBe(RESEARCH_MODE_PRESETS.fast.sotaCostUsd);
+  });
+
+  test('the reserve of the verification covers the checks of the reports of the baseline of 2026-12-08', () => {
+    // The checks of one report made nine escalations to the research model, and their charge was $0.0167.
+    expect(RESEARCH_MODE_PRESETS.fast.verificationCostUsd).toBeGreaterThanOrEqual(0.0167);
   });
 });
 
@@ -917,7 +958,7 @@ describe('admission: acceptance 3', () => {
     expect(rejectionOf(request({ harness: harness({ maxCostUsd: 0.01 }) }))).toMatchObject({
       code: 'limits_below_minimum',
       path: 'harness.maxCostUsd',
-      minimum: 0.036,
+      minimum: 0.066,
     });
   });
 
@@ -1002,9 +1043,12 @@ describe('report writer mode: acceptance 3', () => {
 
 describe('limits: acceptance 3 and acceptance 4', () => {
   // The least cost and wall-clock of each mode with each writer.
+  // The reserve of the default writer is the reservation of its call at the budgets of the preset, in a thousandth of
+  // a dollar: Fast (15,000 + 4,000) x 0.99 + 12,288 x 1.49 = 37,120 micro-USD, and Deep (50,000 + 4,000) x 0.99 +
+  // 12,288 x 1.49 = 71,770 micro-USD.
   const LEAST_COST: Record<ResearchMode, Record<ReportWriterMode, number>> = {
-    fast: { default: 0.036, sota: 0.128 },
-    deep: { default: 0.062, sota: 0.246 },
+    fast: { default: 0.066, sota: 0.133 },
+    deep: { default: 0.118, sota: 0.256 },
   };
   const LEAST_WALL_CLOCK: Record<ResearchMode, number> = { fast: 20_000, deep: 43_000 };
 
@@ -1018,7 +1062,7 @@ describe('limits: acceptance 3 and acceptance 4', () => {
       }
       const preset = RESEARCH_MODE_PRESETS[mode];
       for (const writer of WRITERS) {
-        const sum = preset.minimumResearchCostUsd + preset.synthesisCostUsd[writer] + preset.verificationCostUsd;
+        const sum = preset.minimumResearchCostUsd + (writer === 'sota' ? preset.sotaCostUsd : defaultWriterCostUsd(preset.tuning)) + preset.verificationCostUsd;
         expect(LEAST_COST[mode][writer], `${mode} ${writer}`).toBeCloseTo(sum, 9);
       }
       expect(LEAST_WALL_CLOCK[mode]).toBe(preset.minimumResearchMs + preset.tuning.synthesisVerificationMs);
@@ -1028,13 +1072,13 @@ describe('limits: acceptance 3 and acceptance 4', () => {
   test('the least limit of cost is exact under ceilings of the policy: 0.1 + 0.2 + 0.3 is 0.6, and a request at that limit is accepted', () => {
     // The addition of the three decimals gives 0.6000000000000001. The domain adds the costs in micro-dollars. The
     // ceiling of the cost is above the least limit, so the limit of the request stays the value of the request.
-    const ceilings = {
-      fast: { maxCostUsd: 1, minimumResearchCostUsd: 0.1, synthesisCostUsd: { default: 0.2, sota: 0.2 }, verificationCostUsd: 0.3 },
-    };
-    expect(minimumLimits(resolvePreset(policy({ ceilings }), 'fast'), 'default').maxCostUsd).toBe(0.6);
+    // (179,000 + 4,000) x 0.99 + 12,288 x 1.49 = 199,480 micro-USD, and the reserve of the writer rounds up to 0.2.
+    const ceilings = { fast: { maxCostUsd: 1, minimumResearchCostUsd: 0.1, verificationCostUsd: 0.3 } };
+    const tuned = policy({ ceilings, tuning: { fast: { writerContextBudget: 179_000 } } });
+    expect(minimumLimits(resolvePreset(tuned, 'fast'), 'default').maxCostUsd).toBe(0.6);
     const input = (maxCostUsd: number) => request({ depth: mapResearchModeToDepth('fast'), harness: harness({ maxCostUsd }) });
-    expect(admit(input(0.6), policy({ ceilings })).configuration.limits.maxCostUsd).toBe(0.6);
-    expect(rejectionOf(input(0.599_999), policy({ ceilings }))).toMatchObject({
+    expect(admit(input(0.6), tuned).configuration.limits.maxCostUsd).toBe(0.6);
+    expect(rejectionOf(input(0.599_999), tuned)).toMatchObject({
       code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.6,
     });
   });
@@ -1136,14 +1180,14 @@ describe('limits: acceptance 3 and acceptance 4', () => {
   test('the SOTA writer needs a larger cost limit than the default writer', () => {
     const withWriter = (writer: ReportWriterMode) => (maxCostUsd: number) =>
       request({ depth: 'deep', harness: { type: 'massively_parallel', reportWriterMode: writer, maxCostUsd } });
-    expect(rejectionOf(withWriter('sota')(0.15))).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.246 });
+    expect(rejectionOf(withWriter('sota')(0.15))).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.256 });
     expect(admit(withWriter('default')(0.15)).configuration.limits.maxCostUsd).toBe(0.15);
-    expect(admit(withWriter('sota')(0.246)).configuration.limits.maxCostUsd).toBe(0.246);
+    expect(admit(withWriter('sota')(0.256)).configuration.limits.maxCostUsd).toBe(0.256);
   });
 
   test('the cost limit compares in micro-dollars, so that the least limit passes', () => {
-    expect(admit(request({ harness: harness({ maxCostUsd: 0.035_999_6 }) })).configuration.limits.maxCostUsd).toBe(0.035_999_6);
-    expect(rejectionOf(request({ harness: harness({ maxCostUsd: 0.035_999_4 }) }))).toMatchObject({ code: 'limits_below_minimum' });
+    expect(admit(request({ harness: harness({ maxCostUsd: 0.065_999_6 }) })).configuration.limits.maxCostUsd).toBe(0.065_999_6);
+    expect(rejectionOf(request({ harness: harness({ maxCostUsd: 0.065_999_4 }) }))).toMatchObject({ code: 'limits_below_minimum' });
   });
 
   test('the limits of the policy are the ceiling of a run', () => {
@@ -1164,7 +1208,7 @@ describe('limits: acceptance 3 and acceptance 4', () => {
 
   test('a ceiling of the policy that cannot cover the minimum work rejects each request of the mode', () => {
     const tooLow = policy({ ceilings: { fast: { maxCostUsd: 0.02 } } });
-    expect(rejectionOf(request(), tooLow)).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.036 });
+    expect(rejectionOf(request(), tooLow)).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.066 });
     const tooShort = policy({ ceilings: { deep: { evidenceDeadlineMs: 2_000 } } });
     expect(rejectionOf(request({ depth: 'deep' }), tooShort)).toMatchObject({
       code: 'limits_below_minimum',
@@ -1200,7 +1244,7 @@ describe('the reserve of the report: acceptance 2 and acceptance 4', () => {
     const run = admit();
     const created = Date.parse(run.createdAt);
     const { researchDeadlineMs } = run.configuration.limits;
-    expect(finalizationReserveOf(run)).toEqual({ totalMs: 17_000, verificationMs: 3_400, writerCostUsd: 0.013, verificationCostUsd: 0.013 });
+    expect(finalizationReserveOf(run)).toEqual({ totalMs: 17_000, verificationMs: 3_400, writerCostUsd: 0.038, verificationCostUsd: 0.018 });
     const sota = { ...run, configuration: { ...run.configuration, writer: { ...run.configuration.writer, mode: 'sota' as const } } };
     expect(finalizationReserveOf(sota).writerCostUsd).toBe(0.105);
     // The synthesis starts 1,000 ms after the creation of the run.

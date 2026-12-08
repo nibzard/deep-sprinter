@@ -66,7 +66,7 @@ const recordOf = (run: ResearchRun): StoredTask => ({
 
 function admitted(): ResearchRun {
   const result = admitRun('owner', {
-    topic: missing.text, depth: 'quick', harness: { type: 'massively_parallel', maxSearchRequests: 4, maxCostUsd: 0.05 },
+    topic: missing.text, depth: 'quick', harness: { type: 'massively_parallel', maxSearchRequests: 4, maxCostUsd: 0.08 },
   }, OPERATIONS_CONFIGURATION, { id: 'run-test', createdAt: new Date(NOW).toISOString() });
   if (!result.success) throw new Error(result.error.message);
   return result.run;

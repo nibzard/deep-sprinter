@@ -42,9 +42,9 @@ export interface ModePreset extends PresetLimits {
   readonly minimumResearchMs: number;
   /** Least spend for that research. */
   readonly minimumResearchCostUsd: number;
-  /** Estimated charge of one synthesis, by writer mode. */
-  readonly synthesisCostUsd: { readonly default: number; readonly sota: number };
-  /** Estimated charge of the verification pass. */
+  /** Estimated charge of one synthesis with the `sota` writer. The charge of the `default` writer is `defaultWriterCostUsd` of `tuning`. */
+  readonly sotaCostUsd: number;
+  /** Estimated charge of the verification pass of a report. */
   readonly verificationCostUsd: number;
   /** The values that set how a run of the mode makes its work. */
   readonly tuning: ModeTuning;
@@ -54,7 +54,6 @@ function preset(values: ModePreset): ModePreset {
   return Object.freeze({
     ...values,
     initialBranches: Object.freeze({ ...values.initialBranches }),
-    synthesisCostUsd: Object.freeze({ ...values.synthesisCostUsd }),
     tuning: Object.freeze({ ...values.tuning }),
   });
 }
@@ -67,9 +66,11 @@ function preset(values: ModePreset): ModePreset {
  * - `minimumResearchMs` is the target for the first useful finding (p50) of spec.md §2.4.
  * - `minimumResearchCostUsd` is the estimated charge of one search request, one plan and one extraction at the
  *   illustrative rates of spec.md §12.2.
- * - `synthesisCostUsd` of Deep is the synthesis of spec.md §12.2. A Fast report is about half as long, so Fast is half.
- * - `verificationCostUsd` is the charge of one synthesis with the default writer, because verification uses the
- *   decision provider and escalates to the research model.
+ * - `sotaCostUsd` of Deep is the synthesis of spec.md §12.2. A Fast report is about half as long, so Fast is half.
+ * - The charge of the `default` writer is `defaultWriterCostUsd` of the tuning values: the reservation of its call.
+ * - `verificationCostUsd` of Fast is the largest charge of the checks of one report in the baseline of 2026-12-08
+ *   ($0.0167 over 8 runs) with a margin. Deep has twice that value, because its report is twice as long. No
+ *   measurement of Deep exists.
  * - `tuning.extractionPassages` and `tuning.extractionClaims` are what one extraction reads and states since T018.
  * - `tuning.writerContextBudget` is the range of spec.md §5.3: Fast gets the bottom and Deep the top. The limit of the
  *   completion tokens leaves room for the reasoning of the writer above the desired output of the report.
@@ -86,8 +87,8 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
     maxCostUsd: 0.35,
     minimumResearchMs: 3_000,
     minimumResearchCostUsd: 0.01,
-    synthesisCostUsd: { default: 0.013, sota: 0.105 },
-    verificationCostUsd: 0.013,
+    sotaCostUsd: 0.105,
+    verificationCostUsd: 0.018,
     tuning: {
       synthesisVerificationMs: 17_000,
       extractionPassages: 50,
@@ -106,8 +107,8 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
     maxCostUsd: 1.5,
     minimumResearchMs: 3_000,
     minimumResearchCostUsd: 0.01,
-    synthesisCostUsd: { default: 0.026, sota: 0.21 },
-    verificationCostUsd: 0.026,
+    sotaCostUsd: 0.21,
+    verificationCostUsd: 0.036,
     tuning: {
       synthesisVerificationMs: 40_000,
       extractionPassages: 50,
@@ -117,6 +118,36 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
     },
   }),
 });
+
+/**
+ * The prices of a million tokens of the hosted research model, in micro-USD. They are the prices of the measured
+ * configuration of its adapter (`MEASURED_CEREBRAS_CONFIGURATION`), and a test pins the two together. The reserve of the
+ * `default` report writer is an estimate from them. A deployment with a research model of other prices, as a local
+ * model, gets the estimate at these prices.
+ */
+export const RESEARCH_MODEL_PRICES = Object.freeze({ input: 990_000, output: 1_490_000 });
+
+/**
+ * The tokens of the request of a report writer above the budget of the evidence of its context: the instructions, the
+ * question, the plan, the citation index and the marks of the blocks. The largest request of the baseline of 2026-12-08
+ * had 3,046 such tokens: 18,046 input tokens at a budget of 15,000.
+ */
+export const WRITER_REQUEST_MARGIN_TOKENS = 4_000;
+
+/** The price of `tokens` tokens at a price per million tokens, in whole micro-USD. It is the arithmetic of `costOf` of the adapter. */
+const priceOf = (tokens: number, microUsdPerMillionTokens: number): number => Math.ceil((tokens * microUsdPerMillionTokens) / 1_000_000);
+
+/**
+ * The spend that one call of the `default` report writer reserves at the most: its prompt at the budget of the evidence
+ * of the run and at the margin of the request, and the limit of the completion tokens of the run (spec.md §7.2). The
+ * research admits no work that needs this spend. The value rounds up to a thousandth of a dollar.
+ */
+export function defaultWriterCostUsd(tuning: ModeTuning): number {
+  const microUsd =
+    priceOf(tuning.writerContextBudget + WRITER_REQUEST_MARGIN_TOKENS, RESEARCH_MODEL_PRICES.input) +
+    priceOf(tuning.writerCompletionBudget, RESEARCH_MODEL_PRICES.output);
+  return Math.ceil(microUsd / 1_000) / 1_000;
+}
 
 /** The server policy that admission applies to each request. The deployment configures it. */
 export interface RunPolicy {
@@ -148,7 +179,7 @@ export function tuningOf(run: Pick<ResearchRun, 'request' | 'configuration'>): M
 }
 
 function addUsd(...values: number[]): number {
-  // Addition in micro-dollars keeps a sum such as 0.013 + 0.013 + 0.01 equal to 0.036.
+  // Addition in micro-dollars keeps a sum such as 0.038 + 0.018 + 0.01 equal to 0.066.
   const micro = values.reduce((sum, value) => sum + Math.round(value * 1_000_000), 0);
   return micro / 1_000_000;
 }
@@ -162,9 +193,14 @@ export function minimumLimits(
   writerMode: ReportWriterMode,
 ): { maxCostUsd: number; maxWallClockMs: number } {
   return {
-    maxCostUsd: addUsd(preset.minimumResearchCostUsd, preset.synthesisCostUsd[writerMode], preset.verificationCostUsd),
+    maxCostUsd: addUsd(preset.minimumResearchCostUsd, writerCostUsd(preset, writerMode, preset.tuning), preset.verificationCostUsd),
     maxWallClockMs: preset.minimumResearchMs + preset.tuning.synthesisVerificationMs,
   };
+}
+
+/** The spend that a run keeps for one call of its report writer: the estimate of the `sota` writer, or the reservation of the `default` writer at the tuning values of the run. */
+function writerCostUsd(preset: ModePreset, writerMode: ReportWriterMode, tuning: ModeTuning): number {
+  return writerMode === 'sota' ? preset.sotaCostUsd : defaultWriterCostUsd(tuning);
 }
 
 /** The share of the verification in the time of synthesis and verification. The specification asks for an explicit window and gives no split. */
@@ -180,7 +216,7 @@ export function finalizationReserveOf(run: ResearchRun) {
   return {
     totalMs: synthesisVerificationMs,
     verificationMs: Math.round(synthesisVerificationMs * VERIFICATION_SHARE),
-    writerCostUsd: preset.synthesisCostUsd[run.configuration.writer.mode],
+    writerCostUsd: writerCostUsd(preset, run.configuration.writer.mode, tuningOf(run)),
     verificationCostUsd: preset.verificationCostUsd,
   };
 }

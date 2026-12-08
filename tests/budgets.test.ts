@@ -16,13 +16,19 @@ import {
   DOCUMENTED_PARALLEL_CONFIGURATION,
   FIXTURE_PRICES,
   type CallContext,
+  WRITER_BUDGETS,
+  WRITER_CONTEXT_TOKENS,
+  WRITER_SYSTEM,
+  writerTask,
 } from '../src/providers/index';
+import { MEASURED_CEREBRAS_CONFIGURATION, promptTokensOf, reservationOf } from '../src/providers/cerebras/contract';
 import {
   createRetrievalPolicy,
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   type RetrievalCall,
 } from '../src/providers/retrieval/index';
+import { finalizationReserveOf } from '../src/research/runs/index';
 import { createResearchService } from '../src/service/index';
 import { OPERATIONS_CONFIGURATION } from '../src/worker/settings';
 import { searchBudgetOf } from '../src/worker/search-budget';
@@ -49,10 +55,10 @@ const openService = (): ReturnType<typeof createResearchService> =>
   createResearchService({ store: PostgresRunStore.open(pool), configuration: OPERATIONS_CONFIGURATION });
 
 /**
- * A fast run that researches. Its limit of spend is 36,000 micro-USD unless `maxCostUsd` states another limit, and its
- * limit of searches is `maxSearchRequests`.
+ * A fast run that researches. Its limit of spend is the least limit of cost of a fast run with the default writer,
+ * 66,000 micro-USD, unless `maxCostUsd` states another limit. Its limit of searches is `maxSearchRequests`.
  */
-async function researching(maxSearchRequests = 24, maxCostUsd = 0.036): Promise<string> {
+async function researching(maxSearchRequests = 24, maxCostUsd = 0.066): Promise<string> {
   const service = openService();
   const { id } = await service.createRun('budget-owner', {
     topic: 'What changed in search pricing?', depth: 'quick', idempotencyKey: randomUUID(),
@@ -80,6 +86,27 @@ function contextOf(runId: string): CallContext {
     runId, taskId: randomUUID(), traceId: randomUUID(), reservationId: randomUUID(),
     deadlineMs: Date.now() + 5_000, signal: new AbortController().signal,
   };
+}
+
+/**
+ * A call of `operation` of the run `id` that reserves `costMicroUsd`, with the ledger that enforces the budget of the
+ * run. An admitted call ends at once with the charge that it reserved.
+ */
+async function callOf(id: string, operation: 'plan' | 'synthesize', costMicroUsd: number): Promise<'admitted' | 'refused'> {
+  const ledger = store.providerAttempts.budgeted(Date.now);
+  const startedAtMs = Date.now();
+  try {
+    const { id: attemptId } = await ledger.startAttempt({
+      ...contextOf(id), provider: 'fixture', operation, startedAtMs, timeoutMs: 5_000,
+      reservation: { requests: 1, costMicroUsd },
+    });
+    await ledger.finishAttempt(attemptId, { status: 'succeeded', endedAtMs: startedAtMs, charge: { kind: 'reported', costMicroUsd } });
+    return 'admitted';
+  } catch (error) {
+    if (!(error instanceof ProviderError) || error.detail !== 'run_budget') throw error;
+    expect(error.sent).toBe(false);
+    return 'refused';
+  }
 }
 
 function scriptedSearch(costMicroUsd: number, fail = false) {
@@ -188,30 +215,42 @@ test('the ledger knows a reservation of the budget by its handle, and an attempt
 test('the research leaves the reserve of the report, and the writer gets the rest of the limit of the run', async () => {
   const id = await researching();
   const ledger = store.providerAttempts.budgeted(Date.now);
-  // A call of one operation that reserves `costMicroUsd`. An admitted call ends with the charge that it reserved.
-  const call = async (operation: 'plan' | 'synthesize', costMicroUsd: number): Promise<'admitted' | 'refused'> => {
-    const startedAtMs = Date.now();
-    try {
-      const { id: attemptId } = await ledger.startAttempt({
-        ...contextOf(id), provider: 'fixture', operation, startedAtMs, timeoutMs: 5_000,
-        reservation: { requests: 1, costMicroUsd },
-      });
-      await ledger.finishAttempt(attemptId, { status: 'succeeded', endedAtMs: startedAtMs, charge: { kind: 'reported', costMicroUsd } });
-      return 'admitted';
-    } catch (error) {
-      if (!(error instanceof ProviderError) || error.detail !== 'run_budget') throw error;
-      expect(error.sent).toBe(false);
-      return 'refused';
-    }
-  };
-  // The limit is 36,000 micro-USD. The report keeps 26,000, so the research spends at most 10,000. No writer calls
+  // The limit is 66,000 micro-USD. The report keeps 56,000, so the research spends at most 10,000. No writer calls
   // while the run researches.
-  expect([await call('plan', 10_001), await call('plan', 10_000), await call('synthesize', 1)]).toEqual(['refused', 'admitted', 'refused']);
+  expect([await callOf(id, 'plan', 10_001), await callOf(id, 'plan', 10_000), await callOf(id, 'synthesize', 1)]).toEqual(['refused', 'admitted', 'refused']);
   await openService().stopResearch(id, { reason: 'sufficient' });
-  // The writer reserves more than its own part of the reserve, 13,000. It gets the rest of the limit of the run, and
+  // The writer reserves more than its own part of the reserve, 38,000. It gets the rest of the limit of the run, and
   // no research call follows the end of the research.
-  expect([await call('plan', 1), await call('synthesize', 26_001), await call('synthesize', 26_000)]).toEqual(['refused', 'refused', 'admitted']);
-  expect(await ledger.summarize(id)).toMatchObject({ reportedCostMicroUsd: 36_000, pendingReservationMicroUsd: 0 });
+  expect([await callOf(id, 'plan', 1), await callOf(id, 'synthesize', 56_001), await callOf(id, 'synthesize', 56_000)]).toEqual(['refused', 'refused', 'admitted']);
+  expect(await ledger.summarize(id)).toMatchObject({ reportedCostMicroUsd: 66_000, pendingReservationMicroUsd: 0 });
+});
+
+test('after the research spends all that it may spend, the call of the writer is admitted at the budgets of its mode, and so are the checks of its report', async () => {
+  const id = await researching();
+  const { run } = await openService().loadRun(id);
+  const { writerCostUsd, verificationCostUsd } = finalizationReserveOf(run);
+  const reserve = Math.round((writerCostUsd + verificationCostUsd) * 1_000_000);
+  const limit = Math.round(run.configuration.limits.maxCostUsd * 1_000_000);
+  // The research spends all that it may spend: the limit less the reserve of the report.
+  expect([await callOf(id, 'plan', limit - reserve + 1), await callOf(id, 'plan', limit - reserve)]).toEqual(['refused', 'admitted']);
+  // The stop starts the synthesis of the report.
+  await openService().stopResearch(id, { reason: 'sufficient' });
+  // The reservation that the adapter of the research model makes for the call of the writer: its system message, the
+  // evidence of a context that fills the budget of its mode, its task and the limit of the completion tokens.
+  const messages = [
+    { role: 'system' as const, content: WRITER_SYSTEM },
+    { role: 'user' as const, content: `${'x'.repeat(WRITER_CONTEXT_TOKENS.fast * 3)}\n${writerTask('fast')}` },
+  ];
+  const reservation = reservationOf(promptTokensOf(messages, {}), WRITER_BUDGETS.fast, MEASURED_CEREBRAS_CONFIGURATION.prices);
+  expect(reservation.costMicroUsd).toBeLessThanOrEqual(Math.round(writerCostUsd * 1_000_000));
+  expect(await callOf(id, 'synthesize', reservation.costMicroUsd)).toBe('admitted');
+  await openService().advanceRun(id, { to: 'verifying' });
+  // The checks of the report cost the reserve of the verification. A check is admitted while that reserve is whole.
+  const checks = Math.round(verificationCostUsd * 1_000_000);
+  expect((await attemptOf(contextOf(id), 'analyze', checks)).status).toBe('pending');
+  expect(await store.providerAttempts.budgeted(Date.now).summarize(id)).toMatchObject({
+    reportedCostMicroUsd: (limit - reserve) + reservation.costMicroUsd, pendingReservationMicroUsd: checks,
+  });
 });
 
 test('a reservation that ended before its request counts no search, as a call that sent no request', async () => {
@@ -403,7 +442,7 @@ test('after the research of the run ends, a search gets no reservation, and a se
   expect((await ledger.listAttempts(id)).map((attempt) => [attempt.status, attempt.charge?.kind])).toEqual([['failed', 'none']]);
 });
 
-/** A fast run that is in verification. Its limit of spend is 36,000 micro-USD, and its reserve of verification is 13,000. */
+/** A fast run that is in verification. Its limit of spend is 66,000 micro-USD, and its reserve of verification is 18,000. */
 async function verifying(): Promise<string> {
   const id = await researching();
   await openService().stopResearch(id, { reason: 'sufficient' });
@@ -439,19 +478,19 @@ test('the same call of the decision provider in a terminal status of the run is 
 });
 
 test('a call of the verification that costs more than the spend left is refused, and a repair of the writer must leave the reserve of the verification whole', async () => {
-  // A check of 13,000 leaves 23,000 of the limit. A check of 24,000 costs more than that, and one of 23,000 is the last that fits.
+  // A check of 18,000 leaves 48,000 of the limit. A check of 49,000 costs more than that, and one of 48,000 is the last that fits.
   const id = await verifying();
-  await attemptOf(contextOf(id), 'judge', 13_000);
-  const refused = await refusalOf(() => attemptOf(contextOf(id), 'judge', 24_000));
+  await attemptOf(contextOf(id), 'judge', 18_000);
+  const refused = await refusalOf(() => attemptOf(contextOf(id), 'judge', 49_000));
   expect([refused.code, refused.detail]).toEqual(['provider_rejected', 'run_budget']);
-  expect((await attemptOf(contextOf(id), 'judge', 23_000)).status).toBe('pending');
+  expect((await attemptOf(contextOf(id), 'judge', 48_000)).status).toBe('pending');
   expect(await refusalOf(() => attemptOf(contextOf(id), 'judge', 1))).toMatchObject({ detail: 'run_budget' });
-  // A new call of the writer is the repair of a statement that the checks found. It leaves the 13,000 of the reserve of the verification for the checks of its draft: a repair of 23,000 fits, and one of 24,000 does not.
+  // A new call of the writer is the repair of a statement that the checks found. It leaves the 18,000 of the reserve of the verification for the checks of its draft: a repair of 48,000 fits, and one of 49,000 does not.
   const other = await verifying();
-  expect((await attemptOf(contextOf(other), 'synthesize', 23_000)).status).toBe('pending');
-  const late = await refusalOf(() => attemptOf(contextOf(other), 'synthesize', 24_000));
+  expect((await attemptOf(contextOf(other), 'synthesize', 48_000)).status).toBe('pending');
+  const late = await refusalOf(() => attemptOf(contextOf(other), 'synthesize', 49_000));
   expect([late.code, late.detail]).toEqual(['provider_rejected', 'run_budget']);
-  expect((await store.providerAttempts.listAttempts(other)).map((attempt) => attempt.reservation.costMicroUsd)).toEqual([23_000]);
+  expect((await store.providerAttempts.listAttempts(other)).map((attempt) => attempt.reservation.costMicroUsd)).toEqual([48_000]);
 });
 
 test('a reservation waits for the lock of the budget of its run', async () => {
@@ -492,7 +531,7 @@ test('a reservation waits for the lock of the budget of its run', async () => {
 });
 
 test('admissions that wait for the lock of the budget decide on the reservations that the admissions before them commit', async () => {
-  // The limit leaves 10,000 micro-USD to the research of the run (36,000 less the reserve of 26,000). A reservation of
+  // The limit leaves 10,000 micro-USD to the research of the run (66,000 less the reserve of 56,000). A reservation of
   // 3,000 takes 3,000 of it, so the budget admits three. Eight reservations wait for a holder of the lock. Each one
   // reads the state after it has the lock, so it counts the reservations that the ones before it committed.
   const id = await researching(24);

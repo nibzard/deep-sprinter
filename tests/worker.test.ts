@@ -3422,10 +3422,11 @@ describe('the job adapter', () => {
   }, DATABASE);
 
   test('at the least limit of spend that admission accepts, the budget refuses the extraction of the claims after the plan and the searches: the task ends with the outcome `budget`', async () => {
-    // The run keeps 26,000 micro-USD for its report, so its research has 10,000. The plan, the searches and the
-    // extraction of the claims of one branch cost more. The reserve of the report stays whole (spec.md §2.4).
+    // The limit is the least that admission accepts. The run keeps 56,000 micro-USD for its report, so its research
+    // has 10,000. The plan, the searches and the extraction of the claims of one branch cost more. The reserve of the
+    // report stays whole (spec.md §2.4).
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: budgetedLedgerOf(), now: Date.now });
-    const run = await newRun({ harness: { type: 'massively_parallel', maxCostUsd: 0.036, researchDeadlineMs: 30_000 } });
+    const run = await newRun({ harness: { type: 'massively_parallel', maxCostUsd: 0.066, researchDeadlineMs: 30_000 } });
     await service.advanceRun(run.id, { to: 'researching' });
     const plan = await providers.research.plan(run.request.topic, callContext(run.id));
     await service.setPlan(run.id, { plan });
