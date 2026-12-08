@@ -368,8 +368,8 @@ of the calls that reached a provider and stated no charge. A build before T096 s
 batch of 12 Fast runs reports 4.20 USD not known.
 
 In the fixture mode, each call states its charge. A batch of the first two questions of
-`modegolden` and one unknown question reports 0.009711 USD known and 0 USD not known:
-0.004336, 0.003237 and 0.002138 USD for its three runs. `tests/test_bench_service.py` states
+`modegolden` and one unknown question reports 0.009824 USD known and 0 USD not known:
+0.004399, 0.003271 and 0.002154 USD for its three runs. `tests/test_bench_service.py` states
 these charges. `TASK.usage.json` states `timings`, `coverage` and `usage` of the run at its
 end.
 

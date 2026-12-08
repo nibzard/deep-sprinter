@@ -44,7 +44,7 @@ export type PlanAnswer = z.output<typeof PlanAnswerSchema>;
  * evidence ledger: it refuses a text or a quote above them. So the adapter leaves out a claim above a bound, and the
  * ledger does not reject the batch for it.
  */
-export function extractionAnswerSchema(sources: number) {
+export function extractionAnswerSchema(sources: number, questions = 0, timed = false) {
   return z.object({
     claims: z.array(
       z.object({
@@ -52,6 +52,8 @@ export function extractionAnswerSchema(sources: number) {
         source: z.int().min(0).max(sources - 1),
         quote: text(PASSAGE_TEXT_CHARS),
         text: text(CONTRACT_LIMITS.cardSummaryChars),
+        ...(questions === 0 ? {} : { coveredQuestions: z.array(z.int().min(0).max(questions - 1)) }),
+        ...(timed ? { eventTime: z.string().nullable() } : {}),
       }),
     ),
   });
@@ -64,6 +66,8 @@ export const ClaimShapeSchema = z.object({
   source: z.int(),
   quote: z.string(),
   text: z.string(),
+  coveredQuestions: z.array(z.int()).optional(),
+  eventTime: z.string().nullable().optional(),
 });
 export const ExtractionAnswerShape = z.object({ claims: z.array(ClaimShapeSchema) });
 

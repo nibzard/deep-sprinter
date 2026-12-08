@@ -16,7 +16,8 @@ import type {
   TaskRecords,
 } from '../../service/index';
 import { PersistenceError } from '../errors';
-import { notFound, OWNED } from './internal';
+import type { ResearchDecisionTrace } from '../../service/run-loop';
+import { insertForRun, notFound, OWNED } from './internal';
 import type { CoordinatorPatch, CoordinatorRecords, CoordinatorState, StoredRun } from './runs';
 import { findRunView, headOf, listRunViews, lockRunView, runViewsOf } from './run-views';
 import { PostgresStore } from './store';
@@ -187,6 +188,16 @@ export class PostgresRunStore implements RunStore {
   }
 
   /** The attempts of the providers that the run recorded. A round of the coordinator reads them for its estimates. */
+  async recordResearchRound(runId: Id, generation: number, at: number, decisions: readonly ResearchDecisionTrace[]): Promise<void> {
+    if (decisions.length === 0) return;
+    await insertForRun(this.store, runId, {
+      table: 'research_round_diagnostics',
+      columns: ['generation::integer', 'recorded_at::timestamptz', 'decisions::jsonb'],
+      rows: [[generation, new Date(at).toISOString(), JSON.stringify(decisions)]],
+      conflict: 'on conflict (run_id, generation) do nothing',
+    });
+  }
+
   listProviderAttempts(runId: Id) {
     return this.store.providerAttempts.listAttempts(runId);
   }

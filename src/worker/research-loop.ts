@@ -8,6 +8,7 @@ import {
   initialBranchesOf,
   queryPurposeOf,
   queryPurposesOf,
+  researchTimeWindow,
   type DossierStopReason,
   type QueryPurpose,
   type ResearchPlan,
@@ -140,7 +141,10 @@ export const wallClockEndOf = (run: ResearchRun): number => Date.parse(run.creat
 
 /** The search of the speculative branch of a run: the question itself, as one `broad` query (spec.md §4.2). */
 export function speculativeInput(run: ResearchRun): BranchInput {
-  return { branchId: SPECULATIVE_BRANCH_ID, objective: run.request.topic, queries: [fitQuery(run.request.topic)], queryPurposes: ['broad'], round: 1, speculative: true };
+  const topic = run.request.topic;
+  const window = researchTimeWindow(topic, run.createdAt);
+  const query = window === undefined ? topic : `${topic} Event dates: ${window.start.slice(0, 10)} through ${window.end.slice(0, 10)} UTC.`;
+  return { branchId: SPECULATIVE_BRANCH_ID, objective: topic, queries: [fitQuery(query)], queryPurposes: ['broad'], round: 1, speculative: true };
 }
 
 /** The coverage of the plan is adequate when each required question has a claim with support (spec.md §4.6). */
@@ -222,6 +226,7 @@ function branchInputOf(task: StoredTask): BranchInput {
     ...(Array.isArray(input.queryPurposes) ? { queryPurposes: purposesOf(input.queryPurposes) } : {}),
     ...(Array.isArray(input.requiredQuestionIds) ? { requiredQuestionIds: stringsOf(input.requiredQuestionIds) } : {}),
     ...(typeof input.gap === 'string' ? { gap: input.gap } : {}),
+    ...(input.searchMode === 'fast' ? { searchMode: 'fast' } : {}),
     ...(input.critical === true ? { critical: true } : {}),
     round: typeof input.round === 'number' ? input.round : 1,
     ...(input.speculative === true ? { speculative: true } : {}),
@@ -369,11 +374,15 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     const { run, operations, now } = context;
     const { limits } = run.configuration;
     const end = researchEndOf(run);
+    const stop = async (reason: RunStopReason): Promise<void> => {
+      context.traceResearch?.({ kind: 'stop', reason, remainingMs: Math.max(0, end - now) });
+      await operations.stopResearch(run.id, { reason });
+    };
     // The deadline ends the research in each state of the plan. The stop keeps its reason `deadline`. The round cancels
     // the research tasks that no worker started in the same transaction as the stop, so no job of the research starts
     // after the deadline. The next round is in synthesis: it cancels the tasks in flight and freezes the dossier.
     if (now >= end) {
-      await operations.stopResearch(run.id, { reason: 'deadline' });
+      await stop('deadline');
       await cancelResearch(context, false);
       return { action: 'again' };
     }
@@ -416,7 +425,15 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       const tasks = tasksOfType(context, 'research.branch', inBranch(branchId, round));
       const latest = latestOf(tasks);
       const input = latest === undefined ? makeInput() : branchInputOf(latest);
-      if (input === null || (!optional && !needed(input.requiredQuestionIds ?? []))) return false;
+      const trace = (reason: string, estimatedMs?: number): void => context.traceResearch?.({
+        kind: optional ? 'investigation' : round > 1 ? 'follow_up' : 'initial',
+        reason, branchId, round, remainingMs: end - now,
+        ...(estimatedMs === undefined ? {} : { estimatedMs }),
+      });
+      if (input === null || (!optional && !needed(input.requiredQuestionIds ?? []))) {
+        if (latest === undefined) trace(input === null ? 'no_new_queries' : 'covered');
+        return false;
+      }
       const retry = latest !== undefined && latest.state === 'failed' && latest.attempt < maxAttempts && latest.error?.retryable !== false;
       if (!optional && latest?.state === 'failed' && latest.attempt >= maxAttempts && latest.error?.retryable !== false &&
           input.requiredQuestionIds?.some((id) => material.has(id))) budgetStopped = true;
@@ -424,30 +441,37 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         // A new task fits the time of its provider and the time of the research (spec.md §4.6). Its searches wait for
         // the delay that a refusal of the provider stated. A task that cannot end before the cutoff gets no worker:
         // its work can no longer contribute to the dossier.
-        const estimate = admission.estimate(input.queryPurposes ?? [], input.gap === undefined ? 'fast' : 'deep');
+        const estimate = admission.estimate(input.queryPurposes ?? [], input.searchMode ?? (input.gap === undefined ? 'fast' : 'deep'));
         if (estimate.readyAt >= end || Math.max(estimate.readyAt, now) + estimate.latencyMs >= end) {
+          trace('cannot_finish_before_cutoff', estimate.latencyMs);
           if (!optional) timeStopped = true;
           return false;
         }
         if (estimate.readyAt > now) {
+          trace('provider_backoff', estimate.latencyMs);
           retryAt = Math.min(retryAt, estimate.readyAt);
           return false;
         }
       }
-      if ((latest === undefined || retry) && active >= concurrency) return false;
+      if ((latest === undefined || retry) && active >= concurrency) {
+        trace('concurrency_limit');
+        return false;
+      }
       // The limits refuse an optional branch without a stop reason.
-      const refuse = (): false => {
+      const refuse = (reason: string): false => {
+        trace(reason);
         if (!optional) budgetStopped = true;
         return false;
       };
-      if ((latest === undefined || retry) && use.tasks >= limits.maxSearchRequests) return refuse();
+      if ((latest === undefined || retry) && use.tasks >= limits.maxSearchRequests) return refuse('task_limit');
       // The limit of branches admits the branches of the plan. A follow-up round of a branch that is in the run is no
       // new branch: the limit of the rounds of a branch bounds it.
-      if (latest === undefined && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) return refuse();
+      if (latest === undefined && !use.branches.has(branchId) && use.branches.size >= limits.maxBranches) return refuse('branch_limit');
       // A retry makes the requests of the attempt that failed, so it takes their room in its place.
-      if (retry && input.queries.length > requestRoom(use, limits.maxSearchRequests) + stringsOf(latest?.input?.queries).length) return refuse();
+      if (retry && input.queries.length > requestRoom(use, limits.maxSearchRequests) + stringsOf(latest?.input?.queries).length) return refuse('query_limit');
       const step = await stepWork(context, branchWork(run, context, input, branchId, round), maxAttempts);
       if (step.state !== 'open' || !step.admitted) return false;
+      if (round === 1 || optional) trace('admitted');
       active += 1;
       use.tasks += 1;
       use.requests += input.queries.length;
@@ -498,7 +522,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         await progress(context, { phase: 'investigating', activeBranches: inFlight, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
         return { action: 'wait', deadlineAt: new Date(Math.min(end, verification.wakeAt)).toISOString() };
       }
-      await operations.stopResearch(run.id, { reason: 'sufficient' });
+      await stop('sufficient');
       return { action: 'again' };
     }
 
@@ -605,7 +629,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       task.error?.code === 'budget' || (task.taskType === 'research.branch' &&
         (task.result?.outcome === 'budget' || Number(task.result?.refusedByBudget) > 0)));
     const reason: RunStopReason = byBudget ? 'budget' : followUps.timeStopped || timeStopped ? 'deadline' : 'low_expected_value';
-    await operations.stopResearch(run.id, { reason });
+    await stop(reason);
     return { action: 'again' };
   };
 

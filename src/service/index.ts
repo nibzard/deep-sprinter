@@ -284,6 +284,11 @@ export interface ReportVersionInput {
   version: number;
 }
 
+export interface FallbackReportInput extends ReportVersionInput {
+  /** The version of the rejected writer stream that this fallback replaces. */
+  writerVersion?: number;
+}
+
 /** What the delivery of a task of the synthesis sends when it starts a draft. */
 export interface ReportDraftInput extends ReportVersionInput {
   /** The record of the task of the delivery. */
@@ -401,7 +406,7 @@ export interface ResearchOperations {
    * It refuses with `conflict` when the dossier is not frozen, and with `report_refused` when the dossier has no
    * supported claim with a captured source (`path` is then `no_evidence`).
    */
-  writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft>;
+  writeFallbackReport(runId: Id, input: FallbackReportInput): Promise<ReportDraft>;
   /**
    * Stores the draft and the artifact that a report writer wrote (spec.md §5.3) with its event `report.completed`,
    * in one transaction. The writer ran the citation checks of the artifact. A second delivery changes nothing: when

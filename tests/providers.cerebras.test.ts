@@ -2973,9 +2973,8 @@ describe('the live answers of 2026-11-29', () => {
       { inputTokens: 469, outputTokens: 384, cacheReadTokens: 0, reasoningTokens: 248 },
       { kind: 'estimated', costMicroUsd: 465 + 573 },
     ]);
-    // The estimate of the prompt is that of the live call (543 tokens), and the mark of its block of data carries the
-    // digest of that call (evidence/live/analyze.json).
-    expect(attempt?.reservation.inputTokens).toBe(543);
+    // The current prompt reserves space for the follow-up instructions. Its data matches the recorded call.
+    expect(attempt?.reservation.inputTokens).toBe(589);
     expect(messagesOf(0)[1]?.content.startsWith('<<<4561493f4ef6d977 objective\n')).toBe(true);
     expect(sent).toHaveLength(1);
   });

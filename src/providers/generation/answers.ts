@@ -1,9 +1,10 @@
 import type { z } from 'zod';
 import { excerptOccurs } from '../../research/evidence/index';
 import type { ResearchPlan } from '../../research/runs/index';
+import { timeInResearchWindow } from '../../research/runs/time-window';
 import { safeParseContract, type ContractValidationError } from '../../service/validation/errors';
 import type { ProviderCallSite } from '../errors';
-import type { BranchResult, ExtractionPassage, ExtractionResult } from '../index';
+import type { BranchResult, ExtractionInput, ExtractionPassage, ExtractionResult } from '../index';
 import { parseSearchRequest, PROVIDER_LIMITS } from '../requests';
 import {
   AnalysisAnswerSchema,
@@ -188,6 +189,8 @@ export function acceptExtraction(
   input: {
     readonly sources: readonly { readonly id: string }[];
     readonly passages: readonly ExtractionPassage[];
+    readonly requiredQuestions?: ExtractionInput['requiredQuestions'];
+    readonly timeWindow?: ExtractionInput['timeWindow'];
   },
   claimSchema: z.ZodType<ExtractionClaim>,
 ): Accepted<ExtractionResult> {
@@ -199,14 +202,26 @@ export function acceptExtraction(
   }
   const claims: ExtractionResult['claims'] = [];
   for (const item of shape.data.claims) {
-    const claim = safeParseContract(claimSchema, item);
+    // Validate the evidence independently so a bad coverage index does not discard an otherwise useful claim.
+    const { coveredQuestions, eventTime, ...evidence } = item;
+    const claim = safeParseContract(claimSchema, evidence);
     // The claim is above a bound of the ledger, or its number names no source.
     if (!claim.success) continue;
     const sourceId = input.sources[claim.data.source]?.id;
     if (sourceId === undefined) continue;
     const texts = textsOf.get(sourceId);
     if (texts !== undefined && !texts.some((text) => excerptOccurs(claim.data.quote, text))) continue;
-    claims.push({ text: claim.data.text, quote: claim.data.quote, sourceId });
+    if (input.timeWindow !== undefined && (typeof eventTime !== 'string' || !timeInResearchWindow(eventTime, input.timeWindow))) continue;
+    const requiredQuestionIds = input.requiredQuestions === undefined ? undefined : [...new Set(
+      (coveredQuestions ?? []).flatMap((index) => input.requiredQuestions?.[index]?.id ?? []),
+    )];
+    claims.push({
+      text: claim.data.text,
+      quote: claim.data.quote,
+      sourceId,
+      ...(requiredQuestionIds === undefined ? {} : { requiredQuestionIds }),
+      ...(input.timeWindow === undefined || typeof eventTime !== 'string' ? {} : { eventTime }),
+    });
   }
   return { ok: true, value: { claims } };
 }

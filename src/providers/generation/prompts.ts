@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PASSAGE_TEXT_CHARS } from '../../research/evidence/index';
+import { researchTimeWindow } from '../../research/runs/time-window';
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
 import type { BranchInput } from '../index';
 import type { ParsedExtractionInput } from '../requests';
@@ -40,8 +41,13 @@ const PLAN_TASK =
   'sentence). A question with one meaning needs no "assumptions".';
 
 /** The user message of a call of `plan`. The question is the research question as the caller stated it. */
-export function planUser(question: string): string {
-  return `${dataOf([['research question', question]])}\n${PLAN_TASK}`;
+export function planUser(question: string, referenceTime?: string): string {
+  const window = referenceTime === undefined ? undefined : researchTimeWindow(question, referenceTime);
+  const blocks: [string, string][] = [['research question', question]];
+  if (referenceTime !== undefined) blocks.push(['research reference time (UTC)', referenceTime]);
+  if (window !== undefined) blocks.push(['requested event window (UTC)', `${window.start} through ${window.end}`]);
+  const timing = referenceTime === undefined ? '' : ' Use the supplied clock for relative dates. For a strict time window, focus the first branches on dated primary records and include the actual calendar dates in targeted searches. The run clock is already known. Preserve the requested action, such as a release or launch. A page update, mention or discovery does not establish that the action occurred.';
+  return `${dataOf(blocks)}\n${PLAN_TASK}${timing}`;
 }
 
 /** The most claims that one extraction asks for. The limit of the completion tokens of the role bounds the answer. */
@@ -66,7 +72,7 @@ const EXTRACTION_TASK =
 
 /** The user message of a call of `extract`: the sources, the text of each passage and the task. */
 export function extractionUser(input: ParsedExtractionInput): string {
-  const sources = input.sources.map((source, index) => `[${index}] ${source.title} <${source.url}>`).join('\n');
+  const sources = input.sources.map((source, index) => `[${index}] ${source.title} <${source.url}>${source.publishedAt ? ` (page publication: ${source.publishedAt})` : ''}`).join('\n');
   // The passages stay in the order of the sources, and each names its source by the number of that source.
   const passages = input.sources.flatMap((source, index) =>
     input.passages
@@ -77,8 +83,14 @@ export function extractionUser(input: ParsedExtractionInput): string {
     ['research question', input.question],
     ['objective', input.objective],
     ['sources', sources],
+    ...(input.requiredQuestions?.length ? [['required questions', input.requiredQuestions.map(({ text }, index) => `[${index}] ${text}`).join('\n')] as const] : []),
+    ...(input.timeWindow ? [['requested event window (UTC)', `${input.timeWindow.start} through ${input.timeWindow.end}`] as const] : []),
     ...passages,
-  ])}\n${EXTRACTION_TASK}`;
+  ])}\n${EXTRACTION_TASK}${
+    input.requiredQuestions?.length ? ' For each claim give "coveredQuestions", an array of the numbers of questions that this claim directly helps answer. Give an empty array for background evidence. A claim related only to the same topic does not answer the question.' : ''
+  }${
+    input.timeWindow ? ' For each claim give "eventTime" as the event date in YYYY-MM-DD or an ISO timestamp with an explicit time zone, citing a quote that supports that date. Use null if no date is established. Exclude events outside the requested window. Identify the action the source actually supports. For example, a mention, popularity spike or listing does not show that a tool launched. Such context cannot cover a question about launches.' : ''
+  }`;
 }
 
 export const ANALYSIS_SYSTEM =
@@ -87,7 +99,7 @@ export const ANALYSIS_SYSTEM =
 
 const ANALYSIS_TASK =
   'State up to 5 "followUpQueries": web searches that close the largest gaps of this objective and that the context ' +
-  `does not answer yet. Give "notes": at most ${CONTRACT_LIMITS.cardSummaryChars} characters on what the context ` +
+  `does not answer yet. Use named entities, missing details, and dates from the evidence to make the queries specific. Avoid repeating searches that already ran. Give "notes": at most ${CONTRACT_LIMITS.cardSummaryChars} characters on what the context ` +
   'establishes and on what is missing.';
 
 /** The user message of a call of `analyze`: the objective of the branch, the context and the task. */

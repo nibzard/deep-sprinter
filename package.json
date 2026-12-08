@@ -10,6 +10,7 @@
     "dev:api-worker": "bash scripts/dev.sh --no-web",
     "dev:worker": "bun run src/worker/index.ts",
     "ops:delete-run": "bun run src/operator/index.ts delete",
+    "ops:inspect-run": "bun run src/operator/index.ts inspect",
     "ops:retention": "bun run src/operator/index.ts retention",
     "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
     "test": "bun test --path-ignore-patterns 'web/**' && bun run --cwd web test",

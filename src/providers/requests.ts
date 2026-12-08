@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { SourceSnapshot } from '../research/evidence/index';
 import { safeParseContract } from '../service/validation/errors';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
-import { text } from '../service/validation/primitives';
+import { ISODateTimeSchema, text } from '../service/validation/primitives';
 import { SourceSnapshotSchema } from '../service/validation/schemas';
 import { ProviderError, type ProviderCallSite } from './errors';
 import type {
@@ -202,7 +202,27 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Pa
       );
     }
   }
-  return Object.freeze({ question, objective, sources, passages });
+  const requiredQuestions = record.requiredQuestions === undefined ? undefined
+    : requireList(site, 'input.requiredQuestions', record.requiredQuestions, 0, 64).map((value, index) => {
+        const path = `input.requiredQuestions[${index}]`;
+        const item = requireObject(site, path, value);
+        return { id: requireText(site, `${path}.id`, item.id, IDENTIFIER), text: requireText(site, `${path}.text`, item.text, TOPIC) };
+      });
+  let timeWindow: ExtractionInput['timeWindow'];
+  if (record.timeWindow !== undefined) {
+    const value = requireObject(site, 'input.timeWindow', record.timeWindow);
+    const start = ISODateTimeSchema.safeParse(value.start);
+    const end = ISODateTimeSchema.safeParse(value.end);
+    if (!start.success || !end.success || Date.parse(start.data) >= Date.parse(end.data)) {
+      throw invalidInput(site, 'input.timeWindow', 'The evidence window requires an ISO start before its ISO end.');
+    }
+    timeWindow = { start: start.data, end: end.data };
+  }
+  return Object.freeze({
+    question, objective, sources, passages,
+    ...(requiredQuestions === undefined ? {} : { requiredQuestions }),
+    ...(timeWindow === undefined ? {} : { timeWindow }),
+  });
 }
 
 export function parseBranchInput(input: unknown, site: ProviderCallSite): BranchInput {

@@ -5,3 +5,4 @@ export * from './admission';
 export * from './queries';
 export * from './fallback';
 export * from './intake';
+export * from './time-window';

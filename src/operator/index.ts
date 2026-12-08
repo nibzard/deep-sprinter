@@ -6,20 +6,27 @@ import {
   type OperatorEnvironment,
   type OperatorOptions,
 } from './retention';
+import { inspectRun } from './inspect';
 
-/** The command that the arguments of the process state: the retention policy of the deployment, or the deletion of one run. */
+/** The command that the arguments of the process state. */
 export type OperatorCommand =
   | { readonly command: 'retention' }
+  | { readonly command: 'inspect'; readonly runId?: string; readonly full: boolean }
   | { readonly command: 'delete'; readonly runId: string };
 
-const USAGE = 'Usage: bun run ops:retention, or bun run ops:delete-run <run id>';
+const USAGE = 'Usage: bun run ops:retention, bun run ops:inspect-run [<run id> [--full]], or bun run ops:delete-run <run id>';
 
 /** The command of the arguments. Arguments that the usage does not name are a refusal. */
 export function commandOf(argv: readonly string[]): OperatorCommand {
-  const [verb, runId, ...rest] = argv;
+  const [verb, argument, flag, ...rest] = argv;
+  const runId = argument?.trim();
   if (rest.length > 0) throw new OperatorRefusal(USAGE);
-  if (verb === 'retention' && runId === undefined) return { command: 'retention' };
-  if (verb === 'delete' && runId !== undefined && runId.trim() !== '') return { command: 'delete', runId: runId.trim() };
+  if (verb === 'inspect') {
+    if (runId === undefined && flag === undefined) return { command: 'inspect', full: false };
+    if (runId && !runId.startsWith('--') && (flag === undefined || flag === '--full')) return { command: 'inspect', runId, full: flag === '--full' };
+  }
+  if (flag === undefined && verb === 'retention' && runId === undefined) return { command: 'retention' };
+  if (flag === undefined && verb === 'delete' && runId) return { command: 'delete', runId };
   throw new OperatorRefusal(USAGE);
 }
 
@@ -50,6 +57,8 @@ export async function runOperatorCommand(command: OperatorCommand, environment: 
         );
       }
       await applyRetention(connectionString, policy, { log: out, ...(options.now === undefined ? {} : { now: options.now }) });
+    } else if (command.command === 'inspect') {
+      out(JSON.stringify(await inspectRun(connectionString, command.runId, command.full), null, 2));
     } else {
       await deleteRun(connectionString, command.runId, { log: out, ...(options.now === undefined ? {} : { now: options.now }) });
     }

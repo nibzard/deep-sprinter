@@ -26,6 +26,17 @@ export interface ResearchAttempt {
   readonly charge?: { readonly costMicroUsd: number };
 }
 
+export interface ResearchDecisionTrace {
+  readonly kind: 'initial' | 'follow_up' | 'investigation' | 'stop';
+  readonly reason: string;
+  readonly branchId?: string;
+  readonly questionId?: string;
+  readonly round?: number;
+  readonly estimatedMs?: number;
+  readonly estimatedCostMicroUsd?: number;
+  readonly remainingMs?: number;
+}
+
 /**
  * What one round of the coordinator of a run sees, and what it can do. The kernel of the worker (`src/worker`) builds
  * the context inside the transaction of the round and calls `RunLoop.round` there (spec.md §7.1, §9).
@@ -46,6 +57,7 @@ export interface RoundContext {
   readonly now: number;
   /** The attempts of the providers that the run recorded. The loop reads them when it estimates a follow-up. */
   researchAttempts?(): Promise<readonly ResearchAttempt[]>;
+  traceResearch?(decision: ResearchDecisionTrace): void;
   /** Writes the intent of a task. A queue receives the task when the round commits. A second call with the same key changes nothing. */
   admit(intent: TaskIntent): Promise<StoredTask>;
   /**

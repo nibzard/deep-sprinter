@@ -1,11 +1,11 @@
-import { dispatchableFollowUps, queryPurposeOf, type ResearchPlan } from '../research/runs/index';
+import { dispatchableFollowUps, queryPurposeOf, researchTimeWindow, type ResearchPlan } from '../research/runs/index';
 import type { EvidenceLedger } from '../research/evidence/index';
 import type { RoundContext, StoredTask } from '../service/index';
 import { gapsOf, isRatingTask, rankGap, ratingsOf } from './followup';
 import type { BranchInput } from './jobs';
 import { EVENT_WAIT_MIN_MS } from './coordinator';
 import { jobTaskKey } from './keys';
-import { researchAdmission, taskOpen } from './research-admission';
+import { researchAdmission, taskOpen, type WorkEstimate } from './research-admission';
 
 /**
  * The time for which the coordinator collects the gaps of new evidence before it admits their rating (spec.md §4.6:
@@ -65,8 +65,15 @@ export async function stepFollowUps(work: FollowUpWork) {
   const { context, evidence, planBranches, cutoff, maxAttempts } = work;
   const { run, tasks, now } = context;
   const limits = run.configuration.limits;
+  const canUseFastCheck = run.request.mode === 'fast' && researchTimeWindow(run.request.topic, run.createdAt) !== undefined;
   const gaps = gapsOf(evidence);
   const ratings = ratingsOf(tasks, gaps);
+  const trace = (reason: string, branchId: string, round: number, questionId?: string, estimate?: WorkEstimate): void =>
+    context.traceResearch?.({
+      kind: 'follow_up', reason, branchId, round, remainingMs: cutoff - now,
+      ...(questionId === undefined ? {} : { questionId }),
+      ...(estimate === undefined ? {} : { estimatedMs: estimate.latencyMs, estimatedCostMicroUsd: estimate.costMicroUsd }),
+    });
   const branchTasks = tasks.filter((task) => task.taskType === 'research.branch' && task.input?.speculative !== true);
   // The follow-up budget of the run comes from its intake. A run without an intake gets the room that the limits leave.
   const maxFollowUps = run.configuration.intake?.followUpTasks ?? Math.min(limits.maxSearchRequests, limits.maxBranches * (limits.maxSearchRoundsPerBranch - 1));
@@ -96,17 +103,21 @@ export async function stepFollowUps(work: FollowUpWork) {
       objective,
       requiredQuestions: gaps.filter((gap) => branch.requiredQuestionIds.includes(gap.id)).map((gap) => gap.text),
     };
-    const stated = retry === null || retry === undefined
-      ? work.freeQueries(dispatchableFollowUps(last.result?.followUpQueries, guardContext))
+    const proposed = retry === null || retry === undefined
+      ? dispatchableFollowUps(last.result?.followUpQueries, guardContext)
       : Array.isArray(retry.queries) ? retry.queries as string[] : [];
-    if (stated.length === 0) return [];
+    const stated = retry === null || retry === undefined ? work.freeQueries(proposed) : proposed;
     return gaps.flatMap((gap) => {
-      if (!branch.requiredQuestionIds.includes(gap.id) || retry && (!Array.isArray(retry.requiredQuestionIds) || !retry.requiredQuestionIds.includes(gap.id))) return [];
-      return [{ branch, branchId, objective, gap, round, next, stated, batchAt }];
+      if (!branch.requiredQuestionIds.includes(gap.id) || retry &&
+        (!Array.isArray(retry.requiredQuestionIds) || !retry.requiredQuestionIds.includes(gap.id) || retry.gap !== gap.text)) return [];
+      if (stated.length > 0) return [{ branch, branchId, objective, gap, round, next, stated, batchAt }];
+      trace(proposed.length > 0 ? 'duplicate_queries' : 'no_usable_queries', branchId, round, gap.id);
+      return [];
     });
   });
   const queuedGaps = new Set(branchTasks.filter((task) => taskOpen(task) && typeof task.input?.gap === 'string')
-    .flatMap((task) => Array.isArray(task.input?.requiredQuestionIds) ? task.input.requiredQuestionIds as string[] : []));
+    .flatMap((task) => gaps.filter((gap) => gap.text === task.input?.gap &&
+      Array.isArray(task.input?.requiredQuestionIds) && task.input.requiredQuestionIds.includes(gap.id)).map(({ id }) => id)));
   const ratingTasks = tasks.filter(isRatingTask);
   const rating = ratingTasks.find(taskOpen);
   const waiting = branchTasks.filter((task) => (task.state === 'intended' || task.state === 'queued') && task.input?.gap !== undefined &&
@@ -121,27 +132,39 @@ export async function stepFollowUps(work: FollowUpWork) {
     // A follow-up that waits in the queue can no longer end before the cutoff (spec.md §4.6: "Skip redundant or queued
     // work when it can no longer contribute").
     const purposes = task.input?.queryPurposes;
-    if (!Array.isArray(purposes) || now + admission.estimate(purposes, 'deep').latencyMs < cutoff) continue;
+    const mode = task.input?.searchMode === 'fast' ? 'fast' : 'deep';
+    if (!Array.isArray(purposes) || now + admission.estimate(purposes, mode).latencyMs < cutoff) continue;
     await context.cancel(task.taskKey);
     cancelled += 1;
     timeStopped = true;
   }
   for (const branch of work.newBranches) {
     const purposes = branch.queryPurposes ?? [];
-    admission.add(admission.estimate(purposes, branch.gap === undefined ? 'fast' : 'deep'), branch.queries.length);
+    admission.add(admission.estimate(purposes, branch.searchMode ?? (branch.gap === undefined ? 'fast' : 'deep')), branch.queries.length);
   }
   const prepare = (candidate: typeof candidates[number]) => {
-    const { branch, gap, stated, round, next } = candidate;
+    const { branch, branchId, gap, stated, round, next } = candidate;
     const purposes = stated.map((query) => queryPurposeOf(query, branch));
     const score = ratings.scores.get(gap.id);
-    if (!rankGap(gap, admission.estimate(purposes, 'deep'), run.request.optimizeFor, score).worthwhile || queuedGaps.has(gap.id)) return [];
+    const shortest = admission.estimate(next === undefined ? purposes.slice(0, 1) : purposes, 'deep');
+    const mode = next?.input?.searchMode === 'fast' || (next === undefined && canUseFastCheck &&
+      Math.max(now, shortest.readyAt) + shortest.latencyMs >= cutoff) ? 'fast' : 'deep';
+    const fullEstimate = admission.estimate(purposes, mode);
+    if (queuedGaps.has(gap.id) || !rankGap(gap, fullEstimate, run.request.optimizeFor, score).worthwhile) {
+      trace(queuedGaps.has(gap.id) ? 'gap_already_queued' : 'low_expected_value', branchId, round, gap.id, fullEstimate);
+      return [];
+    }
     if (round > limits.maxSearchRoundsPerBranch ||
         next === undefined && followUps >= maxFollowUps ||
         next !== undefined && next.attempt >= maxAttempts && next.error?.retryable !== false) {
       budgetStopped = true;
+      trace('follow_up_limit', branchId, round, gap.id);
       return [];
     }
-    if (next?.error?.retryable === false) return [];
+    if (next?.error?.retryable === false) {
+      trace('permanent_failure', branchId, round, gap.id);
+      return [];
+    }
 
     const free = next === undefined ? work.freeQueries(stated) : stated;
     // A retry makes the requests of the attempt that failed, so it takes their room in its place.
@@ -152,21 +175,30 @@ export async function stepFollowUps(work: FollowUpWork) {
     for (let count = Math.min(room, free.length); count >= minimum; count -= 1) {
       const queries = free.slice(0, count);
       const queryPurposes = queries.map((query) => queryPurposeOf(query, branch));
-      const estimate = admission.estimate(queryPurposes, 'deep');
+      const estimate = admission.estimate(queryPurposes, mode);
       if (!admission.fits(estimate)) {
-        if (count === minimum) budgetStopped = true;
+        if (count === minimum) {
+          budgetStopped = true;
+          trace('spend_limit', branchId, round, gap.id, estimate);
+        }
         continue;
       }
       if (Math.max(estimate.readyAt, now) + estimate.latencyMs >= cutoff) {
-        if (count === minimum) timeStopped = true;
+        if (count === minimum) {
+          timeStopped = true;
+          trace('cannot_finish_before_cutoff', branchId, round, gap.id, estimate);
+        }
         continue;
       }
       const rank = rankGap(gap, estimate, run.request.optimizeFor, score);
-      const prepared = { ...candidate, queries, queryPurposes, estimate, ...rank };
+      const prepared = { ...candidate, queries, queryPurposes, estimate, mode, ...rank };
       if (estimate.readyAt <= now) return [prepared];
       if (deferred.length === 0) deferred.push(prepared);
     }
-    if (free.length > 0 && room < minimum) budgetStopped = true;
+    if (free.length < minimum || room < minimum) {
+      if (free.length >= minimum) budgetStopped = true;
+      trace(free.length < minimum ? 'duplicate_queries' : 'query_limit', branchId, round, gap.id);
+    }
     return deferred;
   };
 
@@ -185,7 +217,11 @@ export async function stepFollowUps(work: FollowUpWork) {
   const awaitsRating = ({ gap }: typeof candidates[number]) => ratings.unrequested.some((item) => item.id === gap.id) || openBatch.has(gap.id);
   /** Keeps the follow-ups that wait for no rating. The other follow-ups get their task after their rating, or after the rule supplies their values. */
   const withoutUnrated = () => {
-    ranked = ranked.filter((candidate) => !awaitsRating(candidate));
+    ranked = ranked.filter((candidate) => {
+      if (!awaitsRating(candidate)) return true;
+      trace('awaiting_rating', candidate.branchId, candidate.round, candidate.gap.id, candidate.estimate);
+      return false;
+    });
   };
   if (rating !== undefined) {
     // The rating task ends by its `untilMs`, or the coordinator ends it. The rule of the ranking then supplies each value.
@@ -224,23 +260,30 @@ export async function stepFollowUps(work: FollowUpWork) {
 
   const admitted = new Set<string>();
   for (const candidate of ranked) {
-    if (!work.hasSlot()) break;
+    if (!work.hasSlot()) {
+      trace('concurrency_limit', candidate.branchId, candidate.round, candidate.gap.id, candidate.estimate);
+      continue;
+    }
     // A branch has one follow-up at a time, and one open task serves a gap: the tasks of the run state no equivalent work twice.
     if (admitted.has(candidate.branchId) || queuedGaps.has(candidate.gap.id)) continue;
     const [current] = prepare(candidate);
     if (current === undefined) continue;
     if (current.estimate.readyAt > now) {
+      trace('provider_backoff', current.branchId, current.round, current.gap.id, current.estimate);
       wakeAt = Math.min(wakeAt, current.estimate.readyAt);
       continue;
     }
-    const { branch, branchId, objective, gap, queries, queryPurposes, critical, round, next, estimate } = current;
-    // The task states each question of its branch, as the task of the first round does: a claim that the task finds
-    // answers each question that its branch serves. So one task serves each gap of its branch.
-    const requiredQuestionIds = [...branch.requiredQuestionIds];
-    if (!await work.admit({ branchId, objective, queries, queryPurposes, gap: gap.text, requiredQuestionIds, ...(critical ? { critical: true } : {}), round })) continue;
+    const { branchId, objective, gap, queries, queryPurposes, critical, round, next, estimate, mode } = current;
+    const requiredQuestionIds = [gap.id];
+    if (!await work.admit({
+      branchId, objective, queries, queryPurposes, gap: gap.text, requiredQuestionIds, round,
+      ...(critical ? { critical: true } : {}),
+      ...(mode === 'fast' ? { searchMode: 'fast' } : {}),
+    })) continue;
     admission.add(estimate, next === undefined ? queries.length : 0);
+    trace(mode === 'fast' ? 'admitted_fast_check' : 'admitted', branchId, round, gap.id, estimate);
     admitted.add(branchId);
-    for (const { id } of gaps) if (requiredQuestionIds.includes(id)) queuedGaps.add(id);
+    queuedGaps.add(gap.id);
     if (next === undefined) followUps += 1;
   }
   return { budgetStopped, timeStopped, wakeAt, cancelled };

@@ -3870,6 +3870,33 @@ describe('the job adapter', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  test('a truncated writer without usable citations saves a sourced fallback from the dossier', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const { run, plan } = await plannedRun(providers);
+    const branches = jobHandler('research.branch', providers).handler;
+    for (const branch of plan.branches) await runBranch(run, branch, branch.queries, branches);
+    await service.stopResearch(run.id, { reason: 'sufficient' });
+    await service.freezeDossier(run.id, { stopReason: 'sufficient' });
+    const { handler } = jobHandler('research.synthesize', {
+      ...providers,
+      writers: [{
+        selection: run.configuration.writer,
+        writer: {
+          async *stream(_dossier, _context, draft) {
+            yield { version: draft.version, offset: 0, text: '# Result\n\n## Executive summary\nThe draft stopped here.' };
+            throw new ProviderError('invalid_response', { provider: 'fixture', operation: 'synthesize', message: 'Output was truncated.' });
+          },
+        },
+      }],
+    });
+    const params = await admitJob(run, 'research.synthesize', { version: 1 }, { version: 1 });
+    expect(await handler(params, fakeContext().ctx)).toMatchObject({
+      ok: true, result: { origin: 'fallback', version: 2, writerFailure: 'no_citations' },
+    });
+    expect((await service.loadRun(run.id)).draft?.text).toMatch(/\[S\d+\]/);
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
   test('the synthesize job stores the draft of the report, and the verify job stores the report with its event', async () => {
     const spy = spyOperations();
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });

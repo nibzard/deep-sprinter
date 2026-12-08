@@ -22,6 +22,8 @@ export interface WriteReportInput {
   /** The research mode and the number of the draft. */
   readonly draft: WriterDraft;
   readonly identity: NewArtifactIdentity;
+  /** The worker will verify that the cited passages support the material claims. */
+  readonly pendingClaimCheck?: boolean;
   /** Receives each chunk of the draft when it arrives, before the writer streams the next one. `onChunk` publishes the event `report.delta`. */
   readonly onChunk?: (chunk: ReportChunk) => void | Promise<void>;
 }
@@ -92,7 +94,9 @@ export async function writeReport(input: WriteReportInput): Promise<WriteReportR
   // The artifact gets the citation checks of the report domain, as the fallback report does. The pass of
   // `research.verify` adds the checks of the claims, and it starts from the result of these checks (spec.md §5.3).
   const sources = sourcesFromDossier(dossier);
-  const checked = withVerification(streamed.value, citationVerification(streamed.value, sources));
+  const checked = withVerification(streamed.value, input.pendingClaimCheck
+    ? { status: 'pending' }
+    : citationVerification(streamed.value, sources));
   const artifact = buildReportArtifact(checked, frameFromDossier(dossier), identity);
   if (!artifact.success) {
     return { success: false, error: artifact.error, draft: checked, ...(stopped === undefined ? {} : { stopped }) };

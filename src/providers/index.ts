@@ -5,6 +5,7 @@ import type {
 } from '../research/evidence/index';
 import type { ReportChunk } from '../research/reports/index';
 import type { Id, ResearchMode, ResearchPlan } from '../research/runs/index';
+import type { ResearchTimeWindow } from '../research/runs/time-window';
 import type { GenerationMessage } from './generation/index';
 
 /**
@@ -97,6 +98,8 @@ export type ExtractionPassage = Pick<EvidencePassage, 'sourceId' | 'text'>;
 export interface ExtractionInput {
   question: string;
   objective: string;
+  requiredQuestions?: readonly { readonly id: Id; readonly text: string }[];
+  timeWindow?: ResearchTimeWindow;
   sources: SourceSnapshot[];
   /**
    * The text of the passages to read. Each passage names a source of `sources`. A source snapshot has no text, so an
@@ -108,7 +111,7 @@ export interface ExtractionInput {
 }
 
 export interface ExtractionResult {
-  claims: { text: string; quote: string; sourceId: Id }[];
+  claims: { text: string; quote: string; sourceId: Id; requiredQuestionIds?: readonly Id[]; eventTime?: string }[];
 }
 
 export interface BranchInput {
@@ -177,7 +180,7 @@ export interface SearchProvider {
 }
 
 export interface ResearchModel {
-  plan(question: string, context: CallContext): Promise<ResearchPlan>;
+  plan(question: string, context: CallContext, referenceTime?: string): Promise<ResearchPlan>;
   extract(input: ExtractionInput, context: CallContext): Promise<ExtractionResult>;
   analyze(input: BranchInput, context: CallContext): Promise<BranchResult>;
 }

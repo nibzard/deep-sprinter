@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { CancelledTask, FailedTask, type TaskContext } from 'absurd-sdk';
 import {
   PASSAGE_TEXT_CHARS,
+  coverageState,
+  excerptOccurs,
   hasUnstorableText,
   storableText,
   unstorableTextPath,
@@ -21,7 +23,9 @@ import {
   intakeOf,
   isSearchableText,
   planDefect,
+  researchTimeWindow,
   synthesisDeadlineOf,
+  timeInResearchWindow,
   type CalibrationSettings,
   type QueryPurpose,
   type ResearchRun,
@@ -190,9 +194,11 @@ export interface BranchInput {
   queries: string[];
   /** `queryPurposes[i]` is the purpose of `queries[i]`. A task that states no purpose asks for `broad` queries. */
   queryPurposes?: readonly QueryPurpose[];
-  /** The required questions of the plan that the branch serves. Each candidate claim of the branch states them. */
+  /** The required questions that this branch can investigate. */
   requiredQuestionIds?: readonly string[];
   gap?: string;
+  /** Fast retrieval for a focused gap check under a short deadline. */
+  searchMode?: 'fast';
   /**
    * `true` when the branch covers a material part of the question: the retrieval policy then hedges a search that
    * stays without an answer (spec.md §4.4: "selectively hedge tail latency and critical gaps").
@@ -248,6 +254,7 @@ function branchInputOf(task: StoredTask): BranchInput {
     queryPurposes: (queries as string[]).map((_, index) => (isPurpose(stated[index]) ? stated[index] : 'broad')),
     ...(Array.isArray(questions) ? { requiredQuestionIds: questions.filter((id): id is string => typeof id === 'string') } : {}),
     ...(typeof input?.gap === 'string' && isSearchableText(input.gap) ? { gap: input.gap } : {}),
+    ...(input?.searchMode === 'fast' ? { searchMode: 'fast' } : {}),
     ...(input?.critical === true ? { critical: true } : {}),
     round: typeof input?.round === 'number' ? input.round : 1,
     ...(input?.speculative === true ? { speculative: true } : {}),
@@ -304,7 +311,7 @@ const planJob: Job = async (work) => {
   if (isVerificationTask(task)) return verifyEvidence(work);
   if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
   const [stated, classification] = await Promise.all([
-    providers.research.plan(run.request.topic, call()),
+    providers.research.plan(run.request.topic, call(), run.createdAt),
     classifyIntake(run.request.topic, providers.decisions, call()),
   ]);
   const intake = run.configuration.intake ?? intakeOf(run, classification);
@@ -389,6 +396,7 @@ function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: Readonl
  */
 const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const input = branchInputOf(task);
+  const timeWindow = providers.mode === 'live' ? researchTimeWindow(run.request.topic, run.createdAt) : undefined;
   const queries = plannedQueries(input, input.queryPurposes ?? []);
   // A delivery that comes after a crash reads the mark of the first delivery before it makes a call.
   const { ledger } = await operations.loadRun(run.id);
@@ -615,7 +623,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       // without a gap searches in the mode `fast`. A critical branch hedges a search that stays without an answer.
       outcome = await providers.retrieval.retrieve({
         query: planned.query, purpose: planned.purpose,
-        ...(input.gap === undefined ? {} : { mode: 'deep', gap: input.gap }),
+        ...(input.gap === undefined ? {} : { mode: input.searchMode ?? 'deep', gap: input.gap }),
         ...(input.critical === true ? { critical: true } : {}),
       }, call());
     } catch (error) {
@@ -702,8 +710,17 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     (passage) => storable.has(passage.sourceId) && [...passage.text].length <= PASSAGE_TEXT_CHARS && !hasUnstorableText(passage.text),
   );
   // The extraction reads at most `EXTRACTION_SOURCES` passages, and it gets only the sources of the passages that it reads.
-  const extractionPassages = readable.slice(0, EXTRACTION_SOURCES);
+  const sourceById = new Map(sources.map(({ snapshot }) => [snapshot.id, snapshot]));
+  const dateRank = (sourceId: string): number => {
+    const published = sourceById.get(sourceId)?.publishedAt;
+    if (timeWindow === undefined || published === undefined) return 1;
+    const day = published.slice(0, 10);
+    return day >= timeWindow.start.slice(0, 10) && day <= timeWindow.end.slice(0, 10) ? 0 : 2;
+  };
+  const extractionPassages = readable.sort((first, second) => dateRank(first.sourceId) - dateRank(second.sourceId)).slice(0, EXTRACTION_SOURCES);
   const extractionSources = new Set(extractionPassages.map((passage) => passage.sourceId));
+  const requiredIds = new Set(input.requiredQuestionIds);
+  const requiredQuestions = (ledger?.plan?.requiredQuestions ?? []).filter(({ id }) => requiredIds.has(id));
   const extraction =
     extractionPassages.length === 0
       ? NO_CLAIMS
@@ -711,7 +728,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
           {
             question: run.request.topic,
             objective: input.gap ?? input.objective,
-            sources: sources.filter(({ snapshot }) => extractionSources.has(snapshot.id)).map(({ snapshot }) => snapshot),
+            requiredQuestions,
+            ...(timeWindow === undefined ? {} : { timeWindow }),
+            sources: extractionPassages.map(({ sourceId }) => sourceById.get(sourceId)!),
             passages: extractionPassages,
           },
           call(),
@@ -727,14 +746,20 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     const judgment = judged.get(id)?.primarySource.decision;
     return judgment?.label === 'yes' && judgment.uncertain !== true;
   }));
-  const candidates: CandidateClaimInput[] = extraction.claims.map((claim, index) => ({
+  const readableBySource = new Map(extractionPassages.map((passage) => [passage.sourceId, passage.text]));
+  const checked = extraction.claims.filter((claim) => {
+    const text = readableBySource.get(claim.sourceId);
+    return (text === undefined || excerptOccurs(claim.quote, text)) &&
+      (timeWindow === undefined || claim.eventTime !== undefined && timeInResearchWindow(claim.eventTime, timeWindow));
+  });
+  const candidates: CandidateClaimInput[] = checked.map((claim, index) => ({
     key: `c${index}`,
     text: claim.text,
     kind: 'fact',
-    // The claim answers each required question that its branch serves. The consolidator computes the coverage of the
-    // plan from these links.
-    requiredQuestionIds: [...(input.requiredQuestionIds ?? [])],
-    evidence: [{ passageKey: passageOf.get(claim.sourceId) ?? '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
+    requiredQuestionIds: (claim.requiredQuestionIds ?? (providers.mode === 'fixture' ? [...requiredIds] : []))
+      .filter((id) => requiredIds.has(id)),
+    ...(claim.eventTime === undefined ? {} : { asOf: claim.eventTime }),
+    evidence: [{ passageKey: extractionSources.has(claim.sourceId) ? passageOf.get(claim.sourceId) ?? '' : '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
   }));
   // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
   // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
@@ -752,11 +777,25 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       throw error;
     });
   if (recorded === null) return late();
+  let analysisError: Readonly<Record<string, unknown>> | undefined;
   const analysis =
     input.speculative === true
       ? NO_ANALYSIS
-      : await providers.research.analyze({ objective: input.objective, contextSummary: contextSummaryOf(sources.length, recorded) }, call()).catch((error: unknown) => {
+      : await providers.research.analyze({
+          objective: input.objective,
+          contextSummary: contextSummaryOf({
+            topic: run.request.topic,
+            referenceTime: run.createdAt,
+            queries: input.queries,
+            openQuestions: requiredQuestions.filter(({ id }) => ledger !== null && coverageState(ledger, id) !== 'covered').map(({ text }) => text),
+            facts: checked.filter((_, index) => !recorded.rejected.some(({ path }) => path === `candidates[${index}]` || path.startsWith(`candidates[${index}].`))),
+          }),
+        }, call()).catch((error: unknown) => {
         if (isBudgetRefusal(error)) return null;
+        if (error instanceof ProviderError && (error.retryable || error.code === 'invalid_response')) {
+          analysisError = failureRecord(error);
+          return NO_ANALYSIS;
+        }
         throw error;
       });
   const accepted = recorded.accepted;
@@ -792,6 +831,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     followUpQueries: analysis?.followUpQueries.filter(isSearchableText) ?? [],
     notes: analysis === null ? BUDGET_NOTES : hasUnstorableText(analysis.notes) ? '' : analysis.notes,
+    ...(analysisError === undefined ? {} : { analysisError }),
     skipped,
     duplicates,
     refusedByBudget,
@@ -800,13 +840,26 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   };
 };
 
-function contextSummaryOf(found: number, recorded: { accepted: { sources: number; passages: number; candidates: number }; rejected: readonly unknown[] }): string {
-  const { sources, passages, candidates } = recorded.accepted;
+function contextSummaryOf(input: {
+  topic: string;
+  referenceTime: string;
+  queries: readonly string[];
+  openQuestions: readonly string[];
+  facts: readonly ExtractionResult['claims'][number][];
+}): string {
+  const clip = (value: string, limit: number) => storableText(value.slice(0, limit));
   return [
-    `The search found ${found} sources.`,
-    `The evidence ledger accepted ${sources} sources, ${passages} passages and ${candidates} candidate claims.`,
-    `It rejected ${recorded.rejected.length} values.`,
-  ].join(' ');
+    `Research question: ${clip(input.topic, 1_000)}`,
+    `Reference time (UTC): ${input.referenceTime}`,
+    'Searches already run:',
+    ...input.queries.slice(0, 4).map((query) => `- ${clip(query, 200)}`),
+    'Open questions before this branch:',
+    ...input.openQuestions.slice(0, 6).map((question) => `- ${clip(question, 260)}`),
+    'Candidate claims and supporting excerpts from this branch:',
+    ...(input.facts.length === 0 ? ['No grounded claim was accepted.'] : input.facts.slice(0, 8).map(
+      ({ text, quote, eventTime }) => `- ${clip(text, 300)}${eventTime ? ` (${eventTime})` : ''}\n  Excerpt: ${clip(quote, 260)}`,
+    )),
+  ].join('\n');
 }
 
 /**
@@ -926,10 +979,20 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
     context,
     draft: { mode: run.request.mode, version },
     identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
+    pendingClaimCheck: providers.decisions?.checkCitations !== undefined || providers.decisions?.checkCitation !== undefined,
     onChunk: deltas.push,
   });
   await deltas.close();
   if (!result.success) {
+    if (['missing_section', 'no_citations', 'unknown_citation', 'unknown_url', 'too_long', 'invalid_response'].includes(result.error.code)) {
+      try {
+        const draft = await operations.writeFallbackReport(run.id, { version: version + 1, writerVersion: version });
+        return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length, writerFailure: result.error.code };
+      } catch (error) {
+        // A dossier without citable evidence cannot rescue a rejected writer draft.
+        if (!(error instanceof ServiceError && error.code === 'report_refused')) throw error;
+      }
+    }
     if (result.error instanceof ProviderError) throw result.error;
     throw new ServiceError('report_refused', result.error.message, { path: result.error.code });
   }

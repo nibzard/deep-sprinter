@@ -1263,7 +1263,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     }
   });
 
-  test('no operation of the API changes the plan, the plan model reads the topic only, and evidence adds only words to a fallback plan', async () => {
+  test('the API cannot change the plan, and planning gets the topic and the run clock without retrieved evidence', async () => {
     // 1. The API exposes no operation that sets a plan: the plan is an operation of the worker, and the API lists
     //    each operation that it knows.
     const paths = API_OPERATIONS.map((operation) => `${operation.method} ${operation.path}`);
@@ -1291,10 +1291,10 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     expect(after.ledger?.plan).toBeUndefined();
     expect(after.run.configuration.research.provider).not.toBe('attacker');
 
-    // 2. The plan model reads the topic only: the worker passes `run.request.topic` to it, and no evidence.
+    // The worker passes the topic and its own run timestamp to the planner.
     const jobs = codeLines(readFileSync(join(ROOT, 'src', 'worker', 'jobs.ts'), 'utf8'));
     const planCall = jobs.find((line) => line.includes('providers.research.plan('));
-    expect(planCall).toContain('providers.research.plan(run.request.topic, call())');
+    expect(planCall).toContain('providers.research.plan(run.request.topic, call(), run.createdAt)');
     // The user message of the plan has one block of data, and its content is the topic exactly: no passage, no
     // title and no link of a page is in the request of the plan.
     const planUserMessage = planUser(TOPIC);
@@ -2034,7 +2034,7 @@ describe('T055 §11 criterion 7: Markdown and JSON render data are sanitized, an
 // -----------------------------------------------------------------------------------------------------------------
 
 /** The usage line of the operator command. */
-const OPERATOR_USAGE = 'Usage: bun run ops:retention, or bun run ops:delete-run <run id>';
+const OPERATOR_USAGE = 'Usage: bun run ops:retention, bun run ops:inspect-run [<run id> [--full]], or bun run ops:delete-run <run id>';
 /** A key of Exa, in the form of the other keys of the test. */
 const EXA_KEY = 'T055EXAKEYkey0123456789';
 /** A password in a connection URL. No message of the operator command states it. */
@@ -2144,6 +2144,7 @@ describe('T055 on PostgreSQL', () => {
       charge: { kind: 'reported', costMicroUsd: 180 },
       response: { request: { query: 'toll' }, value: { answer: 1 } },
     });
+    await PostgresRunStore.open(pool).recordResearchRound(runId, 1, Date.now(), [{ kind: 'initial', reason: 'admitted' }]);
   }
 
   /**
@@ -2221,6 +2222,7 @@ describe('T055 on PostgreSQL', () => {
         'provider_responses',
         'research_artifacts',
         'research_claims',
+        'research_round_diagnostics',
         'research_run_events',
         'research_run_tasks',
         'source_contents',
@@ -2246,6 +2248,7 @@ describe('T055 on PostgreSQL', () => {
         provider_responses: 1,
         research_artifacts: 3,
         research_claims: 5,
+        research_round_diagnostics: 1,
         research_run_events: 12,
         research_run_tasks: 1,
         source_contents: 3,
@@ -2261,6 +2264,22 @@ describe('T055 on PostgreSQL', () => {
       await expect(ended.service.getRun(OWNER_A, ended.runId)).rejects.toMatchObject({ code: 'not_found' });
       // The command deleted one run. The run of the other owner is as it was.
       expect(await rowsOfRun(other.runId)).toEqual(before);
+    }, 60_000);
+
+    test('the inspect command reads a run decision and exports detailed content only with the full flag', async () => {
+      const { runId } = await storedRun(OWNER_A, true);
+      const variables = { DATABASE_URL: database.url };
+      const lines: string[] = [];
+      const io = { log: (line: string) => lines.push(line) };
+      expect(await runOperatorCommand(commandOf(['inspect', runId]), variables, io)).toBe(0);
+      const trace = JSON.parse(lines[0]!);
+      expect(trace.run.id).toBe(runId);
+      expect(trace.decisions).toMatchObject([{ generation: 1, decisions: [{ kind: 'initial', reason: 'admitted' }] }]);
+      expect(trace.providerResponses).toBeUndefined();
+      expect(await runOperatorCommand(commandOf(['inspect', runId, '--full']), variables, io)).toBe(0);
+      const full = JSON.parse(lines[1]!);
+      expect(full.captures.length).toBeGreaterThan(0);
+      expect(full.providerResponses).toMatchObject([{ answer: { answer: 1 } }]);
     }, 60_000);
 
     test('the operator command refuses a run that does not exist, an identifier of another form and a database that is not ready, and each refusal deletes nothing', async () => {

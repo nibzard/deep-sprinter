@@ -19,6 +19,10 @@ export function searchProvidersOf({ retrieval }: WorkerProviders, configuration?
 
 type SearchMode = 'fast' | 'deep';
 
+function searchModeOf(task: StoredTask | undefined): SearchMode {
+  return task?.input?.gap === undefined || task.input.searchMode === 'fast' ? 'fast' : 'deep';
+}
+
 export interface WorkEstimate {
   readonly latencyMs: number;
   readonly costMicroUsd: number;
@@ -143,7 +147,7 @@ export function researchAdmission(
     const searches = purposes.map((purpose) => {
       const provider = providers?.[purpose];
       const related = search.filter((attempt) => provider === undefined || attempt.provider === provider);
-      const samples = related.filter((attempt) => (byTask.get(attempt.taskId)?.input?.gap === undefined ? 'fast' : 'deep') === mode);
+      const samples = related.filter((attempt) => searchModeOf(byTask.get(attempt.taskId)) === mode);
       const [latencyMs, costMicroUsd] = measured(samples, estimateFor(provider, mode));
       if (!limited.has(provider)) limited.set(provider, rateLimitUntil(provider, tasks));
       return { latencyMs, costMicroUsd, readyAt: limited.get(provider)! };
@@ -165,7 +169,7 @@ export function researchAdmission(
     const searches = tracked.filter((attempt) => attempt.operation === 'search').length;
     const outstanding = task.input.queries.length - searches;
     if (outstanding > 0) {
-      const mode = task.input.gap === undefined ? 'fast' : 'deep';
+      const mode = searchModeOf(task);
       const purposes = Array.isArray(task.input.queryPurposes) ? task.input.queryPurposes as QueryPurpose[] : [];
       const untracked = Array.from({ length: outstanding }, (_, index) => purposes[searches + index] ?? 'broad' as const);
       spend += untracked

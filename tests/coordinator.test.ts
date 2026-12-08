@@ -5033,6 +5033,31 @@ describe('adaptive admission', () => {
     await service.cancelRun(OWNER, late.run.id);
   }, DATABASE);
 
+  test('a time-window question can get a focused fast check when deep retrieval no longer fits', async () => {
+    const topic = `${GAP_QUESTION} Look for evidence published in the last 48 hours.`;
+    const providers = fixtures(undefined, {
+      ...GAP_FIXTURES,
+      cases: GAP_FIXTURES.cases.map((entry) => entry.question !== GAP_QUESTION || entry.plan === undefined ? entry : {
+        ...entry,
+        question: topic,
+        plan: { ...entry.plan, question: topic },
+      }),
+    });
+    const started = await planned(providers, topic);
+    await endAttempt(started.run, planBranches(started.tasks)[0]!.taskKey, {
+      ok: true, result: { round: 1, followUpQueries: ['latency targets fast deep research'] },
+    });
+    const cutoff = startedAt + started.run.configuration.limits.researchDeadlineMs;
+    const loop = createResearchLoop({ searchProviders: { broad: 'parallel', semantic: 'parallel', niche: 'parallel', independent: 'parallel' } });
+    // The estimate of the follow-up is 950 ms as a fast check and 1,850 ms as a deep search, plus the real time that a
+    // task of this test waited before its start. 1,800 ms gives that wait 850 ms, and the deep search cannot end in time.
+    const followed = await roundOf(started.run, { loop, now: cutoff - 1_800 });
+    expect(followed.tasks.find((task) => task.input?.round === 2)?.input).toMatchObject({
+      requiredQuestionIds: ['rq-time'], searchMode: 'fast',
+    });
+    await service.cancelRun(OWNER, started.run.id);
+  }, DATABASE);
+
   /** A plan with a branch that serves two material questions. No source states a claim before the follow-up of that branch. */
   const TWO_GAPS_QUESTION = 'Where do the time budget and the share of the analysis of fast research come from?';
   const TWO_GAPS_FIXTURES: FixtureSetInput = {
@@ -5065,25 +5090,37 @@ describe('adaptive admission', () => {
     ],
   };
 
-  test('a branch gets one follow-up for each of its gaps, and the claims of that task answer each question of the branch', async () => {
-    const providers = fixtures(undefined, TWO_GAPS_FIXTURES);
+  test('a follow-up occupies only its own gap and can leave the other question open', async () => {
+    const base = fixtures(undefined, TWO_GAPS_FIXTURES);
+    const providers = {
+      ...base,
+      research: {
+        ...base.research,
+        extract: async (...args: Parameters<typeof base.research.extract>) => {
+          const result = await base.research.extract(...args);
+          return { claims: result.claims.map((claim) => ({ ...claim, requiredQuestionIds: ['rq-time'] })) };
+        },
+      },
+    };
     const { run, tasks } = await planned(providers, TWO_GAPS_QUESTION);
     for (const task of planBranches(tasks)) await perform(run, task, providers, { now: () => startedAt + 150 });
     const followed = await roundOf(run, { now: startedAt + 200 });
     const followUpsOf = (round: typeof followed) => round.tasks.filter((task) => task.input?.round === 2);
-    // Three candidates exist: two gaps of the first branch, and the gap that the second branch shares with it. The run
-    // states that work once.
-    expect(followUpsOf(followed)).toHaveLength(1);
-    expect(followUpsOf(followed)[0]?.input).toMatchObject({
-      branchId: 'b-both', gap: 'Which share of the time does the analysis have?', critical: true, requiredQuestionIds: ['rq-time', 'rq-share'], queries: ['latency targets fast deep research'], round: 2,
+    // Both branches can run because they address distinct missing questions.
+    const followUps = followUpsOf(followed);
+    expect(followUps).toHaveLength(2);
+    const combined = followUps.find((task) => task.input?.branchId === 'b-both')!;
+    expect(combined.input).toMatchObject({
+      gap: 'Which share of the time does the analysis have?', critical: true, requiredQuestionIds: ['rq-share'], queries: ['latency targets fast deep research'], round: 2,
     });
-    // A round that comes before the task ends admits no second task for the branch or for its gaps.
-    expect(followUpsOf(await roundOf(followed.run, { now: startedAt + 250 }))).toHaveLength(1);
-    // The claims that the follow-up finds answer each question of its branch, so both gaps close.
-    expect((await perform(run, followUpsOf(followed)[0]!, providers, { now: () => startedAt + 300 })).ok).toBe(true);
-    const closed = await roundOf(run, { now: startedAt + 400 });
-    expect(closed.run).toMatchObject({ status: 'synthesizing', stopReason: 'sufficient' });
-    expect((await controlled().loadRun(run.id)).ledger?.coverage).toMatchObject([{ requiredQuestionId: 'rq-time', state: 'covered' }, { requiredQuestionId: 'rq-share', state: 'covered' }]);
+    expect(followUps.find((task) => task.input?.branchId === 'b-time')?.input).toMatchObject({ requiredQuestionIds: ['rq-time'] });
+    expect(followUpsOf(await roundOf(followed.run, { now: startedAt + 250 }))).toHaveLength(2);
+    expect((await perform(run, combined, providers, { now: () => startedAt + 300 })).ok).toBe(true);
+    await roundOf(run, { now: startedAt + 400 });
+    expect((await controlled().loadRun(run.id)).ledger?.coverage).toMatchObject([
+      { requiredQuestionId: 'rq-time', state: 'missing' },
+      { requiredQuestionId: 'rq-share', state: 'missing' },
+    ]);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 

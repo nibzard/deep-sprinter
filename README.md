@@ -17,7 +17,7 @@ src/
   persistence/     # PostgreSQL repositories, event log & migrations
   worker/          # Shared Absurd durable worker pool entry point
   api/             # Bun HTTP adapter, OpenAPI & SSE stream
-  operator/        # Operator commands: the retention policy, and the deletion of one run
+  operator/        # Inspect run traces, apply retention, or delete one run
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract, architecture boundary & integration tests
@@ -145,7 +145,15 @@ A proxy or a load balancer in front of the API must not buffer `text/event-strea
 
 ### Retention and deletion
 
-A run holds these records: its events, its sources, the captured contents of its sources, its evidence, its artifacts (the report and the frozen dossier), its drafts, its tasks, and the attempts and the answers of its providers. The database removes each record of a run when the run goes.
+A run holds its events, sources and captures, evidence, artifacts, drafts, tasks, provider attempts and successful responses, and the coordinator's research decisions. The database removes these records when the run is deleted.
+
+```sh
+bun run ops:inspect-run
+bun run ops:inspect-run <run-id>
+bun run ops:inspect-run <run-id> --full
+```
+
+The inspection command reads the database in `DATABASE_URL`. With a run ID it prints JSON with task outcomes, provider timing and errors, and the reasons that search branches were admitted, skipped, or delayed. Decision records are available for rounds run after the diagnostics migration. The full form includes report text, source captures, and stored provider answers. It is intended for local operator use and may contain private research content.
 
 Two commands delete a run:
 

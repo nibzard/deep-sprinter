@@ -54,7 +54,7 @@ export interface OperatorOptions {
 const CONNECT_MS = 5_000;
 
 /** Opens the database of the runs and checks that each migration is applied. The caller ends the pool. */
-async function openDatabase(connectionString: string): Promise<Pool> {
+export async function openDatabase(connectionString: string): Promise<Pool> {
   const pool = openPool(connectionString, { max: 1, connectionTimeoutMillis: CONNECT_MS });
   try {
     let applied: string[];

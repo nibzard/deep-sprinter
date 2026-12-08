@@ -9,3 +9,4 @@ export * from './verdicts';
 export * from './consolidate';
 export * from './freeze';
 export * from './meaningful';
+export { coverageState } from './material';

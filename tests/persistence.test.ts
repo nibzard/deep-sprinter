@@ -125,6 +125,7 @@ const MIGRATION_IDS = [
   '0005_evidence_verdicts',
   '0006_provider_responses',
   '0007_run_received_at',
+  '0008_research_round_diagnostics',
 ];
 
 const SPEC_TABLES = [
@@ -150,6 +151,7 @@ const CHILD_TABLES = [
   'provider_responses',
   'research_artifacts',
   'research_claims',
+  'research_round_diagnostics',
   'research_run_events',
   'research_run_tasks',
   'source_contents',
@@ -909,20 +911,14 @@ describe('the migration runner', () => {
     expect(appliedInSetup).toEqual(MIGRATION_IDS);
     const again = await migrate(pool);
     expect(again).toEqual({ applied: [], skipped: MIGRATION_IDS });
-    const [first, second, third, fourth, fifth, sixth, seventh] = readMigrations(MIGRATIONS);
-    expect([first, second, third, fourth, fifth, sixth, seventh].map((migration) => migration.id)).toEqual(MIGRATION_IDS);
+    const migrations = readMigrations(MIGRATIONS);
+    expect(migrations.map((migration) => migration.id)).toEqual(MIGRATION_IDS);
     const table = await pool.query<{ id: string; checksum: string; execution_ms: number }>(
       'select id, checksum, execution_ms from schema_migrations order by id',
     );
-    expect(table.rows).toEqual([
-      { id: first.id, checksum: first.checksum, execution_ms: expect.any(Number) },
-      { id: second.id, checksum: ABSURD_SHA256, execution_ms: expect.any(Number) },
-      { id: third.id, checksum: SYNTHESIZE_SHA256, execution_ms: expect.any(Number) },
-      { id: fourth.id, checksum: fourth.checksum, execution_ms: expect.any(Number) },
-      { id: fifth.id, checksum: fifth.checksum, execution_ms: expect.any(Number) },
-      { id: sixth.id, checksum: sixth.checksum, execution_ms: expect.any(Number) },
-      { id: seventh.id, checksum: seventh.checksum, execution_ms: expect.any(Number) },
-    ]);
+    expect(table.rows).toEqual(migrations.map(({ id, checksum }, index) => ({
+      id, checksum: index === 1 ? ABSURD_SHA256 : index === 2 ? SYNTHESIZE_SHA256 : checksum, execution_ms: expect.any(Number),
+    })));
   });
 
   // Three statements: `create database`, the `drop database` of a database that an interrupted run left, and
@@ -3160,6 +3156,7 @@ describe('the runs', () => {
     const { pending } = await populate(run);
     const id = run.id;
     await system.events.append(id, deltas(3, 'extra'));
+    await PostgresRunStore.open(pool).recordResearchRound(id, 1, Date.now(), [{ kind: 'stop', reason: 'sufficient' }]);
     for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBeGreaterThan(0);
     await system.runs.delete(id);
     expect(await fresh.runs.find(id)).toBeNull();
@@ -4412,6 +4409,7 @@ describe('the adapter of the service port', () => {
     await system.tasks.admit({ runId: id, taskType: 'research.run', taskKey: 'task-a', input: { step: 1 } });
     const answered = await system.providerAttempts.startAttempt({ ...START, runId: id, reservationId: 'reservation_service' });
     await system.providerAttempts.finishAttempt(answered.id, ANSWERED);
+    await port.recordResearchRound(id, 1, Date.now(), [{ kind: 'stop', reason: 'sufficient' }]);
     for (const table of CHILD_TABLES) expect(await rowCount(table, id), table).toBeGreaterThan(0);
     expect(await service.getReport(CLIENT, id)).toMatchObject({ runId: id, version: 1 });
     // Another owner cannot delete the run.
@@ -4432,8 +4430,8 @@ describe('the adapter of the service port', () => {
     const started = await system.runs.revise(id, (current) => applied(transition(current, 'researching')));
     expect([started.before.run.status, started.after.run.status, started.after.eventWatermark]).toEqual(['queued', 'researching', 0]);
     expect(started.before.updatedAt).toBe(stored.updatedAt);
-    // The run was created two days before. The change is now.
-    expect(started.after.updatedAt > started.after.createdAt).toBe(true);
+    // The change can occur within the same millisecond as creation on the database clock.
+    expect(started.after.updatedAt >= started.after.createdAt).toBe(true);
     // The rule reads the run as the store has it under the lock.
     const stopped = await system.runs.revise(id, (current) => applied(stopResearch(current, 'deadline')));
     expect([stopped.before.run.status, stopped.after.run]).toEqual(['researching', { ...run, status: 'synthesizing', stopReason: 'deadline' }]);

@@ -12,6 +12,7 @@ import {
   type StoredTask,
   type TaskIntent,
 } from '../service/index';
+import type { ResearchDecisionTrace } from '../service/run-loop';
 import { coordinatorTaskKey } from './keys';
 import { Lease } from './lease';
 import type { TaskParameters } from './pools';
@@ -211,6 +212,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
           // The service of the round reads the clock of the worker, as the service of the handler does.
           const roundOperations: ResearchOperations = createResearchService({ store: tx, configuration: OPERATIONS_CONFIGURATION, identity: identityOf(now) });
           const at = now();
+          const researchTrace = new Map<string, ResearchDecisionTrace>();
           const decision: RoundDecision = await guarded.round({
             run: view.run,
             coordinator: current,
@@ -220,6 +222,10 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
             now: at,
             // The attempts of the providers that the run recorded: the loop estimates a follow-up with them.
             researchAttempts: () => tx.listProviderAttempts(runId),
+            traceResearch: (trace) => {
+              const { kind, branchId, questionId, round, reason } = trace;
+              researchTrace.set(JSON.stringify([kind, branchId, questionId, round, reason]), trace);
+            },
             admit: (intent) => admit(tx, intent),
             cancel: async (taskKeyOf) => {
               try {
@@ -234,6 +240,7 @@ export function createCoordinatorHandler(deps: CoordinatorDependencies): (params
               }
             },
           });
+          await tx.recordResearchRound(runId, current.wakeGeneration, at, [...researchTrace.values()]);
           // The heartbeat is the last statement before the commit. Its statement needs a connection of the pool of its
           // own, so it never waits for a connection of the pool of the worker. A process that paused lost its claim:
           // the run is then cancelled or failed, the heartbeat refuses, and the round changes nothing.

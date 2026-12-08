@@ -410,6 +410,7 @@ async function write(
     readonly mode?: ResearchMode;
     readonly version?: number;
     readonly context?: CallContext;
+    readonly pendingClaimCheck?: boolean;
     readonly onChunk?: (chunk: ReportChunk) => void | Promise<void>;
   } = {},
 ): Promise<WriteReportResult> {
@@ -420,6 +421,7 @@ async function write(
     context: options.context ?? context(),
     draft: { mode: options.mode ?? 'fast', version: options.version ?? 1 },
     identity: IDENTITY,
+    ...(options.pendingClaimCheck === undefined ? {} : { pendingClaimCheck: options.pendingClaimCheck }),
     ...(onChunk === undefined ? {} : { onChunk }),
   });
 }
@@ -1679,6 +1681,12 @@ describe('the chunks of the draft: acceptance 4', () => {
 });
 
 describe('the report of a writer: acceptance 3, 6 and 7', () => {
+  test('a structurally valid report is provisional while its claim check is pending', async () => {
+    const { draft, artifact } = valueOf(await write(writerOn(), { pendingClaimCheck: true }));
+    expect(draft.verification).toEqual({ status: 'pending' });
+    expect(artifact.verificationStatus).toBe('partial');
+    expect(artifact.markdown).toContain('Unverified');
+  });
   test('a complete draft gives a verified artifact with the source list and the research date of the dossier', async () => {
     const result = await write(writerOn([FIRST_PART, SECOND_PART]));
     const { draft, artifact } = valueOf(result);

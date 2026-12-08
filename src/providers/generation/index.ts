@@ -183,7 +183,7 @@ export function readAnswer<T>(
  */
 export function createResearchModel(generation: GenerationModel): ResearchModel {
   const model: ResearchModel = {
-    async plan(question, context): Promise<ResearchPlan> {
+    async plan(question, context, referenceTime): Promise<ResearchPlan> {
       const site: ProviderCallSite = { provider: generation.provider, operation: 'plan' };
       createCallContext(context, site);
       const text = parseQuestion(question, site);
@@ -194,7 +194,7 @@ export function createResearchModel(generation: GenerationModel): ResearchModel 
           schema: PlanAnswerSchema,
           messages: [
             { role: 'system', content: PLAN_SYSTEM },
-            { role: 'user', content: planUser(text) },
+            { role: 'user', content: planUser(text, referenceTime) },
           ],
           accept: (answer) => acceptPlan(answer, text, site),
         },
@@ -208,7 +208,8 @@ export function createResearchModel(generation: GenerationModel): ResearchModel 
       const parsed = parseExtractionInput(input, site);
       // Without a source there is no text to read. The adapter makes no call, so the ledger has no attempt.
       if (parsed.sources.length === 0) return { claims: [] };
-      const schema = extractionAnswerSchema(parsed.sources.length);
+      const base = extractionAnswerSchema(parsed.sources.length);
+      const schema = extractionAnswerSchema(parsed.sources.length, parsed.requiredQuestions?.length, parsed.timeWindow !== undefined);
       return generation.complete(
         {
           role: 'extraction',
@@ -218,7 +219,7 @@ export function createResearchModel(generation: GenerationModel): ResearchModel 
             { role: 'system', content: EXTRACTION_SYSTEM },
             { role: 'user', content: extractionUser(parsed) },
           ],
-          accept: (answer) => acceptExtraction(answer, parsed, schema.shape.claims.element),
+          accept: (answer) => acceptExtraction(answer, parsed, base.shape.claims.element),
         },
         context,
       );

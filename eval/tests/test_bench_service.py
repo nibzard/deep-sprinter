@@ -23,7 +23,7 @@ READY_SECONDS = 200
 RETRIEVAL = "The fixture adapters of modegolden. No retrieval provider."
 # Each answer of a run states `usage` (T096). In the fixture mode each provider call states its charge, so the known
 # charge of a run at its end is `estimatedCostUsd` of its `usage`. No call is then in flight, and no charge is uncertain.
-KNOWN_USD = {"d-0": 0.004336, "d-1": 0.003237, "d-2": 0.002138}
+KNOWN_USD = {"d-0": 0.004399, "d-1": 0.003271, "d-2": 0.002154}
 RESERVATION_USD = 0.35
 # The coverage of the plan of each run at its end, and the stages that each run entered.
 COVERAGE = {
@@ -154,9 +154,9 @@ class ServiceBatchTests(unittest.TestCase):
             self.assertIn("report.completed", types)
         self.assertEqual((results[2]["report"], self.sidecar(output, results[2]["id"])["verification_status"]), (None, None))
         spend = summary["research"]["spend"]
-        # The charges of the three runs are known: 0.004336 + 0.003237 + 0.002138. The budget of 6.00 USD loses that sum.
-        self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"]), (0.009711, 0.0, 0))
-        self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["ok"]), (0.0, 5.990289, False))
+        # The charges of the three runs are known: 0.004399 + 0.003271 + 0.002154. The budget of 6.00 USD loses that sum.
+        self.assertEqual((spend["known_usd"], spend["unknown_usd"], spend["tasks_without_a_known_spend"]), (0.009824, 0.0, 0))
+        self.assertEqual((summary["budget"]["unknown_usd"], summary["budget"]["available_usd"], summary["ok"]), (0.0, 5.990176, False))
         self.assertEqual([(entry["task"], entry["status"], entry["reason"] == result["reason"]) for entry, result in zip(summary["unfinished"], results)], [("draco:d-0", "partial", True), ("draco:d-1", "partial", True), ("draco:d-2", "failed", True)])
         run = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
         self.assertEqual((run["system"]["api_origin"], run["system"]["openapi_version"], run["writer_label"], run["writer_mode"]), (origin, "1.0.0", "operations", "default"))

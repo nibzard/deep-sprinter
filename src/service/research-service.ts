@@ -80,6 +80,7 @@ import type {
   ConsolidationResult,
   CreateRunInput,
   DossierFreeze,
+  FallbackReportInput,
   FreezeDossierInput,
   ListEventsInput,
   ListRunsInput,
@@ -90,7 +91,6 @@ import type {
   RecordVerdictsInput,
   RecordedVerdicts,
   ReportDraftInput,
-  ReportVersionInput,
   ResearchOperations,
   ResearchService,
   RetentionPolicy,
@@ -157,7 +157,9 @@ const RecordVerdictsInputSchema: z.ZodType<RecordVerdictsInput> = z.strictObject
   taskKey: z.string(),
   verdicts: z.array(z.custom<VerdictInput>()),
 });
-const ReportVersionInputSchema: z.ZodType<ReportVersionInput> = z.strictObject({ version: z.int().min(1) });
+const FallbackReportInputSchema: z.ZodType<FallbackReportInput> = z.strictObject({
+  version: z.int().min(1), writerVersion: z.int().min(1).optional(),
+});
 const WriterReportInputSchema: z.ZodType<WriterReportInput> = z.strictObject({ draft: z.custom<ReportDraft>(), artifact: z.custom<ReportArtifact>() });
 const TaskKeySchema = text(CONTRACT_LIMITS.idChars);
 const ReportDraftInputSchema: z.ZodType<ReportDraftInput> = z.strictObject({ version: z.int().min(1), taskKey: TaskKeySchema });
@@ -735,16 +737,30 @@ class DefaultResearchService {
     return version;
   }
 
-  writeFallbackReport(runId: Id, input: ReportVersionInput): Promise<ReportDraft> {
+  writeFallbackReport(runId: Id, input: FallbackReportInput): Promise<ReportDraft> {
     return this.use(() =>
       this.store.transaction(async (tx) => {
-        const { version: minimum } = this.parse(ReportVersionInputSchema, input);
+        const { version: minimum, writerVersion } = this.parse(FallbackReportInputSchema, input);
         const { run, ledger } = await this.ledgerOf(tx, runId);
         this.refuseTerminal(run);
         if (ledger.dossier === undefined) {
           throw new ServiceError('conflict', `Run "${runId}" has no frozen dossier. The report needs the dossier of a stopped research.`);
         }
-        const version = await this.nextReportVersion(tx, runId, minimum);
+        let version: number;
+        if (writerVersion === undefined) {
+          version = await this.nextReportVersion(tx, runId, minimum);
+        } else {
+          const started = await tx.events.latest(runId, ['report.started']);
+          const draft = await tx.reports.findLatestDraft(runId);
+          version = Math.max(minimum, writerVersion + 1);
+          if (started?.type !== 'report.started' || started.version !== writerVersion) {
+            throw new ServiceError('conflict', 'A later delivery superseded this writer draft.', { path: SUPERSEDED_DRAFT });
+          }
+          if (draft?.version === version && draft.origin === 'fallback') return draft;
+          if (draft !== null && draft.version >= writerVersion) {
+            throw new ServiceError('conflict', 'The run already has a newer draft.', { path: SUPERSEDED_DRAFT });
+          }
+        }
         const built = buildFallbackDraft(ledger.dossier, version);
         if (!built.success) throw new ServiceError('report_refused', built.error.message, { path: built.error.code });
         return tx.reports.saveReportDraft(built.value);

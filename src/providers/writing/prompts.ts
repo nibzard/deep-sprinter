@@ -28,6 +28,11 @@ export const WRITER_RULES = {
   sources:
     'State a fact only when its passage in the context supports it. Cite a source only for such a statement, and cite ' +
     'only the identifiers of the citation index.',
+  precision:
+    'Match the evidence to the exact entity, version, date, and conditions in the question before generalizing. ' +
+    'For time-window questions, count only events of the requested kind whose supported dates fall inside the requested window. ' +
+    'Keep candidates with unconfirmed dates or event types out of the list of confirmed results. ' +
+    'Put the strongest directly supported answer first. When precision is unavailable, state what the evidence can establish and what it leaves open.',
   addresses:
     'Do not write a link, an address in angle brackets or a bare address: never write "http://" or "https://". A ' +
     'citation in brackets is the only way to name a source.',
