@@ -13,13 +13,37 @@ import type { SearchResult } from './index';
 export type SourceProvider = SourceSnapshot['provider'];
 export type SourceCaptureType = SourceSnapshot['captureType'];
 
+// A parameter of a query that starts with this prefix tracks a campaign.
+const TRACKING_PREFIX = 'utm_';
+// Parameters that track a click or a reader and that select no document.
+const TRACKING_PARAMETERS: ReadonlySet<string> = new Set([
+  // Identifiers of a click on an advertisement.
+  'fbclid', 'gclid', 'dclid', 'gbraid', 'wbraid', 'msclkid', 'twclid', 'yclid', '_gl', 'igshid',
+  // Identifiers of a newsletter or of a reader.
+  '_sp', 'email_hash', 'mc_cid', 'mc_eid', 'mc_uid', 'ml_subscriber', 'ml_subscriber_hash', 'ito', 'wpsrc', 'oly_anon_id', 'oly_enc_id',
+  // Identifiers of software for marketing.
+  '_hsenc', '_hsmi', '__hsfp', '__hstc', 'hsCtaTracking', 'mkt_tok', 'trk', 'trkCampaign',
+]);
+
+/** `true` when a parameter of a query states who clicked or who reads. Such a parameter selects no document. */
+function isTrackingParameter(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.startsWith(TRACKING_PREFIX) || TRACKING_PARAMETERS.has(lower);
+}
+
 /**
- * The link that identifies a document: the parsed form of `url`, without an empty fragment. The URL parser keeps
- * `?#` at the end of a link, so the empty fragment is removed before the parse. The path, the query and a fragment
- * with content stay as they are, because they can select another version of the document.
+ * The link that identifies a document: the parsed form of `url`, without an empty fragment and without a parameter
+ * that tracks a click or a reader. The URL parser keeps `?#` at the end of a link, so the empty fragment is removed
+ * before the parse. The path, the other parameters of the query and a fragment with content stay as they are, because
+ * they can select another version of the document. The parameters that stay keep their order and their encoding.
  */
 export function canonicalizeUrl(url: string): string {
-  return new URL(url.endsWith('#') ? url.slice(0, -1) : url).href;
+  const parsed = new URL(url.endsWith('#') ? url.slice(0, -1) : url);
+  const pairs = parsed.search.slice(1).split('&');
+  const kept = pairs.filter((pair) => !isTrackingParameter(pair.split('=', 1)[0] ?? ''));
+  if (kept.length === pairs.length) return parsed.href;
+  parsed.search = kept.join('&');
+  return parsed.href;
 }
 
 /** `true` when the contract permits the link of a source: an absolute http or https link without credentials. */

@@ -2974,6 +2974,24 @@ describe('provider adapters', () => {
       expect(() => canonicalizeUrl('/report-1')).toThrow(TypeError);
     });
 
+    test('the canonical link has no parameter that tracks a click or a reader, and it keeps each parameter that selects a document', () => {
+      // The two forms of one page that a run on AI risk captured: a newsletter identifier and a click identifier.
+      const page = 'https://example.org/report';
+      expect(canonicalizeUrl(`${page}?email_hash=0d7a7050906b225db2718485ca0f3472`)).toBe(page);
+      expect(canonicalizeUrl(`${page}?_sp=3091f442-c9a3-4fd4-ac82-4b01a8ba63cc.1788993723948`)).toBe(page);
+      expect(canonicalizeUrl(`${page}?utm_source=search&utm_medium=referral`)).toBe(page);
+      // The name of a parameter is not case-sensitive, and `utm_` is a prefix.
+      expect(canonicalizeUrl(`${page}?UTM_Source=search&UTM_CAMPAIGN=link`)).toBe(page);
+      expect(canonicalizeUrl(`${page}?fbclid=IwZX&gclid=EAIaIQ&msclkid=abc&_gl=1&_hsenc=p2&_hsmi=7&mc_cid=1&mkt_tok=2`)).toBe(page);
+      // The parameters that stay keep their order and their encoding.
+      expect(canonicalizeUrl(`${page}?utm_source=search&id=7&fbclid=abc&q=a%20b&categoryid=2849243#part-2`)).toBe(`${page}?id=7&q=a%20b&categoryid=2849243#part-2`);
+      // A link with tracking parameters and a link without them identify one page.
+      expect(canonicalizeUrl(`${page}?version=2&utm_term=x`)).toBe(`${page}?version=2`);
+      expect(canonicalizeUrl(`${page}?version=2`)).toBe(`${page}?version=2`);
+      // The query stays as it is when no parameter tracks a reader.
+      expect(canonicalizeUrl(`${page}?ref=search&source=feed&ved=abc`)).toBe(`${page}?ref=search&source=feed&ved=abc`);
+    });
+
     test('sourceUrlProblem gives the reason of the contract, or nothing for a link that the contract permits', () => {
       expect(sourceUrlProblem(FIXTURE_URL)).toBeUndefined();
       expect(isSourceUrl(FIXTURE_URL)).toBe(true);
