@@ -114,18 +114,20 @@ export function Findings({ findings, limit = VISIBLE_FINDING_LIMIT }: {
   limit?: number;
 }): ReactElement | null {
   const cards: ReactElement[] = [];
+  /** The findings of the list that this view can show. The count of the section states them when `limit` leaves a part out. */
+  let count = 0;
   for (const card of findings) {
     if (card.status === 'refuted' || typeof card.title !== 'string' || typeof card.summary !== 'string') continue;
     const visual = displayVisual(card);
     if (visual === null) continue;
-    cards.push(<Finding key={card.id} card={card} visual={visual} />);
-    if (cards.length === limit) break;
+    count += 1;
+    if (cards.length < limit) cards.push(<Finding key={card.id} card={card} visual={visual} />);
   }
   return cards.length > 0 ? (
     <section className="findings" aria-labelledby="findings-heading">
       <div className="section-heading">
         <h2 id="findings-heading">Findings</h2>
-        <span className="section-count" aria-hidden="true">{cards.length}</span>
+        <span className="section-count">{cards.length < count ? `${cards.length} of ${count}` : count}</span>
       </div>
       <div className="findings-grid">{cards}</div>
     </section>

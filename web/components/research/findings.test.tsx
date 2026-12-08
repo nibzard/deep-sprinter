@@ -49,6 +49,28 @@ test('renders the six card kinds and caps visible findings at ten', () => {
   expect(view.queryAllByRole('heading', { name: 'Evidence 11' })).toHaveLength(0);
 });
 
+test('states how many findings it shows and how many the run has, when it shows a part of them', () => {
+  const findings = [
+    ...Array.from({ length: 13 }, (_, index) => finding(index + 1, { kind: 'finding' })),
+    // A refuted finding is no finding that the view shows, so the count leaves it out.
+    finding(14, { kind: 'finding' }, { status: 'refuted' }),
+  ];
+  const many = render(<Findings findings={findings} />);
+  const region = (view: ReturnType<typeof render>) => within(view.getByRole('region', { name: 'Findings' }));
+  expect(many.getAllByRole('article')).toHaveLength(10);
+  expect(region(many).getByText('10 of 13')).toBeTruthy();
+  cleanup();
+
+  const few = render(<Findings findings={findings} limit={3} />);
+  expect(few.getAllByRole('article')).toHaveLength(3);
+  expect(region(few).getByText('3 of 13')).toBeTruthy();
+  cleanup();
+
+  const all = render(<Findings findings={findings.slice(0, 5)} />);
+  expect(region(all).getByText('5')).toBeTruthy();
+  expect(region(all).queryByText(/^5 of/)).toBeNull();
+});
+
 test('exposes HTTP and HTTPS citations as external links', () => {
   const view = render(<Findings findings={[finding(1, table, { sources: [
     { id: 'source_01', title: 'Toll schedule', url: 'https://example.test/tolls' },

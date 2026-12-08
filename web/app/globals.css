@@ -446,6 +446,7 @@ button, select, textarea { font: inherit; color: inherit; }
   background: var(--subtle);
   font: 500 0.75rem/1.4rem var(--mono);
   text-align: center;
+  white-space: nowrap;
 }
 .findings-grid {
   display: grid;

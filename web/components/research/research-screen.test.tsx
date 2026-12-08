@@ -463,6 +463,10 @@ test('shows three ranked findings beside the unverified draft during synthesis',
   stream.emit(...ranks.map((rank, i) => eventOf(i + 3, 'finding.upserted', {
     finding: { ...card(1, `finding_${rank}`, rank), title: `Finding ${rank}` },
   })));
+  // The page shows each finding before the report starts, so the count states no part.
+  const before = await view.findByRole('region', { name: 'Findings' });
+  await waitFor(() => expect(within(before).getAllByRole('article')).toHaveLength(4));
+  expect(within(before).getByText('4')).toBeTruthy();
   stream.emit(eventOf(7, 'report.started', { version: 1 }), eventOf(8, 'report.delta', { version: 1, offset: 0, text: draft }));
 
   const panel = await view.findByRole('region', { name: 'Report draft' });
@@ -471,6 +475,8 @@ test('shows three ranked findings beside the unverified draft during synthesis',
   expect(panel.parentElement?.classList.contains('has-sidebar')).toBe(true);
   expect(within(findings).getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
     .toEqual(['Finding 1', 'Finding 2', 'Finding 3']);
+  // The count of the section states that the page shows a part of the findings of the run.
+  expect(within(findings).getByText('3 of 4')).toBeTruthy();
   expect(within(panel).getByText('Draft · Not verified')).toBeTruthy();
   expect(await within(panel).findByRole('heading', { name: 'Draft answer' })).toBeTruthy();
   expect(view.queryByText('Research complete')).toBeNull();
