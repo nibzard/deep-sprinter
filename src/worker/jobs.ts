@@ -946,9 +946,11 @@ const isLateDelivery = (error: unknown): boolean => error instanceof ServiceErro
 const isSuperseded = (error: unknown): boolean => error instanceof ServiceError && error.path === SUPERSEDED_DRAFT;
 
 /**
- * One version of the report. In the fixture mode the job writes the fallback report: the service builds it from the
- * frozen dossier and stores it. In the live mode the job writes the report with the writer that the configuration of
- * the run selected (spec.md §5.3), and the service stores its draft and its artifact with `report.completed`.
+ * One version of the report. The job writes the fallback report in the fixture mode and when the input of the task
+ * states `fallback`: the service builds it from the frozen dossier and stores it. The loop admits such a task when the
+ * report writer failed for a cause that a new attempt could repair (spec.md §7.3). In the other cases of the live mode
+ * the job writes the report with the writer that the configuration of the run selected (spec.md §5.3), and the service
+ * stores its draft and its artifact with `report.completed`.
  *
  * Two deliveries of one record can run at the same time, with no knowledge of each other. Each delivery names the
  * version of its draft before its first chunk. The delivery that a newer delivery superseded stores nothing, and the
@@ -958,9 +960,10 @@ const isSuperseded = (error: unknown): boolean => error instanceof ServiceError 
  */
 const synthesizeJob: Job = async ({ run, task, operations, providers, call, now }) => {
   const minimumVersion = versionOf(task);
-  if (providers.writers === null) {
+  if (providers.writers === null || task.input?.fallback === true) {
     const draft = await operations.writeFallbackReport(run.id, { version: minimumVersion });
-    return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length };
+    const cause = task.input?.cause;
+    return { version: draft.version, origin: draft.origin, completion: draft.completion, chars: [...draft.text].length, ...(typeof cause === 'string' ? { writerFailure: cause } : {}) };
   }
   // The selection names the mode, the provider, the model and the version. After a restart, the process reads the
   // same selection, and it writes with no other model: a process without that writer refuses here.

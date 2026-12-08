@@ -25,7 +25,7 @@ import { jobTaskKey } from './keys';
 import { intakeLabels } from './decisions';
 import { isRatingTask } from './followup';
 import { stepFollowUps } from './followup-work';
-import { researchAdmission, taskOpen, type SearchProviders } from './research-admission';
+import { rateLimitWaitOf, researchAdmission, taskOpen, type SearchProviders } from './research-admission';
 import { WORKER_SETTINGS } from './settings';
 import { isVerificationTask } from './verification';
 
@@ -69,8 +69,11 @@ type Progress = {
 
 /** How one unit of work stands after a round. */
 type WorkStep =
-  /** A task of the work did not end, or the round admitted an attempt. */
-  | { readonly state: 'open'; readonly admitted: boolean }
+  /**
+   * A task of the work did not end, or the round admitted an attempt. `wakeAt` is the time at which a refusal of the
+   * provider lets the next attempt start, when the round admitted none for that cause.
+   */
+  | { readonly state: 'open'; readonly admitted: boolean; readonly wakeAt?: number }
   /** The last attempt of the work succeeded. */
   | { readonly state: 'ended'; readonly task: StoredTask }
   /** The last attempt of the work failed or was cancelled, and the work has no attempt left. */
@@ -235,12 +238,22 @@ function branchInputOf(task: StoredTask): BranchInput {
   };
 }
 
+/** The clock of a round, and the time by which an attempt of a unit of work must start. */
+interface RetryWindow {
+  readonly now: number;
+  readonly deadline: number;
+}
+
 /**
  * The next step of one unit of work. The round admits the first attempt when no record of the work exists, and the next
  * attempt when the last one failed, can succeed again and has attempts left. A record that did not end keeps the work
  * open. One task of a unit runs at a time.
+ *
+ * With `window`, a refusal of the provider with `rate_limited` holds the next attempt until the delay that the provider
+ * stated ends (spec.md §7.2). The round admits nothing and states the time of the wake. The work gives up when the
+ * delay ends at or after the deadline of the window, because no attempt can start in time.
  */
-async function stepWork(context: RoundContext, work: Work, maxAttempts: number): Promise<WorkStep> {
+async function stepWork(context: RoundContext, work: Work, maxAttempts: number, window?: RetryWindow): Promise<WorkStep> {
   const latest = latestOf(work.tasks);
   if (latest === undefined) {
     await context.admit(work.intentOf(1));
@@ -248,6 +261,14 @@ async function stepWork(context: RoundContext, work: Work, maxAttempts: number):
   }
   if (!TASK_ENDED.includes(latest.state)) return { state: 'open', admitted: false };
   if (latest.state === 'failed' && latest.attempt < maxAttempts && latest.error?.retryable !== false) {
+    if (window !== undefined) {
+      const wait = rateLimitWaitOf(latest.error ?? undefined);
+      const readyAt = wait === undefined ? 0 : Date.parse(latest.completedAt ?? '') + wait;
+      if (readyAt > window.now) {
+        if (readyAt >= window.deadline) return { state: 'gave_up', task: latest };
+        return { state: 'open', admitted: false, wakeAt: readyAt };
+      }
+    }
     await context.admit(work.intentOf(latest.attempt + 1));
     return { state: 'open', admitted: true };
   }
@@ -369,6 +390,30 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       return { runId: run.id, taskType: 'research.verify', taskKey: jobTaskKey('research.verify', run.id, objective, attempt), attempt, input: objective };
     },
   });
+
+  /** The attempts of the report writer of a run. An attempt states the number of the draft that it starts (spec.md §5.3). */
+  const writerWork = (run: ResearchRun, context: RoundContext): Work => ({
+    taskType: 'research.synthesize',
+    tasks: tasksOfType(context, 'research.synthesize', (task) => task.input?.fallback !== true),
+    intentOf: (attempt) => {
+      const objective = { version: attempt };
+      return { runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, objective, attempt), attempt, input: objective };
+    },
+  });
+
+  /**
+   * The fallback report of a run whose report writer could not write the report (spec.md §7.3). The report domain builds
+   * it from the frozen dossier, with no model. The input states `cause`: the code of the error of the last attempt of
+   * the writer.
+   */
+  const fallbackWork = (run: ResearchRun, context: RoundContext, cause: string | undefined): Work => {
+    const objective = { version: 1, fallback: true, ...(cause === undefined ? {} : { cause }) };
+    return {
+      taskType: 'research.synthesize',
+      tasks: tasksOfType(context, 'research.synthesize', (task) => task.input?.fallback === true),
+      intentOf: (attempt) => ({ runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, objective, attempt), attempt, input: objective }),
+    };
+  };
 
   const research = async (context: RoundContext): Promise<RoundDecision> => {
     const { run, operations, now } = context;
@@ -651,31 +696,29 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: noEvidenceReasonOf(run.stopReason) };
     if (draft === null) {
       const deadline = synthesisDeadlineOf(run, synthesisStartedAt);
-      const tasks = tasksOfType(context, 'research.synthesize');
       if (now >= deadline) {
         const finalDeadline = finalizationDeadlineOf(run, synthesisStartedAt);
-        const writing = latestOf(tasks);
-        if (writing?.state === 'running' && now < finalDeadline) {
+        // A task of the synthesis that a worker started can still store a draft.
+        if (context.tasks.some((task) => task.taskType === 'research.synthesize' && task.state === 'running') && now < finalDeadline) {
           return { action: 'wait', deadlineAt: new Date(finalDeadline).toISOString() };
         }
         return { action: 'fail', reason: TERMINAL_REASONS.wallClock, stopReason: 'deadline' };
       }
-      const writing = await stepWork(
-        context,
-        {
-          taskType: 'research.synthesize',
-          tasks,
-          intentOf: (attempt) => {
-            const objective = { version: attempt };
-            return { runId: run.id, taskType: 'research.synthesize', taskKey: jobTaskKey('research.synthesize', run.id, objective, attempt), attempt, input: objective };
-          },
-        },
-        maxAttempts,
-      );
+      const writing = await stepWork(context, writerWork(run, context), maxAttempts, { now, deadline });
       if (writing.state === 'gave_up') {
+        const { code, retryable } = writing.task.error ?? {};
         // The record of the writer states the refusal of the budget: its error is not one that a new attempt repairs.
         // A limit stopped the report, so the run fails with the stop reason of that limit.
-        return writing.task.error?.code === 'budget' ? { action: 'fail', reason: TERMINAL_REASONS.writerBudget, stopReason: 'budget' } : { action: 'fail', reason: TERMINAL_REASONS.noReport };
+        if (code === 'budget') return { action: 'fail', reason: TERMINAL_REASONS.writerBudget, stopReason: 'budget' };
+        // A cause that no new attempt repairs is a defect of the process. The run fails, so that each run shows it.
+        if (retryable === false) return { action: 'fail', reason: TERMINAL_REASONS.noReport };
+        // The writer failed for a cause that a new attempt can repair, and no attempt is left or none can start before
+        // the deadline: its provider refused the call or did not answer (spec.md §7.3). The fallback report of the report
+        // domain is the report of the run, and the run ends `partial`.
+        const fallback = await stepWork(context, fallbackWork(run, context, typeof code === 'string' ? code : undefined), maxAttempts);
+        if (fallback.state === 'gave_up') return { action: 'fail', reason: TERMINAL_REASONS.noReport };
+      } else if (writing.state === 'open' && writing.wakeAt !== undefined) {
+        return { action: 'wait', deadlineAt: new Date(writing.wakeAt).toISOString() };
       }
       await progress(context, { phase: 'writing', activeBranches: 0, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
       return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };

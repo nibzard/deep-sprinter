@@ -858,6 +858,11 @@ function isSearchRequest(query: unknown): boolean {
 
 /** The error of a call that ended at its deadline before the provider answered. A new attempt can succeed. */
 const TIMED_OUT = (operation: string): TaskOutcome => ({ ok: false, error: { code: 'timeout', provider: 'fixture', operation, sent: true, retryable: true } });
+/** The outcome of a task whose provider refused its call with `rate_limited`. A new attempt can succeed, after the delay that the provider stated. */
+const RATE_LIMITED = (operation: string, retryAfterMs?: number): TaskOutcome => ({
+  ok: false,
+  error: { code: 'rate_limited', provider: 'fixture', operation, sent: true, retryable: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) },
+});
 
 /** The outcome of a task whose provider call the budget of the run refused. The job adapter asks for no new attempt. */
 const REFUSED_BY_BUDGET: TaskOutcome = { ok: false, error: { code: 'budget', retryable: false } };
@@ -3630,7 +3635,10 @@ describe('the report writer of the coordinator: a fake text model through the en
     expectUserReason(terminalEventOf(events).reason);
   }, SLOW);
 
-  /** A writer that fails with `code` before the first text of each of its calls. One worker of the test serves the run. */
+  /**
+   * A writer that fails with `code` before the first text of each of its calls. One worker of the test serves the run.
+   * The writer has no attempt left, so the fallback report is the report of the run.
+   */
   async function assertWriterFailsBeforeText(code: 'provider_unavailable' | 'timeout'): Promise<void> {
     const model = scriptedModel({
       stream: async function* (): AsyncGenerator<string> {
@@ -3644,35 +3652,45 @@ describe('the report writer of the coordinator: a fake text model through the en
     const events = await eventsOf(created.id);
 
     // The first draft is number 1, and each new attempt writes the next number. Each attempt names the number of its
-    // draft before it calls the writer, and a failure without text stores no draft.
+    // draft before it calls the writer, and a failure without text stores no draft. The fallback report comes with one
+    // completion.
     expect(model.calls).toHaveLength(3);
     expect(reportEventsOf(events).map((event) => (event.type === 'report.started' ? [event.type, event.version] : event.type))).toEqual([
       ['report.started', 1],
       ['report.started', 2],
       ['report.started', 3],
+      'report.completed',
     ]);
-    const writing = jobs(await tasksOf(created.id), 'research.synthesize');
+    const all = await tasksOf(created.id);
+    const writing = jobs(all, 'research.synthesize');
+    // The three attempts of the writer failed. A fourth task states `fallback`, and it made no call of the writer.
     expect(writing.map((task) => [task.attempt, task.state])).toEqual([
       [1, 'failed'],
       [2, 'failed'],
       [3, 'failed'],
+      [1, 'succeeded'],
     ]);
-    for (const task of writing) expect(task).toMatchObject({ error: { code, provider: WRITER.provider, operation: 'synthesize', sent: true, retryable: true } });
+    for (const task of writing.slice(0, 3)) expect(task).toMatchObject({ error: { code, provider: WRITER.provider, operation: 'synthesize', sent: true, retryable: true } });
+    expect(writing[3]).toMatchObject({ input: { version: 1, fallback: true, cause: code }, result: { version: 4, origin: 'fallback', writerFailure: code } });
 
-    // There is no artifact, so the run fails. The reason is a text for a user, and no task of a verification started.
-    expect(ended).toMatchObject({ status: 'failed' });
-    expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.noReport });
+    // The fallback report is the report of the run. Its citations pass their checks, and the run ends `partial` because
+    // a report writer did not write it. The reason is a text for a user. The report is above each version that the
+    // writer started.
+    expect(ended).toMatchObject({ status: 'partial' });
+    expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'partial', reason: 'The report is partial, because a report writer did not write it.' });
     expectUserReason(terminalEventOf(events).reason);
-    expect(await worker.operations.getReport(OWNER, created.id)).toBeNull();
-    expect(jobs(await tasksOf(created.id), 'research.verify')).toEqual([]);
-    expect((await service.loadRun(created.id))).toMatchObject({ draft: null, report: null });
+    const { draft, report } = await service.loadRun(created.id);
+    expect(draft).toMatchObject({ origin: 'fallback', version: 4 });
+    expect(report).toMatchObject({ version: 4, verificationStatus: 'verified' });
+    expect(await worker.operations.getReport(OWNER, created.id)).toMatchObject({ id: report?.id });
+    expect(jobs(all, 'research.verify').map((task) => [task.attempt, task.state])).toEqual([[1, 'succeeded']]);
   }
 
-  test('a writer whose provider does not answer before the first text gets two new attempts, then the run fails with a reason for a user and no report', async () => {
+  test('a writer whose provider does not answer before the first text gets two new attempts, then the fallback report is the report of a run that ends `partial`', async () => {
     await assertWriterFailsBeforeText('provider_unavailable');
   }, SLOW);
 
-  test('a writer whose call ends at its deadline before the first text gets two new attempts, then the run fails with a reason for a user and no report', async () => {
+  test('a writer whose call ends at its deadline before the first text gets two new attempts, then the fallback report is the report of a run that ends `partial`', async () => {
     await assertWriterFailsBeforeText('timeout');
   }, SLOW);
 
@@ -3926,7 +3944,7 @@ describe('the report writer of the coordinator: a fake text model through the en
     expect(await service.loadRun(run.id)).toMatchObject({ draft: null, report: null });
   }, DATABASE);
 
-  test('a writer that failed for a cause other than a limit keeps the stop reason of the research, and the event states its cause', async () => {
+  test('a writer that failed for a cause that no new attempt repairs fails the run, which keeps the stop reason of its research, and the event states its cause', async () => {
     const { run, admitted } = await runAtSynthesis();
     const task = jobs(admitted, 'research.synthesize')[0] as StoredTask;
     await endAttempt(run, task.taskKey, { ok: false, error: { code: 'adapter_error', provider: WRITER.provider, operation: 'synthesize', sent: false, retryable: false } });
@@ -3935,6 +3953,64 @@ describe('the report writer of the coordinator: a fake text model through the en
     // No limit stopped the report: the run keeps the reason why its research stopped.
     expect(late.run).toMatchObject({ status: 'failed', stopReason: 'user_finalize' });
     expect(payloadOf(terminalEventOf(await eventsOf(run.id)))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.noReport });
+  }, DATABASE);
+
+  test('a writer whose provider refused its call with a delay that the drafting cannot hold gets no new attempt: the fallback report is the report of a run that ends `partial`', async () => {
+    const { run, providers, admitted } = await runAtSynthesis();
+    const task = jobs(admitted, 'research.synthesize')[0] as StoredTask;
+    // The provider stated a delay of one minute. The drafting of the report has seconds.
+    await endAttempt(run, task.taskKey, RATE_LIMITED('synthesize', 60_000));
+    const after = await roundOf(run);
+    // The loop admits no new attempt of the writer. It admits the task of the fallback report, and the input of that
+    // task states the cause.
+    expect(after.decision.action).toBe('wait');
+    expect(after.writes.filter((write) => write.startsWith('admit:'))).toEqual(['admit:research.synthesize']);
+    const writing = jobs(after.tasks, 'research.synthesize');
+    expect(writing.map((item) => [item.attempt, item.state, item.input])).toEqual([
+      [1, 'failed', { version: 1 }],
+      [1, 'intended', { version: 1, fallback: true, cause: 'rate_limited' }],
+    ]);
+    // A worker stores the fallback report. The run goes to its verification, and it ends `partial`, because a report
+    // writer did not write its report.
+    expect(await perform(run, writing[1] as StoredTask, providers)).toMatchObject({ ok: true, result: { version: 1, origin: 'fallback', writerFailure: 'rate_limited' } });
+    const verifying = await roundOf(run);
+    expect(verifying.run.status).toBe('verifying');
+    const verification = jobs(verifying.tasks, 'research.verify');
+    expect(verification.map((item) => item.state)).toEqual(['intended']);
+    expect((await perform(run, verification[0] as StoredTask, providers)).ok).toBe(true);
+    const ended = await roundOf(run);
+    expect(ended.decision).toEqual({ action: 'finish' });
+    expect(ended.run).toMatchObject({ status: 'partial', stopReason: 'user_finalize' });
+    expect(payloadOf(terminalEventOf(await eventsOf(run.id)))).toEqual({ type: 'run.terminal', status: 'partial', reason: 'The report is partial, because a report writer did not write it.' });
+  }, DATABASE);
+
+  test('a writer whose provider refused its call with a short delay gets its next attempt when the delay ended, and not before', async () => {
+    const { run, admitted } = await runAtSynthesis();
+    const task = jobs(admitted, 'research.synthesize')[0] as StoredTask;
+    await endAttempt(run, task.taskKey, RATE_LIMITED('synthesize', 2_000));
+    const refusedAt = Date.parse((await store.tasks.get(run.id, task.taskKey) as StoredTask).completedAt as string);
+    // The round that follows the refusal admits nothing, and it wakes at the end of the delay.
+    const held = await roundOf(run, { now: refusedAt + 500 });
+    expect(held.decision).toEqual({ action: 'wait', deadlineAt: new Date(refusedAt + 2_000).toISOString() });
+    expect(held.writes.filter((write) => write.startsWith('admit:'))).toEqual([]);
+    expect(held.run.status).toBe('synthesizing');
+    // At the end of the delay, the loop admits the second attempt of the writer and no fallback.
+    const released = await roundOf(run, { now: refusedAt + 2_000 });
+    expect(released.writes.filter((write) => write.startsWith('admit:'))).toEqual(['admit:research.synthesize']);
+    expect(jobs(released.tasks, 'research.synthesize').map((item) => [item.attempt, item.state, item.input])).toEqual([
+      [1, 'failed', { version: 1 }],
+      [2, 'intended', { version: 2 }],
+    ]);
+  }, DATABASE);
+
+  test('a refusal of the writer with `rate_limited` that states no delay holds the next attempt for one second', async () => {
+    const { run, admitted } = await runAtSynthesis();
+    const task = jobs(admitted, 'research.synthesize')[0] as StoredTask;
+    await endAttempt(run, task.taskKey, RATE_LIMITED('synthesize'));
+    const refusedAt = Date.parse((await store.tasks.get(run.id, task.taskKey) as StoredTask).completedAt as string);
+    const held = await roundOf(run, { now: refusedAt + 999 });
+    expect(held.decision).toEqual({ action: 'wait', deadlineAt: new Date(refusedAt + 1_000).toISOString() });
+    expect((await roundOf(run, { now: refusedAt + 1_000 })).writes.filter((write) => write.startsWith('admit:'))).toEqual(['admit:research.synthesize']);
   }, DATABASE);
 
   test('the process refuses to start when its policy names a writer without its adapter, before it opens a queue', async () => {

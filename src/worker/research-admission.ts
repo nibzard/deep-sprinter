@@ -42,7 +42,7 @@ export const RATE_LIMIT_WAIT_MS = 1_000;
 type ErrorRecord = Readonly<Record<string, unknown>>;
 
 /** The delay that a `rate_limited` refusal states, or the default wait. `undefined` when the error is no such refusal. */
-function rateLimitWaitOf(error: ErrorRecord | undefined): number | undefined {
+export function rateLimitWaitOf(error: ErrorRecord | undefined): number | undefined {
   if (error?.code !== 'rate_limited') return undefined;
   const stated = error.retryAfterMs;
   return typeof stated === 'number' && Number.isFinite(stated) ? Math.max(0, stated) : RATE_LIMIT_WAIT_MS;
