@@ -327,6 +327,7 @@ button, select, textarea { font: inherit; color: inherit; }
 .progress-stats > div { display: flex; align-items: baseline; gap: 0.45rem; }
 .progress-stats dt { color: var(--muted); }
 .progress-stats dd { font-family: var(--mono); font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.progress-stats .cost-uncertain { color: var(--muted); font-weight: 400; white-space: nowrap; }
 .progress-error {
   margin-top: 0.85rem;
   padding: 0.6rem 0.8rem;

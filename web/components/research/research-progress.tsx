@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ResearchClient } from '../../lib/research-client';
-import type { RunPhase } from '../../lib/research-contract';
+import type { RunPhase, RunUsage } from '../../lib/research-contract';
 import type { ResearchState } from '../../lib/research-state';
 import { Findings } from './findings';
 import { ReportPanel, reportCaveats } from './report-panel';
@@ -62,6 +62,50 @@ function progressLabel(state: ResearchState, busy: boolean, unavailable: boolean
   }
 }
 
+/** The milliseconds between two reads of the cost of a run that the page follows. */
+export const COST_REFRESH_MS = 2_000;
+
+/** A charge in USD with four decimals. A run in Fast mode costs less than a tenth of a dollar. */
+export function usdLabel(value: number): string {
+  return `$${value.toFixed(4)}`;
+}
+
+/**
+ * The charge of the run. The events of the run state no charge: only the snapshot has it. The part reads the snapshot
+ * when the page shows the run, then every `COST_REFRESH_MS` while the page follows the run, and once more when the
+ * follow ends. A read that fails changes nothing: the part states the last charge that the API gave.
+ */
+function Cost({ runId, followed, getRun }: { runId: string | null; followed: boolean; getRun: ResearchClient['getRun'] }): ReactElement {
+  const [usage, setUsage] = useState<RunUsage | null>(null);
+  useEffect(() => {
+    if (runId === null) return;
+    const controller = new AbortController();
+    // A read that ends after this effect ended changes nothing.
+    let latest = true;
+    const read = (): void => {
+      void getRun(runId, controller.signal).then(
+        (run) => { if (latest) setUsage(run.usage); },
+        () => undefined,
+      );
+    };
+    read();
+    if (!followed) return () => { latest = false; controller.abort(); };
+    const timer = window.setInterval(read, COST_REFRESH_MS);
+    return () => { latest = false; controller.abort(); window.clearInterval(timer); };
+  }, [runId, followed, getRun]);
+  if (runId === null || usage === null) return <>—</>;
+  return (
+    <>
+      {usdLabel(usage.estimatedCostUsd)}
+      {usage.uncertainCostUsd > 0 && (
+        <span className="cost-uncertain" title="Calls that reached a provider and stated no charge. The run can cost this much more.">
+          {' + up to '}{usdLabel(usage.uncertainCostUsd)}
+        </span>
+      )}
+    </>
+  );
+}
+
 const PHASE_ORDER: readonly RunPhase[] = ['discovering', 'investigating', 'checking', 'writing'];
 
 type Tone = 'live' | 'done' | 'stopped' | 'error';
@@ -86,7 +130,7 @@ function PhaseTrack({ state, tone }: { state: ResearchState; tone: Tone }): Reac
   );
 }
 
-export function ResearchProgress({ state, busy, error, unavailableSince, cancelPending, onCancel, listSources }: {
+export function ResearchProgress({ state, busy, error, unavailableSince, cancelPending, onCancel, listSources, getRun }: {
   state: ResearchState;
   busy: boolean;
   error: string | null;
@@ -95,6 +139,7 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
   cancelPending: boolean;
   onCancel: () => void;
   listSources: ResearchClient['listSources'];
+  getRun: ResearchClient['getRun'];
 }): ReactElement {
   const checked = state.report?.verificationStatus === 'verified' || state.report?.verificationStatus === 'partial';
   const report = state.phase === 'report' && checked ? state.report : null;
@@ -127,6 +172,10 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
           </div>
           <div><dt>Active branches</dt><dd>{state.status === null ? '—' : state.stats.activeBranches}</dd></div>
           <div><dt>Distinct sources examined</dt><dd>{state.status === null ? '—' : state.stats.sourcesExamined}</dd></div>
+          <div>
+            <dt>Cost</dt>
+            <dd><Cost runId={state.runId} followed={busy && state.phase === 'live'} getRun={getRun} /></dd>
+          </div>
         </dl>
         {unavailableSince !== null && (
           <p className="progress-error" role="alert">

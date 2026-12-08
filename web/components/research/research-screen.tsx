@@ -291,7 +291,7 @@ export function ResearchScreen(): ReactElement {
         </form>
         {showProgress && (
           <ResearchProgress state={state} busy={busy} error={error} unavailableSince={unavailableSince}
-            cancelPending={cancelPending} onCancel={cancel} listSources={client.listSources} />
+            cancelPending={cancelPending} onCancel={cancel} listSources={client.listSources} getRun={client.getRun} />
         )}
       </main>
     </>

@@ -417,6 +417,33 @@ test('keeps terminal elapsed time at thirty seconds as the clock advances', asyn
   expect(view.getByText('0:30')).toBeTruthy();
 });
 
+test('shows the cost of the run from the snapshot, reads it again while the run goes on and once more when the run ends', async () => {
+  const stream = runStream();
+  // The API states the charge of a run in its snapshot only. The charge grows while the run goes on.
+  let charge = { estimatedCostUsd: 0.042133, uncertainCostUsd: 0 };
+  mockRun((url) => {
+    if (url === `/api${runPath}/stream?after=0`) return stream.response();
+    if (url === `/api${runPath}`) return Response.json(snapshot({ usage: { ...snapshot().usage, ...charge } }));
+    return undefined;
+  });
+  const view = render(<ResearchScreen />);
+  await view.findByRole('option', { name: 'SOTA' });
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }));
+  const cost = (): string | undefined => view.getByText('Cost').nextElementSibling?.textContent ?? undefined;
+  await waitFor(() => expect(cost()).toBe('$0.0421'));
+
+  // A call of the run timed out. The API states the reservation of that call apart from the charge that it knows.
+  charge = { estimatedCostUsd: 0.093122, uncertainCostUsd: 0.016906 };
+  await waitFor(() => expect(cost()).toBe('$0.0931 + up to $0.0169'), { timeout: 4_000 });
+
+  // The run ends. The part reads the snapshot once more for the charge at the end.
+  charge = { estimatedCostUsd: 0.1214, uncertainCostUsd: 0.016906 };
+  stream.emit(eventOf(2, 'run.terminal', { status: 'cancelled' }));
+  await view.findByText('Research cancelled');
+  await waitFor(() => expect(cost()).toBe('$0.1214 + up to $0.0169'));
+}, 10_000);
+
 function draftEvents(): ResearchEvent[] {
   return [
     eventOf(1, 'run.started', { startedAt: at }),
@@ -549,13 +576,15 @@ async function bannerOfEachPage(run: { coverage: RunCoverage; verificationStatus
   stream.emit(events[4], terminal);
   await page.findByText('Research ended with partial results');
   const followed = banner(page);
-  expect(snapshots()).toBe(2);
+  // The part of the cost reads the snapshot when the progress comes to the page and once more when the follow ends.
+  expect(snapshots()).toBe(4);
   page.unmount();
 
   const reloaded = render(<ResearchScreen />);
   await reloaded.findByText('Research ended with partial results');
   const restored = banner(reloaded);
-  expect(snapshots()).toBe(3);
+  // The page that loads reads the snapshot one time for the log of the run and one time for the cost.
+  expect(snapshots()).toBe(6);
   return [followed, restored];
 }
 
