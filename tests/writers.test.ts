@@ -2908,7 +2908,7 @@ describe('the text call of the adapter of Cerebras', () => {
       'cerebras',
       OPERATION,
     ]);
-    expect(error.message).toContain('4096');
+    expect(error.message).toContain('12288');
     expect([error.usage, error.estimatedCostMicroUsd]).toEqual([USAGE_OF_ANSWER, CHARGE_OF_ANSWER]);
     // No retry and no repair: one request and one attempt, with the usage and the charge that the provider stated.
     expect(sent).toHaveLength(1);
@@ -3243,9 +3243,17 @@ describe('the text call of the adapter of Cerebras', () => {
     expect([WRITER_BUDGETS.fast.effort, WRITER_BUDGETS.deep.effort]).toEqual(['low', 'medium']);
     // Deep reasons more than Fast, and its limit gives room for the reasoning above its longer report.
     expect(REASONING_EFFORTS.indexOf(WRITER_BUDGETS.deep.effort)).toBeGreaterThan(REASONING_EFFORTS.indexOf(WRITER_BUDGETS.fast.effort));
-    expect([WRITER_BUDGETS.fast.maxCompletionTokens, WRITER_BUDGETS.deep.maxCompletionTokens]).toEqual([4_096, 12_288]);
+    expect([WRITER_BUDGETS.fast.maxCompletionTokens, WRITER_BUDGETS.deep.maxCompletionTokens]).toEqual([12_288, 12_288]);
     // The price of the limit of the completion tokens, at $1.49 for a million tokens.
-    expect([completionPrice(WRITER_BUDGETS.fast), completionPrice(WRITER_BUDGETS.deep)]).toEqual([6_104, 18_310]);
+    expect([completionPrice(WRITER_BUDGETS.fast), completionPrice(WRITER_BUDGETS.deep)]).toEqual([18_310, 18_310]);
+  });
+
+  test('the limit of the completion tokens of Fast is above the reasoning of the model on a full context and the least report', () => {
+    // A live Fast run of 2026-12-07 (`qwen-3.8-27b` at the effort `low`) used 4,083 reasoning tokens on a prompt of
+    // 14,480 input tokens. The limit of the call stopped the reasoning there, so the model needs at least that number.
+    const reasoningTokens = 4_083;
+    const budget = WRITER_BUDGETS.fast;
+    expect(budget.maxCompletionTokens - reasoningTokens).toBeGreaterThanOrEqual(budget.desiredOutputTokens[0]);
   });
 
   test('the default writer is the adapter of Cerebras, and the sota writer is a fake frontier model', async () => {

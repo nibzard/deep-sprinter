@@ -21,7 +21,7 @@ export interface WriterBudget {
 export const WRITER_BUDGETS: Readonly<Record<ResearchMode, Readonly<WriterBudget>>> = Object.freeze({
   fast: Object.freeze({
     effort: 'low',
-    maxCompletionTokens: 4_096,
+    maxCompletionTokens: 12_288,
     desiredOutputTokens: Object.freeze([1_000, 2_500] as const),
   }),
   deep: Object.freeze({
