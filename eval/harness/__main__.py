@@ -103,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="The time limit of the runner for one task. The default is the wall-clock limit of the run, plus 60 seconds. The runner cancels a run at that limit.",
     )
     bench.add_argument("--poll-interval-s", type=float, default=runner.DEFAULT_POLL_INTERVAL, help="The seconds between two observations of a run.")
+    bench.add_argument("--pause-s", type=float, default=0.0, help="The seconds that a task waits before it starts, after the first tasks of the pool. A provider that limits the tokens of a minute needs them between two runs.")
     _batch_options(bench, runner.DEFAULT_CONCURRENCY)
     _judge_use(bench, "Grade the stored reports after the research stage with the judge NAME.")
 
@@ -272,6 +273,7 @@ def bench_command(args) -> int:
             concurrency=args.concurrency,
             timeout_seconds=args.timeout_s,
             poll_interval_seconds=args.poll_interval_s,
+            pause_seconds=args.pause_s,
             build=args.build,
             conditions=conditions(args.condition),
         ),

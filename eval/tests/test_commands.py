@@ -14,7 +14,7 @@ README = Path(cli.EVAL) / "README.md"
 COMMANDS = ("score-modegolden", "fetch-datasets", "select-heldout", "score-verdicts", "bench", "bench-legacy", "judge", "score", "report", "agreement")
 SHARED = "--manifest --cache --limit --output --budget-usd --concurrency --retrieval --condition --build".split()
 TASKS = "--manifest --cache --limit".split()
-BENCH = sorted(["--api", "--api-key-env", "--depth", "--optimize-for", "--writer-mode", "--sota-writer-label", "--max-cost-usd", "--max-wall-clock-ms", "--timeout-s", "--poll-interval-s", "--judge", "--pilot", *SHARED])
+BENCH = sorted(["--api", "--api-key-env", "--depth", "--optimize-for", "--writer-mode", "--sota-writer-label", "--max-cost-usd", "--max-wall-clock-ms", "--timeout-s", "--poll-interval-s", "--pause-s", "--judge", "--pilot", *SHARED])
 LEGACY = sorted(["--checkout", "--command", "--task-reserve-usd", "--timeout-s", "--depth", "--max-sources", "--cache-prefix", "--cache-condition", "--resume", "--judge", "--pilot", *SHARED])
 JUDGE = sorted(["--batch", "--reports", "--judge", "--pilot", "--writer-label", "--writer-mode", "--name", "--retrieval", "--output", "--budget-usd", "--concurrency", "--condition", "--build", *TASKS])
 SCORE = sorted(["--batch", "--judge", "--output", *TASKS])
@@ -65,7 +65,7 @@ class CommandTests(unittest.TestCase):
         legacy = parser.parse_args(["bench-legacy", "--task-reserve-usd", "0.35", "--retrieval", "the test conditions"])
         bench = parser.parse_args(["bench", "--api", "http://127.0.0.1:1", "--retrieval", "the test conditions"])
         self.assertEqual((legacy.timeout_s, legacy.depth, legacy.max_sources, legacy.cache_condition, legacy.concurrency, legacy.resume), (900, "quick", 10, "cold", 6, False))
-        self.assertEqual((bench.depth, bench.optimize_for, bench.writer_mode, bench.concurrency, bench.poll_interval_s, bench.api_key_env), ("quick", "balanced", "default", 4, cli.runner.DEFAULT_POLL_INTERVAL, "DEEP_SPRINTER_API_KEY"))
+        self.assertEqual((bench.depth, bench.optimize_for, bench.writer_mode, bench.concurrency, bench.poll_interval_s, bench.pause_s, bench.api_key_env), ("quick", "balanced", "default", 4, cli.runner.DEFAULT_POLL_INTERVAL, 0.0, "DEEP_SPRINTER_API_KEY"))
         self.assertEqual((bench.timeout_s, bench.max_cost_usd, bench.max_wall_clock_ms, legacy.budget_usd, bench.budget_usd), (None, None, None, 6.0, 6.0))
         # The test reads the README without its line breaks, so a sentence can wrap.
         readme = " ".join(README.read_text(encoding="utf-8").split())

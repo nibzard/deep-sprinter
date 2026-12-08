@@ -242,6 +242,12 @@ python3 -B -m eval.harness bench --api http://127.0.0.1:3001 \
 1. `--judge NAME` grades the stored reports after the research stage with that judge of
    `eval/judges.json`. `--pilot` states that the use of the judge is a measurement of a pilot.
    Without `--judge`, the batch ends after the research stage.
+1. `--pause-s` is the number of seconds that a task waits before it starts, after the first
+   tasks of the pool. The default is 0. A provider that limits the tokens of one minute can
+   refuse calls at the end of a run that starts when the run before it ends. The baseline of
+   2026-12-08 had 29 such refusals in its last four runs. A pause of 65 seconds lets the
+   minute of the provider end before the next run starts. The record of the batch states the
+   pause in `pause_seconds`.
 
 The exit status is 0 when each task is complete, and 1 when work is unfinished. A task whose
 grading is incomplete is unfinished work.

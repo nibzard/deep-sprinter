@@ -70,6 +70,8 @@ class HttpOptions:
     concurrency: int = DEFAULT_CONCURRENCY
     timeout_seconds: float | None = None
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL
+    # The seconds that a task waits before it starts, after the first tasks of the pool. A provider that limits the tokens of a minute needs them between two runs.
+    pause_seconds: float = 0.0
     request_timeout_seconds: float = 15.0
     request_attempts: int = 3
     build: str | None = None
@@ -129,6 +131,8 @@ def check_options(options: HttpOptions) -> None:
         raise ValueError("The budget of a batch must be above zero.")
     if options.poll_interval_seconds <= 0:
         raise ValueError("poll-interval-s must be above zero.")
+    if options.pause_seconds < 0:
+        raise ValueError("pause-s must be zero or more.")
     for name, value in (("max-cost-usd", options.max_cost_usd), ("max-wall-clock-ms", options.max_wall_clock_ms)):
         if value is not None and value <= 0:
             raise ValueError(f"{name} must be above zero.")
@@ -562,6 +566,7 @@ def run_record(options: HttpOptions, plan: Plan, batch_id: str, build: dict, cli
         "conditions": dict(options.conditions),
         "timeout_seconds": plan.timeout_seconds,
         "poll_interval_seconds": options.poll_interval_seconds,
+        "pause_seconds": options.pause_seconds,
         "manifest": batch.manifest_of(manifest, sha256),
         "tasks": [{"benchmark": benchmark, "id": task.id, "row": task.row} for benchmark, _, task in entries],
         "budget_usd": options.budget_usd,
@@ -597,6 +602,9 @@ def http_batch(options: HttpOptions, *, judge=None, client: Client | None = None
     stop.add_waker(budget.wake)
 
     def work(position, entry):
+        # The first tasks fill the pool. Each later task takes the slot of a task that ended, and it waits there first.
+        if position >= options.concurrency and options.pause_seconds > 0:
+            sleep(options.pause_seconds)
         return research_task(
             client, entry, position, plan, batch_id=batch_id, output=output, budget=budget, stop=stop,
             poll_interval=options.poll_interval_seconds, clock=clock, sleep=sleep,

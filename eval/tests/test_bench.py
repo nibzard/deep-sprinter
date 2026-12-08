@@ -191,7 +191,7 @@ class HelperTests(unittest.TestCase):
                 "manifest": batch.MANIFESTS / "development-v1.json", "cache": batch.DEFAULT_CACHE, "limit": None,
                 "depth": "quick", "optimize_for": "balanced", "writer_mode": "default", "sota_writer_label": None, "max_cost_usd": None,
                 "max_wall_clock_ms": None,
-                "budget_usd": 6.0, "concurrency": 4, "timeout_seconds": None, "poll_interval_seconds": 1.0,
+                "budget_usd": 6.0, "concurrency": 4, "timeout_seconds": None, "poll_interval_seconds": 1.0, "pause_seconds": 0.0,
                 "request_timeout_seconds": 15.0, "request_attempts": 3, "build": None, "conditions": (),
             },
         )
@@ -1223,6 +1223,7 @@ class HttpBatchTests(BenchCase):
             (dict(limit=0), "limit must be 1 or more"),
             (dict(optimize_for="speed"), "optimize_for must be one of"),
             (dict(poll_interval_seconds=0), "poll-interval-s"),
+            (dict(pause_seconds=-1), "pause-s must be zero or more"),
             (dict(max_wall_clock_ms=0), "max-wall-clock-ms must be above zero"),
             (dict(max_cost_usd=0), "max-cost-usd must be above zero"),
             (dict(depth="standard"), "Unknown depth"),
@@ -1286,6 +1287,19 @@ class HttpBatchTests(BenchCase):
         self.assertRegex(run["started_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
         # Each result states the cache condition of its run.
         self.assertEqual({result["cache"] for result in results}, {runner.SERVICE_CACHE})
+
+    def test_a_task_waits_the_stated_seconds_before_it_starts_after_the_first_tasks_of_the_pool(self):
+        waits = []
+        summary, results, output = self.run_batch(pause_seconds=5, concurrency=2, sleep=waits.append)
+        # Three tasks run in two slots. The third task takes the slot that the first task set free, and it waits there.
+        self.assertEqual([wait for wait in waits if wait == 5], [5])
+        self.assertEqual(summary["ok"], True)
+        run = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(run["pause_seconds"], 5)
+        # Without a pause, a task that waits in a slot makes no wait.
+        waits.clear()
+        self.run_batch(concurrency=2, sleep=waits.append)
+        self.assertEqual([wait for wait in waits if wait == 0], [])
 
     def test_the_command_exits_with_zero_when_the_work_is_complete_and_with_one_when_it_is_not(self):
         self.dataset(["first question", "slow"])
