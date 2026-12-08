@@ -51,6 +51,30 @@ test('a required question is material from the importance 0.8, and a question wi
   expect(coverageState(planned.ledger, 'high')).toBe('missing');
 });
 
+test('the tuning values of the run set the balanced preference, and optimizeFor moves them', () => {
+  const partial = { ...missing, state: 'partial' } as const;
+  const balanced = { followUpCostWeight: 35_000, followUpMinBenefitPercent: 20 };
+  // The values of the presets are the preference that the ranking had before the tuning values.
+  expect(rankGap(missing, estimate, 'balanced', undefined, balanced)).toEqual(rankGap(missing, estimate, 'balanced'));
+  // A larger cost weight gives the cost of a follow-up more weight in the denominator of the priority.
+  const heavy = rankGap(missing, estimate, 'balanced', undefined, { ...balanced, followUpCostWeight: 70_000 });
+  expect(heavy.priority).toBe(0.85 / (2_000 + 70_000 * 0.005 + 1));
+  expect(heavy.priority).toBeLessThan(rankGap(missing, estimate, 'balanced').priority);
+  // A larger least benefit skips a follow-up of a smaller gain. The partial gap has a benefit of 1 * 0.65 * 0.55.
+  expect(rankGap(partial, estimate, 'balanced', undefined, balanced).worthwhile).toBe(true);
+  expect(rankGap(partial, estimate, 'balanced', undefined, { ...balanced, followUpMinBenefitPercent: 36 }).worthwhile).toBe(false);
+  // `latency` lets a cost weigh 3.5 times more and needs twice the benefit. `quality` lets a cost weigh 80/35 as much
+  // and needs 60 percent of the benefit.
+  const tuning = { followUpCostWeight: 70_000, followUpMinBenefitPercent: 10 };
+  expect(rankGap(missing, estimate, 'latency', undefined, tuning).priority).toBe(0.85 / (2_000 + 70_000 * 10 / 35 * 0.005 + 1));
+  expect(rankGap(missing, estimate, 'quality', undefined, tuning).priority).toBe(0.85 / (2_000 + 70_000 * 80 / 35 * 0.005 + 1));
+  // A partial gap of the importance 0.4 has a benefit of 0.143, and one of the importance 0.2 has 0.0715.
+  const small = { ...partial, importance: 0.4 };
+  expect([rankGap(small, estimate, 'balanced', undefined, tuning).worthwhile, rankGap(small, estimate, 'latency', undefined, tuning).worthwhile, rankGap(small, estimate, 'quality', undefined, tuning).worthwhile]).toEqual([true, false, true]);
+  const tiny = { ...partial, importance: 0.2 };
+  expect([rankGap(tiny, estimate, 'balanced', undefined, tuning).worthwhile, rankGap(tiny, estimate, 'quality', undefined, tuning).worthwhile]).toEqual([false, true]);
+});
+
 test('quality pursues a partial answer that the latency preference skips', () => {
   const partial = { ...missing, state: 'partial' } as const;
   expect(rankGap(partial, estimate, 'latency').worthwhile).toBe(false);

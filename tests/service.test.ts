@@ -830,6 +830,8 @@ describe('the research service', () => {
           RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS: '16384',
           RESEARCH_FAST_PLAN_MAX_BRANCHES: '7',
           RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS: '2500',
+          RESEARCH_FAST_FOLLOW_UP_COST_WEIGHT: '50000',
+          RESEARCH_FAST_FOLLOW_UP_MIN_BENEFIT_PERCENT: '30',
           RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000',
           // An empty variable is the same as a variable that is not set.
           RESEARCH_DEEP_EXTRACTION_CLAIMS: '  ',
@@ -844,6 +846,8 @@ describe('the research service', () => {
         writerCompletionBudget: 16_384,
         planMaxBranches: 7,
         planEvidenceWaitMs: 2_500,
+        followUpCostWeight: 50_000,
+        followUpMinBenefitPercent: 30,
       });
       // A wait of 0 is a value: the plan reads the question only.
       expect((await admittedConfiguration({ RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS: '0' }, 'quick')).tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, planEvidenceWaitMs: 0 });
@@ -872,6 +876,9 @@ describe('the research service', () => {
         ['RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS', '-1', `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
         ['RESEARCH_DEEP_PLAN_EVIDENCE_WAIT_MS', String(MAX_WALL_CLOCK_MS + 1), `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
         ['RESEARCH_FAST_PLAN_EVIDENCE_WAIT_MS', '1500.5', `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_FAST_FOLLOW_UP_COST_WEIGHT', '-1', `an integer from 0 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_FAST_FOLLOW_UP_MIN_BENEFIT_PERCENT', '101', 'an integer from 0 to 100'],
+        ['RESEARCH_DEEP_FOLLOW_UP_MIN_BENEFIT_PERCENT', '0.2', 'an integer from 0 to 100'],
       ];
       for (const [name, value, range] of refused) {
         const error = await errorOf(async () => deploymentConfiguration({ [name]: value }), `${name}="${value}"`);

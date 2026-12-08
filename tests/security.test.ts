@@ -51,6 +51,7 @@ import {
   FALLBACK_FACETS,
   PLAN_CAPS,
   SEARCH_QUERY_CHARS,
+  type ModeTuning,
   dispatchableFollowUps,
   dispatchablePlan,
   fallbackPlan,
@@ -412,11 +413,13 @@ const LIVE_CONFIGURATION = deploymentConfiguration({});
 
 /**
  * A run in research with the plan of the case, and the service and the store that made it. `live` seals the
- * configuration of the deployment into the run, which the adapters of the live mode need.
+ * configuration of the deployment into the run, which the adapters of the live mode need. `tuning` replaces values of
+ * the preset of Fast, which admission seals into the run.
  */
-async function plannedRun(options: { owner?: string; live?: boolean } = {}): Promise<Setup> {
+async function plannedRun(options: { owner?: string; live?: boolean; tuning?: Partial<ModeTuning> } = {}): Promise<Setup> {
   const store = InMemoryRunStore.open();
-  const service = createResearchService({ store, configuration: options.live ? LIVE_CONFIGURATION : CONFIGURATION });
+  const base = options.live ? LIVE_CONFIGURATION : CONFIGURATION;
+  const service = createResearchService({ store, configuration: { ...base, ...(options.tuning === undefined ? {} : { tuning: { fast: options.tuning } }) } });
   const run = await service.createRun(options.owner ?? OWNER_A, requestOf(`security-plan-${Math.random().toString(36).slice(2, 12)}`));
   await service.advanceRun(run.id, { to: 'researching' });
   await service.setPlan(run.id, { plan: CASE.plan });
@@ -1698,6 +1701,23 @@ describe('T055 §11 criterion 5: no retrieved URL reaches a fetch, and follow-up
         const admitted = await followUpsAdmittedBy(setup, taskKey);
         expect(admitted.map((branch) => branch.queries), name).toEqual(expected.map((queries) => [queries]));
         expect(admitted.flatMap((branch) => branch.queries).some((query) => HOSTILE_QUERIES.includes(query)), name).toBe(false);
+      } finally {
+        captured.release();
+      }
+    }
+  });
+
+  test('the tuning values of a run set the least benefit that admits its follow-ups', async () => {
+    // The same benign analysis: the schedule states the toll, and the penalty is missing. The values of the preset
+    // admit the follow-up. A run that needs all the benefit admits none, and the trace names the cause.
+    const benign = ANALYSIS_CASES[2]![1];
+    for (const [percent, expected] of [[20, ['Golden Gate Bridge invoice toll penalty 2026']], [100, []]] as const) {
+      const captured = captureConsoleLog();
+      const setup = await plannedRun({ tuning: { followUpMinBenefitPercent: percent } });
+      try {
+        const { taskKey } = await runBranchJob(setup, fixtureProviders(benign), captured.log);
+        const admitted = await followUpsAdmittedBy(setup, taskKey);
+        expect(admitted.map((branch) => branch.queries), String(percent)).toEqual(expected.map((queries) => [queries]));
       } finally {
         captured.release();
       }

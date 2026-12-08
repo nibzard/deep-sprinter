@@ -37,6 +37,16 @@ export interface ModeTuning {
    * wait. A value of 0 makes the plan read the question only.
    */
   readonly planEvidenceWaitMs: number;
+  /**
+   * The milliseconds that one dollar of estimated cost adds to the denominator of the priority of a follow-up, for the
+   * `balanced` preference of a request (`src/worker/followup.ts`). A larger value admits fewer costly follow-ups.
+   */
+  readonly followUpCostWeight: number;
+  /**
+   * The least benefit `importance * uncertainty * novelty`, in percent, that admits a follow-up for the `balanced`
+   * preference of a request. A larger value admits fewer follow-ups of a small gain.
+   */
+  readonly followUpMinBenefitPercent: number;
 }
 
 /** The values of one research mode (spec.md §2.4), with the least limits that admission accepts. */
@@ -91,6 +101,9 @@ function preset(values: ModePreset): ModePreset {
  *   the run, and the task of the plan started 0.1 to 0.2 seconds after that creation. Fast waits 1.5 seconds from the
  *   start of its task of the plan. Deep waits twice that time, because it has twice the time for research. No
  *   measurement of Deep exists.
+ * - `tuning.followUpCostWeight` and `tuning.followUpMinBenefitPercent` are the values of the preference `balanced` of
+ *   the ranking of the follow-ups (`src/worker/followup.ts`), as they were before they were tuning values. No
+ *   measurement supports another value.
  * Tune the proposed values with measured prices and latencies.
  */
 export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> = Object.freeze({
@@ -114,6 +127,8 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       writerCompletionBudget: 12_288,
       planMaxBranches: PLAN_CAPS.branches,
       planEvidenceWaitMs: 1_500,
+      followUpCostWeight: 35_000,
+      followUpMinBenefitPercent: 20,
     },
   }),
   deep: preset({
@@ -136,6 +151,8 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       writerCompletionBudget: 12_288,
       planMaxBranches: PLAN_CAPS.branches,
       planEvidenceWaitMs: 3_000,
+      followUpCostWeight: 35_000,
+      followUpMinBenefitPercent: 20,
     },
   }),
 });

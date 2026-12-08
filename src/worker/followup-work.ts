@@ -1,4 +1,4 @@
-import { dispatchableFollowUps, queryPurposeOf, researchTimeWindow, type ResearchPlan } from '../research/runs/index';
+import { dispatchableFollowUps, queryPurposeOf, researchTimeWindow, tuningOf, type ResearchPlan } from '../research/runs/index';
 import type { EvidenceLedger } from '../research/evidence/index';
 import type { RoundContext, StoredTask } from '../service/index';
 import { gapsOf, isRatingTask, rankGap, ratingsOf } from './followup';
@@ -150,7 +150,7 @@ export async function stepFollowUps(work: FollowUpWork) {
     const mode = next?.input?.searchMode === 'fast' || (next === undefined && canUseFastCheck &&
       Math.max(now, shortest.readyAt) + shortest.latencyMs >= cutoff) ? 'fast' : 'deep';
     const fullEstimate = admission.estimate(purposes, mode);
-    if (queuedGaps.has(gap.id) || !rankGap(gap, fullEstimate, run.request.optimizeFor, score).worthwhile) {
+    if (queuedGaps.has(gap.id) || !rankGap(gap, fullEstimate, run.request.optimizeFor, score, tuningOf(run)).worthwhile) {
       trace(queuedGaps.has(gap.id) ? 'gap_already_queued' : 'low_expected_value', branchId, round, gap.id, fullEstimate);
       return [];
     }
@@ -190,7 +190,7 @@ export async function stepFollowUps(work: FollowUpWork) {
         }
         continue;
       }
-      const rank = rankGap(gap, estimate, run.request.optimizeFor, score);
+      const rank = rankGap(gap, estimate, run.request.optimizeFor, score, tuningOf(run));
       const prepared = { ...candidate, queries, queryPurposes, estimate, mode, ...rank };
       if (estimate.readyAt <= now) return [prepared];
       if (deferred.length === 0) deferred.push(prepared);

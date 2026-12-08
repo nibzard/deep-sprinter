@@ -122,6 +122,8 @@ const MOST_PLAN_BRANCHES_OF_A_MODE = Math.max(...Object.values(RESEARCH_MODE_PRE
  *   branches than the target of the intake.
  * - The wait of the plan for the results of the first search is from 0 to one day, as the wall clock is. A wait of 0
  *   makes the plan read the question only.
+ * - The cost weight of a follow-up is from 0 to one day of milliseconds for one dollar. The least benefit of a follow-up
+ *   is from 0 to 100 percent.
  */
 function modeTuningOf(environment: DeploymentEnvironment, mode: ResearchMode): Partial<ModeTuning> {
   const preset = RESEARCH_MODE_PRESETS[mode].tuning;
@@ -134,6 +136,8 @@ function modeTuningOf(environment: DeploymentEnvironment, mode: ResearchMode): P
     writerCompletionBudget: integerOf(environment, `${prefix}_WRITER_MAX_COMPLETION_TOKENS`, preset.writerCompletionBudget, 1, MOST_WRITER_COMPLETION_TOKENS),
     planMaxBranches: integerOf(environment, `${prefix}_PLAN_MAX_BRANCHES`, preset.planMaxBranches, 1, MOST_PLAN_BRANCHES_OF_A_MODE),
     planEvidenceWaitMs: integerOf(environment, `${prefix}_PLAN_EVIDENCE_WAIT_MS`, preset.planEvidenceWaitMs, 0, MAX_WALL_CLOCK_MS),
+    followUpCostWeight: integerOf(environment, `${prefix}_FOLLOW_UP_COST_WEIGHT`, preset.followUpCostWeight, 0, MAX_WALL_CLOCK_MS),
+    followUpMinBenefitPercent: integerOf(environment, `${prefix}_FOLLOW_UP_MIN_BENEFIT_PERCENT`, preset.followUpMinBenefitPercent, 0, 100),
   };
 }
 

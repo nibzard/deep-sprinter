@@ -248,6 +248,10 @@ describe('presets: acceptance 6', () => {
     // search in the baseline of 2026-12-08, so its wait covers them. Deep has no measurement, and twice the time.
     expect(RESEARCH_MODE_PRESETS.fast.tuning.planEvidenceWaitMs).toBe(1_500);
     expect(RESEARCH_MODE_PRESETS.deep.tuning.planEvidenceWaitMs).toBe(3_000);
+    // The two follow-up values are the preference `balanced` of the ranking as it was before them.
+    for (const mode of MODES) {
+      expect([RESEARCH_MODE_PRESETS[mode].tuning.followUpCostWeight, RESEARCH_MODE_PRESETS[mode].tuning.followUpMinBenefitPercent], mode).toEqual([35_000, 20]);
+    }
   });
 
   test('the prices of the reserve of the report are the prices of the adapter of the research model', () => {

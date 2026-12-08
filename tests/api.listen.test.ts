@@ -357,6 +357,11 @@ describe('the listen address of the API', () => {
       variables: { RESEARCH_DEEP_PLAN_EVIDENCE_WAIT_MS: '-1' },
       refusal: 'Invalid RESEARCH_DEEP_PLAN_EVIDENCE_WAIT_MS: "-1" is not an integer from 0 to 86400000.',
     },
+    {
+      name: 'RESEARCH_FAST_FOLLOW_UP_MIN_BENEFIT_PERCENT above 100',
+      variables: { RESEARCH_FAST_FOLLOW_UP_MIN_BENEFIT_PERCENT: '101' },
+      refusal: 'Invalid RESEARCH_FAST_FOLLOW_UP_MIN_BENEFIT_PERCENT: "101" is not an integer from 0 to 100.',
+    },
     // A tuning value that passes changes no limit: the capabilities are those of the preset.
     {
       name: 'RESEARCH_DEEP_WRITER_CONTEXT_TOKENS with an integer',

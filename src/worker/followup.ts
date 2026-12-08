@@ -1,7 +1,7 @@
 import { skippedGap, type GapScore, type Rating } from '../providers/index';
 import { coverageState, materialQuestions } from '../research/evidence/material';
 import type { CoverageState, EvidenceLedger } from '../research/evidence/index';
-import type { OptimizeFor } from '../research/runs/index';
+import { RESEARCH_MODE_PRESETS, type ModeTuning, type OptimizeFor } from '../research/runs/index';
 import type { StoredTask } from '../service/index';
 import type { WorkEstimate } from './research-admission';
 
@@ -13,19 +13,23 @@ import type { WorkEstimate } from './research-admission';
 const UNCERTAINTY = { covered: 0, partial: 0.65, missing: 1 } as const;
 /** The expected novelty of the answer to a required question by the state of its coverage. This is the value of the rule. */
 const NOVELTY = { covered: 0, partial: 0.55, missing: 0.85 } as const;
+/** The two values of the tuning of a run (`ModeTuning`) that set the preference of the follow-ups of the run. */
+export type FollowUpPreference = Pick<ModeTuning, 'followUpCostWeight' | 'followUpMinBenefitPercent'>;
+
 /**
  * How `optimizeFor` of the request moves the choice between latency and coverage (spec.md §4.6, §8.3), inside the
- * limits of the run:
+ * limits of the run. The tuning values of the run are the preference of `balanced`. Each other preference multiplies
+ * them: `costWeight` by a ratio of two integers, and `minBenefit` by a factor.
  * - `costWeight` is the number of milliseconds that one dollar of estimated cost adds to the denominator of the
- *   priority. A run that prefers latency lets a cost weigh more.
+ *   priority. A run that prefers latency lets a cost weigh 3.5 times more, and a run that prefers quality 80/35 as much.
  * - `minBenefit` is the least benefit `importance * uncertainty * novelty` that admits a follow-up. A run that prefers
- *   latency skips a follow-up of a small gain.
- * The values are proposed defaults. Tune them with measured workloads.
+ *   latency needs twice the benefit and skips a follow-up of a small gain. A run that prefers quality needs 60 percent.
+ * The factors are proposed defaults. Tune them with measured workloads.
  */
-const PREFERENCE = {
-  latency: { costWeight: 10_000, minBenefit: 0.4 },
-  balanced: { costWeight: 35_000, minBenefit: 0.2 },
-  quality: { costWeight: 80_000, minBenefit: 0.12 },
+const PREFERENCE_SCALE = {
+  latency: { costWeight: [10, 35], minBenefit: 2 },
+  balanced: { costWeight: [1, 1], minBenefit: 1 },
+  quality: { costWeight: [80, 35], minBenefit: 0.6 },
 } as const;
 /** The denominator is never zero, so a task of no latency and no cost still has a finite priority. */
 const EPSILON_MS = 1;
@@ -82,13 +86,17 @@ export function gapValue(gap: Gap, score: GapScore = RULE_SCORE) {
  * `priority = importance * uncertainty * expected_novelty / (expected_latency + cost_weight * expected_cost + epsilon)`.
  * The estimate supplies the latency and the cost from the measurements of the providers. `worthwhile` is `false` when
  * the benefit is below the preference of the request: more evidence is then unlikely to change the answer.
+ *
+ * `tuning` holds the two preference values of the run. A call that states none uses the values of the presets.
  */
-export function rankGap(gap: Gap, estimate: WorkEstimate, optimizeFor: OptimizeFor, score?: GapScore) {
+export function rankGap(gap: Gap, estimate: WorkEstimate, optimizeFor: OptimizeFor, score: GapScore = RULE_SCORE, tuning: FollowUpPreference = RESEARCH_MODE_PRESETS.fast.tuning) {
   const value = gapValue(gap, score);
-  const preference = PREFERENCE[optimizeFor];
+  const scale = PREFERENCE_SCALE[optimizeFor];
+  const costWeight = (tuning.followUpCostWeight * scale.costWeight[0]) / scale.costWeight[1];
+  const minBenefit = (tuning.followUpMinBenefitPercent / 100) * scale.minBenefit;
   const benefit = value.importance * value.uncertainty * value.novelty;
-  const priority = benefit / (estimate.latencyMs + preference.costWeight * (estimate.costMicroUsd / 1_000_000) + EPSILON_MS);
-  return { priority, critical: value.critical, worthwhile: benefit >= preference.minBenefit };
+  const priority = benefit / (estimate.latencyMs + costWeight * (estimate.costMicroUsd / 1_000_000) + EPSILON_MS);
+  return { priority, critical: value.critical, worthwhile: benefit >= minBenefit };
 }
 
 /** The gaps of the plan: its material questions that have no supported claim, or whose claims conflict. */
