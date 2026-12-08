@@ -196,7 +196,31 @@ The values in `.env.example` are the values of the presets. The six variables wo
 4. The API seals the limits into each new run. A request can lower a limit with `harness.maxCostUsd`, `harness.maxWallClockMs` or `harness.researchDeadlineMs`. A request cannot raise a limit above the value of the deployment.
 5. The worker enforces the limits of the run. The budget refuses a provider call that needs more spend than the run has left. The research stops at its deadline. A run with no final report at the end of its wall clock fails with the stop reason `deadline`. The worker compares the limits with the clock of its host. Keep the clocks of the hosts of the API and of the workers on one UTC time.
 
-The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `INFERENCE_PROFILE`, `DECISION_BASE_URL` and `STEEL_API_KEY`: each line becomes active when its task adds the code that reads it. The worker and the API read `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment.
+The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `STEEL_API_KEY`: its line becomes active when its task adds the code that reads it. The worker and the API read `INFERENCE_PROFILE`, `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `INFERENCE_PROFILE`, `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment. The variables of the local profile are comments, because a deployment selects that profile. The next section has them.
+
+### Local inference
+
+The local profile runs generation and decisions on a server of this machine. One Splash process (`brew install incoai/tap/splash`) can serve both: it serves the OpenAI-compatible chat completions and the System One decisions on one port.
+
+1. Start the server:
+
+   ```bash
+   splash serve --model mlx-community/Qwen4-35B-A3B-4bit --served-model-name jev-latest \
+     --max-context 256K --max-memory 30G --kv-format int8 --max-concurrent-requests 2 --port 8123
+   ```
+
+2. Set the variables of the section "Local inference overrides" of `.env.example` in `.env`. The local profile needs no `CEREBRAS_API_KEY` and no `TYPESAFE_API_KEY`. Search still uses Parallel, so the worker needs `PARALLEL_API_KEY`.
+3. Start the API and the worker as in the quickstart.
+
+The rules of the profile:
+
+- `INFERENCE_PROFILE=local` needs `RESEARCH_PROVIDER=openai-compatible` and `DECISION_PROVIDER=systemone`. A hosted adapter in that profile stops the worker and the API at their start. A `FRONTIER_MODEL` stops the API too, because each frontier writer of this build is hosted.
+- In the profile `hosted`, each adapter can be local. For example, `DECISION_PROVIDER=systemone` with the hosted research model of Cerebras is valid.
+- The fallback of the decisions, the report writer and the second judge use the research model. In the local profile, they stay on the local server.
+- `DECISION_MODEL` must be the name of the served model. Splash states that name in each answer, and the calibration applies only to the model that an answer states. The calibration has the uncalibrated thresholds of Jev until a labeled decision set calibrates the local model (T068).
+- The generation and the decisions of one worker process on one address share `LOCAL_RUNTIME_MAX_INFLIGHT` places (default 2). Set it to the `--max-concurrent-requests` of the server.
+- A local call costs nothing in the usage of a run. The attempt ledger records its tokens.
+- A local model is slower than the hosted model. On an Apple M5 Pro, Qwen4-35B-A3B decoded 40 to 93 tokens a second, and a plan took 18 s. Give each call and each run more time: `WORKER_CALL_BUDGET_MS`, `WORKER_BRANCH_CONCURRENCY`, `RESEARCH_FAST_WALL_CLOCK_MS` and `RESEARCH_DEEP_WALL_CLOCK_MS`. `.env.example` has example values.
 
 ### Start the API, the worker and the web client
 

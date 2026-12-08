@@ -1,0 +1,51 @@
+{
+  "name": "systemone-live-classify",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-classify.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.176887s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "text": "The panel starts at 9:30 in hall B on Tuesday."
+      },
+      "questions": {
+        "label": {
+          "type": "choice",
+          "instructions": "Which option describes `state.text`?",
+          "criteria": {
+            "schedule": null,
+            "pricing": null,
+            "weather": null
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "answers": {
+        "label": {
+          "type": "choice",
+          "choice": "schedule",
+          "probabilities": {
+            "schedule": 0.9999923375238643,
+            "pricing": 0.000006632114480067609,
+            "weather": 0.0000010303616556695067
+          },
+          "confidence": 0.9999081157243841
+        }
+      },
+      "usage": {
+        "input_tokens": 151,
+        "output_tokens": 0
+      }
+    }
+  }
+}

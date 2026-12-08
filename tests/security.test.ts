@@ -1400,7 +1400,8 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
   test('the code gives the research no capability beyond a call to a provider: no shell, no evaluation and no execution of code', () => {
     const server = sourceFiles('src', ['.ts']);
     expect(server.length).toBeGreaterThan(50);
-    // A call to the network is in one of the four adapters of a hosted provider, as its default transport.
+    // A call to the network is in one of the four adapters of a hosted provider, or in the local adapters, as the
+    // default transport.
     // `fetch(` as a call: the name is whole, and it is not a member that ends with `fetch`, such as `refetch(`.
     const fetchCalls = server.flatMap((file) =>
       codeLines(file.text).filter((line) => /(?<![A-Za-z0-9_])fetch\(/.test(line)).map((line) => ({ path: file.path, line })),
@@ -1409,6 +1410,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
       'src/providers/cerebras/index.ts',
       'src/providers/exa/index.ts',
       'src/providers/jev/index.ts',
+      'src/providers/local/index.ts',
       'src/providers/parallel/index.ts',
     ]);
     for (const call of fetchCalls) expect(call.line).toContain('options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init))');

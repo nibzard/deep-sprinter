@@ -1,0 +1,102 @@
+{
+  "name": "systemone-live-claims",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-claims.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.951771s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "items": [
+          {
+            "claim": "Cerebras lists qwen-3.8-27b at $0.99 per million input tokens and $1.49 per million output tokens.",
+            "passage": "Model ID: qwen-3.8-27b. Pricing: $0.99 per million input tokens and $1.49 per million output tokens. Context window: 64K tokens for Free Trial."
+          },
+          {
+            "claim": "The limit is 300 requests per minute.",
+            "passage": "The service accepts 600 requests per minute on the paid tier."
+          },
+          {
+            "claim": "The bridge opened in 1937.",
+            "passage": "The tower has 42 floors."
+          }
+        ]
+      },
+      "questions": {
+        "item_0_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[0].passage relate to state.items[0].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        },
+        "item_1_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[1].passage relate to state.items[1].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        },
+        "item_2_relation": {
+          "type": "choice",
+          "instructions": "How does state.items[2].passage relate to state.items[2].claim?",
+          "criteria": {
+            "supports": "The passage states or directly implies every part of the claim",
+            "contradicts": "The passage states a different value, date or fact for the same point",
+            "insufficient": "The passage lacks a needed part of the claim or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "answers": {
+        "item_0_relation": {
+          "type": "choice",
+          "choice": "supports",
+          "probabilities": {
+            "supports": 0.9999990175355518,
+            "contradicts": 5.902829765575261E-7,
+            "insufficient": 3.9218147161472357E-7
+          },
+          "confidence": 0.9999861334380454
+        },
+        "item_1_relation": {
+          "type": "choice",
+          "choice": "contradicts",
+          "probabilities": {
+            "supports": 0.00007240154412889004,
+            "contradicts": 0.9998896824543665,
+            "insufficient": 0.000037916001504725944
+          },
+          "confidence": 0.9989199775208412
+        },
+        "item_2_relation": {
+          "type": "choice",
+          "choice": "insufficient",
+          "probabilities": {
+            "supports": 0.4679538810263743,
+            "contradicts": 0.012498611480898397,
+            "insufficient": 0.5195475074927273
+          },
+          "confidence": 0.31702365463555005
+        }
+      },
+      "usage": {
+        "input_tokens": 1017,
+        "output_tokens": 0
+      }
+    }
+  }
+}

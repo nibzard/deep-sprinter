@@ -1,0 +1,94 @@
+{
+  "name": "systemone-live-gap",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-gap.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.499274s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "How do fast inference providers change the economics of deep research?",
+        "covered": "Pricing of two inference providers, published decode speeds, one case study",
+        "gap": "No primary source gives the cost per verified report before 2025"
+      },
+      "questions": {
+        "importance": {
+          "type": "score",
+          "instructions": "How important is closing `state.gap` for a complete answer to `state.question`?",
+          "criteria": [
+            "Not needed: the answer is complete without it",
+            "Minor: a nice-to-have detail",
+            "Useful: strengthens one section",
+            "Important: a material part of the answer is weak without it",
+            "Critical: the main conclusion cannot stand without it"
+          ]
+        },
+        "novelty": {
+          "type": "score",
+          "instructions": "How much new information does closing `state.gap` add to what `state.covered` states?",
+          "criteria": [
+            "Nothing new: the evidence that the run has already states it",
+            "Little: a detail of what the evidence already states",
+            "Some: one aspect that the evidence lacks",
+            "Much: evidence that the run does not have",
+            "A new line: evidence that changes what the answer can state"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "answers": {
+        "importance": {
+          "type": "score",
+          "score": 2.96396730973379,
+          "legend": {
+            "0": "Not needed: the answer is complete without it",
+            "1": "Minor: a nice-to-have detail",
+            "2": "Useful: strengthens one section",
+            "3": "Important: a material part of the answer is weak without it",
+            "4": "Critical: the main conclusion cannot stand without it"
+          },
+          "probabilities": {
+            "0": 0.0036513909426415863,
+            "1": 0.007889930904339967,
+            "2": 0.009330326651760161,
+            "3": 0.979096680479104,
+            "4": 0.000031671022154325516
+          },
+          "confidence": 0.9233743443398537
+        },
+        "novelty": {
+          "type": "score",
+          "score": 2.9997512464778033,
+          "legend": {
+            "0": "Nothing new: the evidence that the run has already states it",
+            "1": "Little: a detail of what the evidence already states",
+            "2": "Some: one aspect that the evidence lacks",
+            "3": "Much: evidence that the run does not have",
+            "4": "A new line: evidence that changes what the answer can state"
+          },
+          "probabilities": {
+            "0": 0.0000530418298080141,
+            "1": 0.0000020393328221796637,
+            "2": 0.0010187936388522593,
+            "3": 0.9979928809267932,
+            "4": 0.000933244271724327
+          },
+          "confidence": 0.9900066362616557
+        }
+      },
+      "usage": {
+        "input_tokens": 552,
+        "output_tokens": 0
+      }
+    }
+  }
+}

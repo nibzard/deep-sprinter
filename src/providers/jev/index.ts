@@ -102,9 +102,17 @@ export type { JevAnswer, JevQuestion, JevQuestionEntry } from './protocol';
 /** The client that sends a request of the adapter. It has the signature of the client of the runtime. A test passes a client that gives recorded answers. */
 export type JevTransport = (endpoint: string, init: RequestInit) => Promise<Response>;
 
-export interface JevOptions {
+export interface JevOptions extends SystemOneOptions {
   /** The key of the account of the provider. The adapter sends it in the header `authorization` and states it nowhere else. */
   readonly apiKey: string;
+}
+
+/**
+ * The options of a decision provider on a server of the System One protocol. A server on this machine can need no key:
+ * without `apiKey`, a request has no header `authorization`.
+ */
+export interface SystemOneOptions {
+  readonly apiKey?: string;
   /** Without it, the adapter uses `MEASURED_JEV_CONFIGURATION`. */
   readonly configuration?: JevConfiguration;
   /**
@@ -145,8 +153,11 @@ type ThresholdsOf = ReadonlyMap<string, number | undefined>;
  * share one state in one request. The operation of an attempt in the ledger is that of the method: a relation, a
  * relevance, a screening and an entailment are judgments, the intent is a classification, and a gap is a score.
  */
-export interface JevDecisionProvider extends DecisionProvider, ResearchDecisions {
-  readonly provider: typeof JEV_PROVIDER;
+export type JevDecisionProvider = SystemOneDecisionProvider<typeof JEV_PROVIDER>;
+
+/** A decision provider on a server of the System One protocol. `P` is the name of its adapter. */
+export interface SystemOneDecisionProvider<P extends string> extends DecisionProvider, ResearchDecisions {
+  readonly provider: P;
   /** The model of each request: a name or an alias, for example `jev-latest`. */
   readonly model: string;
   readonly ledger: ProviderAttemptLedger;
@@ -155,14 +166,9 @@ export interface JevDecisionProvider extends DecisionProvider, ResearchDecisions
   ask(request: JevRequest, context: CallContext): Promise<JevAnswers>;
 }
 
-const CONFIGURE_SITE = { provider: JEV_PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
 const REQUEST_ID_HEADER = 'x-typesafe-request-id';
 // An identifier of a request of the provider, as the provider states it in a header of an answer that is not a success.
 const REQUEST_ID = /^[\x21-\x7e]{1,128}$/;
-
-function siteOf(operation: string): ProviderCallSite {
-  return { provider: JEV_PROVIDER, operation };
-}
 
 function describe(cause: unknown): string {
   const messages: string[] = [];
@@ -215,7 +221,26 @@ function checkedEntriesOf(questions: readonly JevQuestionEntry[], site: Provider
  * does not retry: the scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createJevDecisionProvider(options: JevOptions): JevDecisionProvider {
-  const key = safeParseContract(ApiKeySchema, options.apiKey);
+  return createSystemOneDecisionProvider(JEV_PROVIDER, 'Jev', options, true);
+}
+
+/**
+ * Makes a decision provider on a server of the System One protocol, with the rules of `createJevDecisionProvider`.
+ * `provider` is the name of the adapter for the attempt ledger, for errors and for the calibration, and `label` names
+ * the adapter in a message. When `keyRequired` is `false`, a provider without `apiKey` sends no header `authorization`.
+ * Without a configuration and a calibration, the adapter uses those of the measurement of Jev, so an adapter of another
+ * name must state both.
+ */
+export function createSystemOneDecisionProvider<P extends string>(
+  provider: P,
+  label: string,
+  options: SystemOneOptions,
+  keyRequired: boolean,
+): SystemOneDecisionProvider<P> {
+  const PROVIDER = provider;
+  const CONFIGURE_SITE = { provider: PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
+  const siteOf = (operation: string): ProviderCallSite => ({ provider: PROVIDER, operation });
+  const key = !keyRequired && options.apiKey === undefined ? { success: true as const, data: '' } : safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
@@ -229,20 +254,20 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
       detail: 'options.configuration',
-      message: `The configuration of the Jev adapter is not valid: ${checked.error.message}`,
+      message: `The configuration of the ${label} adapter is not valid: ${checked.error.message}`,
       sent: false,
       cause: checked.error,
     });
   }
   const configuration = checked.data;
-  const calibration = checkedCalibrationOf(options.calibration ?? MEASURED_JEV_CALIBRATION, configuration, CONFIGURE_SITE);
+  const calibration = checkedCalibrationOf(options.calibration ?? MEASURED_JEV_CALIBRATION, configuration, CONFIGURE_SITE, PROVIDER, label);
   const apiKey = key.data;
   const { prices } = configuration;
   const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
   const now = options.now ?? ((): number => Date.now());
   const caller = createProviderCaller({ ledger, now });
   const transport: JevTransport = options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init));
-  const requestHeaders = { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
+  const requestHeaders: Record<string, string> = apiKey === '' ? { 'content-type': 'application/json' } : { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
 
   /** A call that reached no answer: the adapter could not connect, or the connection ended before the answer. */
   function unreachable(site: ProviderCallSite, cause: unknown): ProviderError {
@@ -340,7 +365,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
     }
     const questions = entries.map((entry) => entry.question);
     // A method of the adapter states the operation of its attempt. A direct request of `ask` has the operation of its first question.
-    const siteOfAttempt = { provider: JEV_PROVIDER, operation: operation ?? operationOf(questions) } as const satisfies ProviderCallSite;
+    const siteOfAttempt = { provider: PROVIDER, operation: operation ?? operationOf(questions) } as const satisfies ProviderCallSite;
     return deepFreeze(
       await caller(
         context,
@@ -596,7 +621,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
   };
 
   return Object.freeze({
-    provider: JEV_PROVIDER,
+    provider: PROVIDER,
     model: configuration.model,
     ledger,
     calibration,

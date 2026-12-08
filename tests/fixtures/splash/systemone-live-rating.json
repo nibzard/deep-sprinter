@@ -1,0 +1,63 @@
+{
+  "name": "systemone-live-rating",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-rating.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.222601s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "prompt": "Is the candidate one clear sentence that states a fact?",
+        "candidate": "The train leaves at noon."
+      },
+      "questions": {
+        "rating": {
+          "type": "score",
+          "instructions": "How well does `state.candidate` meet the request in `state.prompt`?",
+          "criteria": [
+            "Not at all: the candidate does not meet the request",
+            "Slightly: the candidate meets a small part of the request",
+            "Partly: the candidate meets about half of the request",
+            "Mostly: the candidate meets almost all of the request",
+            "Fully: the candidate meets the whole request"
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "answers": {
+        "rating": {
+          "type": "score",
+          "score": 3.9959809347661697,
+          "legend": {
+            "0": "Not at all: the candidate does not meet the request",
+            "1": "Slightly: the candidate meets a small part of the request",
+            "2": "Partly: the candidate meets about half of the request",
+            "3": "Mostly: the candidate meets almost all of the request",
+            "4": "Fully: the candidate meets the whole request"
+          },
+          "probabilities": {
+            "0": 0.0009509550128754977,
+            "1": 0.000022463243722775975,
+            "2": 6.3161366205972E-7,
+            "3": 0.00014659222383593817,
+            "4": 0.9988793579059038
+          },
+          "confidence": 0.9942337942657399
+        }
+      },
+      "usage": {
+        "input_tokens": 250,
+        "output_tokens": 0
+      }
+    }
+  }
+}

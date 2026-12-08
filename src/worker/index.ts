@@ -96,15 +96,22 @@ function queuesOf(value: string | undefined, fallback: readonly WorkerTaskType[]
   return queues as WorkerTaskType[];
 }
 
+/** An integer of 1 or more from the variable `name`, or `undefined` when the variable is absent or empty. */
+function positiveIntegerOf(environment: NodeJS.ProcessEnv, name: string): number | undefined {
+  const value = environment[name];
+  if (value === undefined || value.trim() === '') return undefined;
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1) throw new WorkerStartError(`${name} is "${value}". It must be an integer of 1 or more.`);
+  return count;
+}
+
 function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: NodeJS.ProcessEnv): WorkerSettings {
   const concurrency = { ...WORKER_SETTINGS.concurrency, ...partial?.concurrency };
-  const branchConcurrency = environment[WORKER_ENVIRONMENT.branchConcurrency];
-  if (branchConcurrency !== undefined && branchConcurrency.trim() !== '') {
-    const count = Number(branchConcurrency);
-    if (!Number.isInteger(count) || count < 1) throw new WorkerStartError(`${WORKER_ENVIRONMENT.branchConcurrency} is "${branchConcurrency}". It must be an integer of 1 or more.`);
-    concurrency['research.branch'] = count;
-  }
-  return { ...WORKER_SETTINGS, ...partial, concurrency };
+  const branchConcurrency = positiveIntegerOf(environment, WORKER_ENVIRONMENT.branchConcurrency);
+  if (branchConcurrency !== undefined) concurrency['research.branch'] = branchConcurrency;
+  // A local model answers more slowly than a hosted model, so a deployment can give each call more time.
+  const callBudgetMs = positiveIntegerOf(environment, WORKER_ENVIRONMENT.callBudget);
+  return { ...WORKER_SETTINGS, ...(callBudgetMs === undefined ? {} : { callBudgetMs }), ...partial, concurrency };
 }
 
 /**
@@ -161,6 +168,10 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const decisionProvider = ofDeployment(given.decisionProvider, WORKER_ENVIRONMENT.decisionProvider);
     const decisionModel = ofDeployment(given.decisionModel, WORKER_ENVIRONMENT.decisionModel);
     const decisionApiKey = ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey);
+    const inferenceProfile = ofDeployment(given.inferenceProfile, WORKER_ENVIRONMENT.inferenceProfile);
+    const researchBaseUrl = ofDeployment(given.researchBaseUrl, WORKER_ENVIRONMENT.researchBaseUrl);
+    const decisionBaseUrl = ofDeployment(given.decisionBaseUrl, WORKER_ENVIRONMENT.decisionBaseUrl);
+    const localRuntimeLimit = given.localRuntimeLimit ?? positiveIntegerOf(env, WORKER_ENVIRONMENT.localRuntimeLimit);
     providers = makeProviders({
       mode,
       environment,
@@ -174,6 +185,10 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(decisionProvider === undefined ? {} : { decisionProvider }),
       ...(decisionModel === undefined ? {} : { decisionModel }),
       ...(decisionApiKey === undefined ? {} : { decisionApiKey }),
+      ...(inferenceProfile === undefined ? {} : { inferenceProfile }),
+      ...(researchBaseUrl === undefined ? {} : { researchBaseUrl }),
+      ...(decisionBaseUrl === undefined ? {} : { decisionBaseUrl }),
+      ...(localRuntimeLimit === undefined ? {} : { localRuntimeLimit }),
       ...(given.jevConfiguration === undefined ? {} : { jevConfiguration: given.jevConfiguration }),
       ...(given.reserveDecisionFallback === undefined ? {} : { reserveDecisionFallback: given.reserveDecisionFallback }),
       // The log of the process keeps each record of the fallback (spec.md §5.2); the memory of the process keeps a bounded number.

@@ -1,0 +1,58 @@
+{
+  "name": "systemone-live-source",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-source.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.339354s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": {
+        "question": "cost of Jev 1.14",
+        "title": "TypeSafe documentation: models",
+        "snippet": "Jev 1.14: Price $42 per Btok, which is $0.042 per Mtok."
+      },
+      "questions": {
+        "relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.title with the excerpt state.snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.title with the excerpt state.snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "answers": {
+        "relevance": {
+          "type": "noul",
+          "noul": 0.9993206454527921
+        },
+        "primary_source": {
+          "type": "noul",
+          "noul": 0.9995798894097795
+        }
+      },
+      "usage": {
+        "input_tokens": 422,
+        "output_tokens": 0
+      }
+    }
+  }
+}

@@ -210,10 +210,20 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   branchConcurrency: 'WORKER_BRANCH_CONCURRENCY',
   /** The research model of the live mode. It replaces the model of the measured configuration. */
   researchModel: 'RESEARCH_MODEL',
-  /** The name of the research provider of the live mode. The worker makes only `cerebras`. */
+  /** The name of the research provider of the live mode: `cerebras` or `openai-compatible`. */
   researchProvider: 'RESEARCH_PROVIDER',
-  /** The decision provider. The worker reads it in the two modes. It makes `jev` only, and `jev` is also the value without the variable. */
+  /** The base address of the `openai-compatible` server, for example `http://127.0.0.1:8123/v1`. */
+  researchBaseUrl: 'RESEARCH_BASE_URL',
+  /** `hosted` or `local`. The profile `local` refuses each hosted model adapter. */
+  inferenceProfile: 'INFERENCE_PROFILE',
+  /** The decision provider: `jev` or `systemone`. The worker reads it in the two modes, and `jev` is the value without the variable. */
   decisionProvider: 'DECISION_PROVIDER',
+  /** The base address of the `systemone` server, for example `http://127.0.0.1:8123/v1`. */
+  decisionBaseUrl: 'DECISION_BASE_URL',
+  /** The most requests that the process sends at the same time to one local runtime. */
+  localRuntimeLimit: 'LOCAL_RUNTIME_MAX_INFLIGHT',
+  /** The time that one provider call has, in milliseconds (`callBudgetMs`). */
+  callBudget: 'WORKER_CALL_BUDGET_MS',
   /** `DECISION_MODEL`. Without the variable, the decision adapter requests the model of the measured configuration. */
   decisionModel: 'DECISION_MODEL',
   /** The key of the decision provider of the live mode: `TYPESAFE_API_KEY`. */

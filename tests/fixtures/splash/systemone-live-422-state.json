@@ -1,0 +1,37 @@
+{
+  "name": "systemone-live-422-state",
+  "source": "Recorded on 2026-12-08: the request of the Jev fixture live-422-state.json, sent without change to Splash 1.7.8 with mlx-community/Qwen4-35B-A3B-4bit served as jev-latest on an Apple M5 Pro, port 8123. The answer took 0.000849s\n on the wire. It is one sample and not a measurement.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/systemone",
+    "body": {
+      "model": "jev-latest",
+      "state": 42,
+      "questions": {
+        "q": {
+          "type": "noul",
+          "instructions": "Is the state a number?"
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "loc": [
+            "body",
+            "state"
+          ],
+          "msg": "state must be a string, object, or array",
+          "type": "value_error"
+        }
+      ]
+    }
+  }
+}

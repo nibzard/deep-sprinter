@@ -82,9 +82,13 @@ const ThresholdsSchema = z
   .object(Object.fromEntries(DECISION_TYPES.map((type) => [type, UNIT_FRACTION.optional()])) as Record<DecisionType, z.ZodOptional<z.ZodNumber>>)
   .strict();
 
-/** The calibration of Jev: the model of the request, the model version whose thresholds these are, and the thresholds by decision type. */
+/**
+ * The calibration of an adapter of the System One protocol: the adapter, the model of the request, the model version
+ * whose thresholds these are, and the thresholds by decision type. `checkedCalibrationOf` refuses a calibration of
+ * another adapter.
+ */
 export const JevCalibrationSchema = z.strictObject({
-  providerId: z.literal(JEV_PROVIDER),
+  providerId: NAME,
   modelId: NAME,
   version: VERSION,
   thresholds: ThresholdsSchema,
@@ -132,34 +136,56 @@ export function selectedJevModel(value: string | undefined): string | undefined 
  */
 export function jevCalibrationOf(model: string = MEASURED_JEV_CONFIGURATION.model): CalibrationSettings {
   if (model === MEASURED_JEV_CALIBRATION.modelId) return MEASURED_JEV_CALIBRATION;
-  return Object.freeze({ providerId: JEV_PROVIDER, modelId: model, version: model, thresholds: Object.freeze({}) });
+  return uncalibratedOf(JEV_PROVIDER, model, model);
+}
+
+/**
+ * The calibration of an adapter for a model that no labeled decision set calibrated: it states no threshold, so each
+ * judgment of the model is uncertain. `version` is the model that the answers state.
+ */
+export function uncalibratedOf(provider: string, model: string, version: string): CalibrationSettings {
+  return Object.freeze({ providerId: provider, modelId: model, version, thresholds: Object.freeze({}) });
 }
 
 /**
  * The calibration of the adapter from its option. A calibration of another provider or of another model than the model
  * of the request is a configuration error: a threshold belongs to one adapter and to one model.
  */
-export function checkedCalibrationOf(value: unknown, configuration: JevConfiguration, site: ProviderCallSite): CalibrationSettings {
+export function checkedCalibrationOf(
+  value: unknown,
+  configuration: JevConfiguration,
+  site: ProviderCallSite,
+  provider: string = JEV_PROVIDER,
+  label = 'Jev',
+): CalibrationSettings {
   const checked = safeParseContract(JevCalibrationSchema, value);
   if (!checked.success) {
     throw new ProviderError('adapter_error', {
       ...site,
       detail: 'options.calibration',
-      message: `The calibration of the Jev adapter is not valid: ${checked.error.message}`,
+      message: `The calibration of the ${label} adapter is not valid: ${checked.error.message}`,
       sent: false,
       cause: checked.error,
+    });
+  }
+  if (checked.data.providerId !== provider) {
+    throw new ProviderError('adapter_error', {
+      ...site,
+      detail: 'options.calibration',
+      message: `The calibration of the ${label} adapter is not valid: it is for the adapter "${checked.data.providerId}", and this adapter is "${provider}".`,
+      sent: false,
     });
   }
   if (checked.data.modelId !== configuration.model) {
     throw new ProviderError('adapter_error', {
       ...site,
       detail: 'options.calibration.modelId',
-      message: `The calibration of the Jev adapter is for the model "${checked.data.modelId}", and the adapter requests "${configuration.model}".`,
+      message: `The calibration of the ${label} adapter is for the model "${checked.data.modelId}", and the adapter requests "${configuration.model}".`,
       sent: false,
     });
   }
   return Object.freeze({
-    providerId: JEV_PROVIDER,
+    providerId: provider,
     modelId: checked.data.modelId,
     version: checked.data.version,
     thresholds: Object.freeze({ ...checked.data.thresholds }),

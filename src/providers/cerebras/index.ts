@@ -44,12 +44,20 @@ export { CerebrasConfigurationSchema, MEASURED_CEREBRAS_CONFIGURATION, type Cere
  */
 export type CerebrasTransport = (endpoint: string, init: RequestInit) => Promise<Response>;
 
-export interface CerebrasOptions {
+export interface CerebrasOptions extends ChatCompletionsOptions {
   /**
    * The key of the account of the provider. The adapter sends it in the header `authorization` and states it nowhere
    * else.
    */
   readonly apiKey: string;
+}
+
+/**
+ * The options of a model on a server of the chat completions protocol. A server on this machine can need no key:
+ * without `apiKey`, a request has no header `authorization`.
+ */
+export interface ChatCompletionsOptions {
+  readonly apiKey?: string;
   /** Without it, the adapter uses `MEASURED_CEREBRAS_CONFIGURATION`. */
   readonly configuration?: CerebrasConfiguration;
   /** The attempt ledger. Without it, the adapter has its own ledger, which a restart loses. */
@@ -69,17 +77,17 @@ export interface CerebrasOptions {
  * `qwen-3.8-27b`. `complete` is the same calls for each role of the table of limits, for a caller that needs one.
  * `streamText` is the call of a report writer (spec.md §5.3).
  */
-export interface CerebrasResearchModel extends ResearchModel, GenerationModel, TextModel {
-  readonly provider: 'cerebras';
+export type CerebrasResearchModel = ChatCompletionsResearchModel<'cerebras'>;
+
+/** A research model on a server of the chat completions protocol. `P` is the name of its adapter. */
+export interface ChatCompletionsResearchModel<P extends string> extends ResearchModel, GenerationModel, TextModel {
+  readonly provider: P;
   /** The model that answers, for example `qwen-3.8-27b`. */
   readonly model: string;
   readonly ledger: ProviderAttemptLedger;
 }
 
-const PROVIDER = 'cerebras';
-const CONFIGURE_SITE = { provider: PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
 const EVENT_STREAM = 'text/event-stream';
-const TEXT_SITE = { provider: PROVIDER, operation: 'synthesize' } as const satisfies ProviderCallSite;
 
 /**
  * The messages of an error and of the errors that it names as their cause. The caller of the ledger keeps only the
@@ -105,7 +113,24 @@ function describe(cause: unknown): string {
  * not retry: the scheduler decides on a new attempt (spec.md §7.2).
  */
 export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasResearchModel {
-  const key = safeParseContract(ApiKeySchema, options.apiKey);
+  return createChatCompletionsModel('cerebras', 'Cerebras', options, true);
+}
+
+/**
+ * Makes a research model on a server of the chat completions protocol, with the rules of `createCerebrasResearchModel`.
+ * `provider` is the name of the adapter for the attempt ledger and for errors, and `label` names the adapter in a
+ * message. When `keyRequired` is `false`, a model without `apiKey` sends no header `authorization`.
+ */
+export function createChatCompletionsModel<P extends string>(
+  provider: P,
+  label: string,
+  options: ChatCompletionsOptions,
+  keyRequired: boolean,
+): ChatCompletionsResearchModel<P> {
+  const PROVIDER = provider;
+  const CONFIGURE_SITE = { provider: PROVIDER, operation: 'configure' } as const satisfies ProviderCallSite;
+  const TEXT_SITE = { provider: PROVIDER, operation: 'synthesize' } as const satisfies ProviderCallSite;
+  const key = !keyRequired && options.apiKey === undefined ? { success: true as const, data: '' } : safeParseContract(ApiKeySchema, options.apiKey);
   if (!key.success) {
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
@@ -119,7 +144,7 @@ export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasR
     throw new ProviderError('adapter_error', {
       ...CONFIGURE_SITE,
       detail: 'options.configuration',
-      message: `The configuration of the Cerebras adapter is not valid: ${checked.error.message}`,
+      message: `The configuration of the ${label} adapter is not valid: ${checked.error.message}`,
       sent: false,
       cause: checked.error,
     });
@@ -131,7 +156,7 @@ export function createCerebrasResearchModel(options: CerebrasOptions): CerebrasR
   const now = options.now ?? ((): number => Date.now());
   const caller = createProviderCaller({ ledger, now });
   const transport: CerebrasTransport = options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init));
-  const requestHeaders = { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
+  const requestHeaders: Record<string, string> = apiKey === '' ? { 'content-type': 'application/json' } : { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
 
   /** A call that reached no answer: the adapter could not connect, or the connection ended before the answer. */
   function unreachable(site: ProviderCallSite, cause: unknown): ProviderError {

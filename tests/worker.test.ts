@@ -899,7 +899,12 @@ describe('the keys and the settings of the worker pools', () => {
       branchConcurrency: 'WORKER_BRANCH_CONCURRENCY',
       researchModel: 'RESEARCH_MODEL',
       researchProvider: 'RESEARCH_PROVIDER',
+      researchBaseUrl: 'RESEARCH_BASE_URL',
+      inferenceProfile: 'INFERENCE_PROFILE',
       decisionProvider: 'DECISION_PROVIDER',
+      decisionBaseUrl: 'DECISION_BASE_URL',
+      localRuntimeLimit: 'LOCAL_RUNTIME_MAX_INFLIGHT',
+      callBudget: 'WORKER_CALL_BUDGET_MS',
       decisionModel: 'DECISION_MODEL',
       decisionApiKey: 'TYPESAFE_API_KEY',
     });
@@ -1231,7 +1236,7 @@ describe('the composition root of the worker process', () => {
       for (const name of ['structured-decisions', 'unknown-decisions']) {
         const error = await errorOf(() => startApi({ databaseUrl: database.url, variables: { DECISION_PROVIDER: name }, port: 0, log: captureLog().log }));
         expect(error).toBeInstanceOf(ApiStartError);
-        expect((error as Error).message).toBe(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" only.`);
+        expect((error as Error).message).toBe(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" and "systemone" only.`);
       }
     } finally {
       await api.close();
@@ -1248,11 +1253,11 @@ describe('the composition root of the worker process', () => {
         expect(error).toMatchObject({ code: 'adapter_error', provider: 'jev', operation: 'configure', detail: 'TYPESAFE_API_KEY', sent: false });
         expect(error.message).not.toContain('bad key');
       }
-      // `structured-decisions` is the local adapter that T066 makes. The worker makes `jev` only.
+      // `structured-decisions` is the protocol of vLLM structured decision models, which no adapter of the worker speaks.
       for (const mode of ['live', 'fixture'] as const) {
         const error = await errorOf<ProviderError>(() => startInProcess({ mode, providers: { decisionProvider: 'structured-decisions', fetch: network.fetch } }));
         expect(error).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'DECISION_PROVIDER', sent: false });
-        expect(error.message).toBe('DECISION_PROVIDER is "structured-decisions". The worker makes only "jev".');
+        expect(error.message).toBe('DECISION_PROVIDER is "structured-decisions". The worker makes only "jev" and "systemone".');
       }
       expect(pool).not.toHaveBeenCalled();
       expect(network.seen).toEqual([]);

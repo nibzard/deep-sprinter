@@ -271,6 +271,7 @@ export * from './exa';
 export * from './fixture';
 export * from './generation';
 export * from './jev';
+export * from './local';
 export * from './local-corpus';
 export * from './parallel';
 export * from './requests';

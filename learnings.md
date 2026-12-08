@@ -69,6 +69,11 @@ Typecheck, 2026-11-29 (T094):
 ### Local inference
 
 - Keep generation and decisions independently configurable. A local inference profile keeps decisions, generation, verification and fallback on local endpoints. Retrieval uses its own adapter. [Local inference research](/notes/deep-sprinter-local-inference.md)
+- 2026-12-08, Splash 1.7.8 with `mlx-community/Qwen4-35B-A3B-4bit` on an Apple M5 Pro (48 GB), port 8123, `--served-model-name jev-latest --max-concurrent-requests 2`. One process serves `/v1/chat/completions` and `/v1/systemone`.
+- Splash speaks the System One protocol of Jev without a difference that the adapter sees. The recorded requests of the Jev fixtures got the same envelope, the same answer types and 422 answers with the same locations (`body.state`, `body.questions.label.criteria`). An answer took 0.18 to 0.95 s with no other request, and 3 to 10 s behind generation requests. Splash states `model` as the name that the request names, and it answers 422 to a model that it does not serve. Output tokens are 0.
+- The Cerebras adapter works on Splash without a change: the strict JSON schema, `reasoning_effort`, `max_completion_tokens`, the stream and the usage with reasoning and cache tokens. Splash also states `metrics.request_latency.queue_to_start_ms` in the usage chunk. No adapter reads it yet.
+- `src/providers/local` makes the two local adapters on the code of the Cerebras and Jev adapters, with the names `openai-compatible` and `systemone`, no key, prices of 0, timeouts of 300 s and 45 s, and one in-flight gate per origin. The calibration of `systemone` has the uncalibrated thresholds of Jev for the served model.
+- Qwen4 numbered a required question one past the end of the list in 3 of 3 first plan attempts (`branches[n].requiredQuestions[m]` is the count of the questions). The repair passed in 2 of 3. A plan took 8 to 30 s. Compare the plan quality in T068.
 
 ### Upstream inventory
 

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
+import { OPENAI_COMPATIBLE_PROVIDER, SYSTEMONE_PROVIDER, localDecisionCalibrationOf } from '../providers/local/index';
+import type { CalibrationSettings } from '../research/runs/index';
 import { RESEARCH_MODE_PRESETS, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
 import { capabilitiesOf, type DeploymentConfiguration } from '../service/index';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
@@ -112,21 +114,49 @@ function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
 }
 
 /**
- * The decision adapter of the deployment (spec.md §15): `DECISION_PROVIDER`. The API makes no decision, but it seals
- * the calibration of that adapter into each new run, and the worker gives the sealed calibration to the adapter. This
- * build knows `jev` only. A value that no adapter knows stops the start, and the message names the value, as it stops
- * the worker. The local adapter `structured-decisions` is the work of T066.
+ * The calibration of the decision adapter of the deployment (spec.md §15): `DECISION_PROVIDER` and `DECISION_MODEL`.
+ * The API makes no decision, but it seals the calibration of that adapter into each new run, and the worker gives the
+ * sealed calibration to the adapter. A value that no adapter knows stops the start, and the message names the value,
+ * as it stops the worker. The local adapter `systemone` has no default model, so it needs `DECISION_MODEL`.
  */
-function checkDecisionProvider(environment: DeploymentEnvironment): void {
+function calibrationOf(environment: DeploymentEnvironment): CalibrationSettings {
   const name = valueOf(environment, 'DECISION_PROVIDER');
-  if (name !== undefined && name !== JEV_PROVIDER) throw new ApiStartError(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" only.`);
+  if (name === undefined || name === JEV_PROVIDER) return jevCalibrationOf(decisionModelOf(environment));
+  if (name !== SYSTEMONE_PROVIDER) {
+    throw new ApiStartError(`DECISION_PROVIDER is "${name}". This build seals the calibration of "${JEV_PROVIDER}" and "${SYSTEMONE_PROVIDER}" only.`);
+  }
+  const model = selectedJevModel(valueOf(environment, 'DECISION_MODEL'));
+  if (model === undefined) throw new ApiStartError(`DECISION_MODEL is not set. DECISION_PROVIDER "${SYSTEMONE_PROVIDER}" needs the name of the model that its server serves.`);
+  return localDecisionCalibrationOf(model);
+}
+
+/**
+ * `INFERENCE_PROFILE` (spec.md §5.4): `hosted`, or `local`. The profile `local` needs the local research adapter and
+ * the local decision adapter, as the worker does. It offers no frontier writer, because each frontier writer of this
+ * build is hosted: a `FRONTIER_MODEL` in that profile stops the start.
+ */
+function checkInferenceProfile(environment: DeploymentEnvironment, frontier: ModelSelection | null): void {
+  const profile = valueOf(environment, 'INFERENCE_PROFILE');
+  if (profile === undefined || profile === 'hosted') return;
+  if (profile !== 'local') throw new ApiStartError(`INFERENCE_PROFILE is "${profile}". The API knows only "hosted" and "local".`);
+  const research = valueOf(environment, 'RESEARCH_PROVIDER') ?? 'cerebras';
+  const decisions = valueOf(environment, 'DECISION_PROVIDER') ?? JEV_PROVIDER;
+  if (research !== OPENAI_COMPATIBLE_PROVIDER || decisions !== SYSTEMONE_PROVIDER) {
+    throw new ApiStartError(
+      `INFERENCE_PROFILE is "local", and RESEARCH_PROVIDER is "${research}" and DECISION_PROVIDER is "${decisions}". The local profile needs RESEARCH_PROVIDER "${OPENAI_COMPATIBLE_PROVIDER}" and DECISION_PROVIDER "${SYSTEMONE_PROVIDER}".`,
+    );
+  }
+  if (frontier !== null) {
+    throw new ApiStartError(`INFERENCE_PROFILE is "local", and FRONTIER_MODEL names the hosted writer "${frontier.model}". Remove FRONTIER_MODEL: the local profile offers the default writer only.`);
+  }
 }
 
 /**
  * The configuration of the deployment for research runs (spec.md §2.4, §5.3, §15), as the API reads it from its
  * variables. The service seals it into each new run. An entry point calls this before it opens a connection.
  *
- * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`). The worker
+ * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`, or
+ * `localDecisionCalibrationOf` for `systemone`). The worker
  * makes the same calibration from the same variables, so a run that the API admits gets the decision provider of a
  * worker of the same deployment without an error of the adapter (T109).
  */
@@ -136,12 +166,12 @@ export function deploymentConfiguration(environment: DeploymentEnvironment): Dep
     model: labelOf(environment, 'RESEARCH_MODEL', 'qwen-3.8-27b'),
   };
   const frontier = frontierOf(environment);
-  checkDecisionProvider(environment);
+  checkInferenceProfile(environment, frontier);
   return {
     writerModes: frontier === null ? ['default'] : ['default', 'sota'],
     research,
     frontier,
-    calibration: jevCalibrationOf(decisionModelOf(environment)),
+    calibration: calibrationOf(environment),
     ceilings: { fast: ceilingsOf(environment, 'fast'), deep: ceilingsOf(environment, 'deep') },
   };
 }

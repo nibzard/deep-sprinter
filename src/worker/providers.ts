@@ -11,11 +11,19 @@ import {
   MEASURED_JEV_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
+  OPENAI_COMPATIBLE_PROVIDER,
+  SYSTEMONE_PROVIDER,
   createCerebrasResearchModel,
   createExaSearchProvider,
   createFixtureProviders,
   createJevDecisionProvider,
   createLocalCorpusSearchProvider,
+  createLocalDecisionProvider,
+  createLocalGenerationModel,
+  createRuntimeGate,
+  localDecisionCalibrationOf,
+  localDecisionConfigurationOf,
+  localGenerationConfigurationOf,
   createParallelSearchProvider,
   createRetrievalPolicy,
   jevCalibrationOf,
@@ -34,6 +42,7 @@ import {
   type ResearchFallback,
   type RetrievalConfiguration,
   type RetrievalPolicy,
+  type RuntimeGate,
   type TextModel,
   usageTotalsOf,
 } from '../providers/index';
@@ -85,20 +94,83 @@ function requiredKey(
   return value;
 }
 
+/** The decision adapters that the worker makes: the hosted Jev, and a local server of the System One protocol. */
+export type DecisionProviderName = typeof JEV | typeof SYSTEMONE_PROVIDER;
+/** The research adapters that the worker makes: the hosted Cerebras, and a local OpenAI-compatible server. */
+export type ResearchProviderName = 'cerebras' | typeof OPENAI_COMPATIBLE_PROVIDER;
+/** `hosted`: each adapter can be hosted or local. `local`: the worker refuses each hosted model adapter (spec.md §5.4). */
+export type InferenceProfile = 'hosted' | 'local';
+
 /**
- * `DECISION_PROVIDER` selects the adapter of the decisions. The worker makes `jev`, the hosted adapter. A value that no
- * adapter knows stops the process before it reads a task, and the message names the value. An empty value selects `jev`.
- * The local adapter `structured-decisions` is the work of T066.
+ * `DECISION_PROVIDER` selects the adapter of the decisions: `jev`, the hosted adapter, or `systemone`, a local server
+ * of the same protocol. A value that no adapter knows stops the process before it reads a task, and the message names
+ * the value. An empty value selects `jev`.
  */
-function decisionProviderOf(value: string | undefined): typeof JEV {
+export function decisionProviderOf(value: string | undefined): DecisionProviderName {
   const name = value?.trim();
   if (name === undefined || name === '' || name === JEV) return JEV;
+  if (name === SYSTEMONE_PROVIDER) return SYSTEMONE_PROVIDER;
   throw new ProviderError('adapter_error', {
     ...CONFIGURE_SITE,
     detail: 'DECISION_PROVIDER',
     sent: false,
-    message: `DECISION_PROVIDER is "${name}". The worker makes only "jev".`,
+    message: `DECISION_PROVIDER is "${name}". The worker makes only "${JEV}" and "${SYSTEMONE_PROVIDER}".`,
   });
+}
+
+/** `RESEARCH_PROVIDER` selects the research adapter. An empty value selects `cerebras`. */
+export function researchProviderOf(value: string | undefined): ResearchProviderName {
+  const name = value?.trim();
+  if (name === undefined || name === '' || name === 'cerebras') return 'cerebras';
+  if (name === OPENAI_COMPATIBLE_PROVIDER) return OPENAI_COMPATIBLE_PROVIDER;
+  throw new ProviderError('adapter_error', {
+    ...CONFIGURE_SITE,
+    detail: 'RESEARCH_PROVIDER',
+    sent: false,
+    message: `RESEARCH_PROVIDER is "${name}". The worker makes only "cerebras" and "${OPENAI_COMPATIBLE_PROVIDER}".`,
+  });
+}
+
+/**
+ * `INFERENCE_PROFILE`. An empty value selects `hosted`. The profile `local` refuses a hosted research adapter and a
+ * hosted decision adapter, so no fallback, writer or judge of the process can call a hosted model.
+ */
+export function inferenceProfileOf(value: string | undefined, research: ResearchProviderName, decisions: DecisionProviderName): InferenceProfile {
+  const name = value?.trim();
+  if (name === undefined || name === '' || name === 'hosted') return 'hosted';
+  if (name !== 'local') {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'INFERENCE_PROFILE',
+      sent: false,
+      message: `INFERENCE_PROFILE is "${name}". The worker knows only "hosted" and "local".`,
+    });
+  }
+  const hosted = [
+    ...(research === OPENAI_COMPATIBLE_PROVIDER ? [] : [`RESEARCH_PROVIDER "${research}"`]),
+    ...(decisions === SYSTEMONE_PROVIDER ? [] : [`DECISION_PROVIDER "${decisions}"`]),
+  ];
+  if (hosted.length > 0) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'INFERENCE_PROFILE',
+      sent: false,
+      message: `INFERENCE_PROFILE is "local", and ${hosted.join(' and ')} is hosted. The local profile needs RESEARCH_PROVIDER "${OPENAI_COMPATIBLE_PROVIDER}" and DECISION_PROVIDER "${SYSTEMONE_PROVIDER}".`,
+    });
+  }
+  return 'local';
+}
+
+/** The default of `LOCAL_RUNTIME_MAX_INFLIGHT`: the `--max-concurrent-requests 2` of the Splash server of 2026-12-08. */
+export const LOCAL_RUNTIME_MAX_INFLIGHT = 2;
+
+/** The origin of a base address, which names its runtime. A base address that is not a URL is its own runtime. */
+function runtimeOf(baseUrl: string | undefined): string {
+  try {
+    return new URL(baseUrl ?? '').origin;
+  } catch {
+    return baseUrl ?? '';
+  }
 }
 
 export interface WorkerProviderOptions {
@@ -118,11 +190,22 @@ export interface WorkerProviderOptions {
    * Without a value the worker makes no adapter of Exa, and Parallel serves each purpose of a query.
    */
   readonly exaApiKey?: string;
-  /** `RESEARCH_PROVIDER`. The worker makes only `cerebras`. */
+  /** `RESEARCH_PROVIDER`: `cerebras` or `openai-compatible`. Without a value the worker makes `cerebras`. */
   readonly researchProvider?: string;
+  /** `INFERENCE_PROFILE`: `hosted` or `local`. Without a value the profile is `hosted`. */
+  readonly inferenceProfile?: string;
+  /** `RESEARCH_BASE_URL`: the base address of the `openai-compatible` server, for example `http://127.0.0.1:8123/v1`. */
+  readonly researchBaseUrl?: string;
+  /** `DECISION_BASE_URL`: the base address of the `systemone` server, for example `http://127.0.0.1:8123/v1`. */
+  readonly decisionBaseUrl?: string;
+  /**
+   * `LOCAL_RUNTIME_MAX_INFLIGHT`: the most requests that the process sends at the same time to one local runtime.
+   * The two local adapters share one gate when their base addresses have the same origin. Without a value: 2.
+   */
+  readonly localRuntimeLimit?: number;
   /** `RESEARCH_MODEL`. A value that differs from the model of the measured configuration replaces that model. */
   readonly researchModel?: string;
-  /** `DECISION_PROVIDER`. Without a value the worker makes `jev`, and it makes no other decision provider. */
+  /** `DECISION_PROVIDER`: `jev` or `systemone`. Without a value the worker makes `jev`. */
   readonly decisionProvider?: string;
   /** `DECISION_MODEL` (live mode). A value replaces the model of the configuration of the decision adapter. */
   readonly decisionModel?: string;
@@ -264,7 +347,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const budget = 'reserveSearch' in ledger ? searchBudgetOf(ledger, options) : { reserve: () => randomUUID() };
   // The two blocks are independent: the budget is for the adapters of the search, and this check is for the adapter of
   // the decisions.
-  decisionProviderOf(options.decisionProvider);
+  const decisionProvider = decisionProviderOf(options.decisionProvider);
   const fetch = options.fetch === undefined ? {} : { fetch: options.fetch };
   if (mode === 'fixture') {
     // The fixture mode answers with stored test data. The adapter refuses the environment `production` by itself.
@@ -295,20 +378,32 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       writerPolicy: textPolicy ?? OPERATIONS_CONFIGURATION,
     };
   }
-  if (options.researchProvider !== undefined && options.researchProvider.trim() !== '' && options.researchProvider.trim() !== 'cerebras') {
-    throw new ProviderError('adapter_error', {
-      ...CONFIGURE_SITE,
-      detail: 'RESEARCH_PROVIDER',
-      sent: false,
-      message: `RESEARCH_PROVIDER is "${options.researchProvider}". The worker makes only "cerebras".`,
-    });
-  }
+  const researchProvider = researchProviderOf(options.researchProvider);
+  inferenceProfileOf(options.inferenceProfile, researchProvider, decisionProvider);
+  // The local adapters of one runtime share one gate: generation and decisions on one accelerator count together.
+  const gates = new Map<string, RuntimeGate>();
+  const gateOf = (baseUrl: string | undefined): RuntimeGate => {
+    const runtime = runtimeOf(baseUrl);
+    const known = gates.get(runtime);
+    if (known !== undefined) return known;
+    const made = createRuntimeGate(options.localRuntimeLimit ?? LOCAL_RUNTIME_MAX_INFLIGHT);
+    gates.set(runtime, made);
+    return made;
+  };
   const measured = MEASURED_CEREBRAS_CONFIGURATION;
   const model = options.researchModel?.trim();
   // Without a configuration the adapter uses the measured configuration.
   const configuration: CerebrasConfiguration | undefined =
     model === undefined || model === '' || model === measured.model ? undefined : { ...measured, model };
-  const research = createCerebrasResearchModel({ apiKey: requiredKey(options.researchApiKey, 'CEREBRAS_API_KEY', 'cerebras'), ...(configuration === undefined ? {} : { configuration }), ledger, now, ...fetch });
+  const research =
+    researchProvider === OPENAI_COMPATIBLE_PROVIDER
+      ? createLocalGenerationModel(localGenerationConfigurationOf(options.researchBaseUrl, options.researchModel), {
+          ledger,
+          now,
+          gate: gateOf(options.researchBaseUrl),
+          ...fetch,
+        })
+      : createCerebrasResearchModel({ apiKey: requiredKey(options.researchApiKey, 'CEREBRAS_API_KEY', 'cerebras'), ...(configuration === undefined ? {} : { configuration }), ledger, now, ...fetch });
   const search = createParallelSearchProvider({
     apiKey: requiredKey(options.searchApiKey, 'PARALLEL_API_KEY', 'parallel'),
     configuration: options.parallelConfiguration ?? DOCUMENTED_PARALLEL_CONFIGURATION,
@@ -332,9 +427,16 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   // `DECISION_MODEL` replaces the model of the request. The model of the request decides the calibration that the
   // process seals into its runs.
   const decisionModel = selectedJevModel(options.decisionModel);
-  const jevConfiguration: JevConfiguration | undefined =
-    decisionModel === undefined ? options.jevConfiguration : { ...(options.jevConfiguration ?? MEASURED_JEV_CONFIGURATION), model: decisionModel };
-  const decisionApiKey = requiredKey(options.decisionApiKey, 'TYPESAFE_API_KEY', JEV);
+  const local = decisionProvider === SYSTEMONE_PROVIDER;
+  // The local adapter has the configuration of its server. Its errors stop the start, as a missing key does.
+  const jevConfiguration: JevConfiguration | undefined = local
+    ? localDecisionConfigurationOf(options.decisionBaseUrl, options.decisionModel)
+    : decisionModel === undefined
+      ? options.jevConfiguration
+      : { ...(options.jevConfiguration ?? MEASURED_JEV_CONFIGURATION), model: decisionModel };
+  // A local server needs no key.
+  const decisionApiKey = local ? '' : requiredKey(options.decisionApiKey, 'TYPESAFE_API_KEY', JEV);
+  const decisionGate = local ? gateOf(options.decisionBaseUrl) : undefined;
   // The fallback makes no reservation of its own. The hook of the caller reserves a call, and without the hook the
   // budget of the process admits none: the fallback then uses its rules only.
   const reserve: ResearchFallback['reserve'] = options.reserveDecisionFallback ?? ((): undefined => undefined);
@@ -343,7 +445,10 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     for (const [sealed, known] of byCalibration) {
       if (isDeepStrictEqual(sealed, calibration)) return known;
     }
-    const primary = createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(jevConfiguration === undefined ? {} : { configuration: jevConfiguration }), calibration, ...fetch });
+    const primary =
+      local && jevConfiguration !== undefined
+        ? createLocalDecisionProvider(jevConfiguration, calibration, { ledger, now, ...(decisionGate === undefined ? {} : { gate: decisionGate }), ...fetch })
+        : createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(jevConfiguration === undefined ? {} : { configuration: jevConfiguration }), calibration, ...fetch });
     const made = withDecisionFallback({
       primary,
       research: { model: research, reserve },
@@ -357,7 +462,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
   // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
   const textModels = options.textModels ?? {};
-  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model, jevCalibrationOf(jevConfiguration?.model));
+  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model, local && jevConfiguration !== undefined ? localDecisionCalibrationOf(jevConfiguration.model) : jevCalibrationOf(jevConfiguration?.model));
   const writers = reportWritersOf(policy, {
     research: textModels.research ?? research,
     ...(textModels.frontier === undefined ? {} : { frontier: textModels.frontier }),
