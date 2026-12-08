@@ -14,8 +14,11 @@ import {
   CreateRunPayloadSchema,
 } from '../src/service/validation/schemas';
 import {
+  ANTHROPIC_MODEL_PRICES,
   PLAN_CAPS,
   defaultWriterCostUsd,
+  frontierModelPrices,
+  frontierWriterCostUsd,
   RESEARCH_MODEL_PRICES,
   RESEARCH_MODE_PRESETS,
   RUN_STOP_REASONS,
@@ -56,6 +59,7 @@ import {
 } from '../src/research/runs/index';
 import { PROVIDER_LIMITS, WRITER_BUDGETS, WRITER_CONTEXT_TOKENS, WRITER_SYSTEM, writerTask } from '../src/providers/index';
 import { MEASURED_CEREBRAS_CONFIGURATION, promptTokensOf, reservationOf } from '../src/providers/cerebras/contract';
+import { promptTokensOf as anthropicPromptTokensOf, reservationOf as anthropicReservationOf } from '../src/providers/anthropic/contract';
 import { MAX_CLAIMS } from '../src/providers/generation/prompts';
 import { capabilitiesFixture } from './fixtures/contracts';
 
@@ -1226,6 +1230,106 @@ describe('limits: acceptance 3 and acceptance 4', () => {
       path: 'harness.researchDeadlineMs',
       minimum: 3_000,
     });
+  });
+});
+
+describe('the reserve of the sota writer on a model whose price the build knows', () => {
+  const SONNET = { provider: 'anthropic', model: 'claude-sonnet-5-5' };
+  const OPUS = { provider: 'anthropic', model: 'claude-opus-5-5' };
+  const sotaRequest = (mode: ResearchMode): RunRequestInput =>
+    request({ depth: mapResearchModeToDepth(mode), harness: { type: 'massively_parallel', reportWriterMode: 'sota' } });
+  // The ceiling of the cost of Fast does not cover Opus 5.5, so the deployment raises it.
+  const RAISED = { fast: { maxCostUsd: 0.6 } };
+
+  test('the reserve is the reservation of the call of the writer at the prices of the model, and it sets the least limit of cost', () => {
+    // [the mode, the model, the reserve of the writer, the least limit of cost]
+    // Fast reserves ceil((15,000 + 4,000) x 1.5) = 28,500 input tokens and 12,288 output tokens. Deep reserves
+    // ceil((50,000 + 4,000) x 1.5) = 81,000 input tokens.
+    //   Sonnet 5.5 at $2 and $10 for a million tokens: Fast 57,000 + 122,880 = 179,880 micro-USD, Deep 162,000 +
+    //   122,880 = 284,880 micro-USD.
+    //   Opus 5.5 at $4 and $20 for a million tokens: Fast 114,000 + 245,760 = 359,760 micro-USD, Deep 324,000 +
+    //   245,760 = 569,760 micro-USD.
+    // The least limit of cost adds the minimum of the research ($0.01) and the reserve of the verification (Fast
+    // $0.018, Deep $0.036).
+    const cases = [
+      ['fast', SONNET, 0.180, 0.208],
+      ['fast', OPUS, 0.360, 0.388],
+      ['deep', SONNET, 0.285, 0.331],
+      ['deep', OPUS, 0.570, 0.616],
+    ] as const;
+    for (const [mode, frontier, reserve, least] of cases) {
+      const run = admit(sotaRequest(mode), policy({ frontier, ceilings: RAISED }));
+      expect([run.configuration.writer, finalizationReserveOf(run).writerCostUsd], `${mode} ${frontier.model}`).toEqual([{ mode: 'sota', provider: 'anthropic', model: frontier.model }, reserve]);
+      expect(minimumLimits(RESEARCH_MODE_PRESETS[mode], 'sota', frontier), `${mode} ${frontier.model}`).toEqual({ maxCostUsd: least, maxWallClockMs: RESEARCH_MODE_PRESETS[mode].minimumResearchMs + RESEARCH_MODE_PRESETS[mode].tuning.synthesisVerificationMs });
+      expect(frontierWriterCostUsd(tuningOf(run), ANTHROPIC_MODEL_PRICES[frontier.model]), `${mode} ${frontier.model}`).toBe(reserve);
+    }
+    // A model whose price the build does not know keeps the estimate of the preset.
+    expect(frontierModelPrices(FRONTIER)).toBeUndefined();
+    expect(finalizationReserveOf(admit(sotaRequest('fast'))).writerCostUsd).toBe(RESEARCH_MODE_PRESETS.fast.sotaCostUsd);
+    // The table has the price of each model of its keys.
+    for (const [model, prices] of Object.entries(ANTHROPIC_MODEL_PRICES)) {
+      expect(Object.isFrozen(prices), model).toBe(true);
+      expect(frontierModelPrices({ provider: 'anthropic', model }), model).toBe(prices);
+    }
+  });
+
+  test('the README states the prices of each model of the table and the least limit of cost of each mode', () => {
+    const readme = readFileSync(resolve(import.meta.dir, '..', 'README.md'), 'utf8');
+    // A row of the table names one or more models, its two prices for a million tokens, and the least limit of Fast and of Deep.
+    const rows = readme.split('\n').filter((line) => line.startsWith('| `claude-'));
+    const stated = rows.flatMap((row) => {
+      const [models, input, output, fast, deep] = row.split('|').slice(1, -1).map((cell) => cell.trim());
+      return (models?.match(/`[^`]+`/g) ?? []).map((name) => ({ model: name.slice(1, -1), input: Number(input?.slice(1)), output: Number(output?.slice(1)), fast: Number(fast?.slice(1)), deep: Number(deep?.slice(1)) }));
+    });
+    expect(stated.map(({ model }) => model).sort()).toEqual(Object.keys(ANTHROPIC_MODEL_PRICES).sort());
+    for (const { model, input, output, fast, deep } of stated) {
+      const frontier = { provider: 'anthropic', model };
+      expect(ANTHROPIC_MODEL_PRICES[model], model).toEqual({ input: Math.round(input * 1_000_000), output: Math.round(output * 1_000_000) });
+      expect([minimumLimits(RESEARCH_MODE_PRESETS.fast, 'sota', frontier).maxCostUsd, minimumLimits(RESEARCH_MODE_PRESETS.deep, 'sota', frontier).maxCostUsd], model).toEqual([fast, deep]);
+    }
+    // With the cost limits of the presets, Fast admits the models of the table up to Sonnet 4.6, and Deep admits each one.
+    const admitted = (mode: ResearchMode, model: string) => minimumLimits(RESEARCH_MODE_PRESETS[mode], 'sota', { provider: 'anthropic', model }).maxCostUsd <= RESEARCH_MODE_PRESETS[mode].maxCostUsd;
+    expect(stated.filter(({ model }) => admitted('fast', model)).map(({ model }) => model).sort()).toEqual(['claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-sonnet-5-5']);
+    expect(stated.every(({ model }) => admitted('deep', model))).toBe(true);
+  });
+
+  test('the reserve covers the reservation that the adapter of Anthropic makes for a request whose evidence fills the budget of its context', () => {
+    for (const mode of MODES) {
+      for (const [model, prices] of Object.entries(ANTHROPIC_MODEL_PRICES)) {
+        const { tuning } = RESEARCH_MODE_PRESETS[mode];
+        // The context of a writer counts one token for three characters. The estimate of the adapter of Anthropic counts
+        // one token for two ASCII characters, so the adapter reserves more input tokens than the context counts.
+        const messages = [
+          { role: 'system' as const, content: WRITER_SYSTEM },
+          { role: 'user' as const, content: `${'x'.repeat(tuning.writerContextBudget * 3)}\n${writerTask(mode)}` },
+        ];
+        const reservation = anthropicReservationOf(anthropicPromptTokensOf(messages), WRITER_BUDGETS[mode].maxCompletionTokens, prices);
+        // A run seals the same reserve (`finalizationReserveOf`).
+        expect(frontierWriterCostUsd(tuning, prices) * 1_000_000, `${mode} ${model}`).toBeGreaterThanOrEqual(reservation.costMicroUsd);
+      }
+    }
+  });
+
+  test('the reserve grows with the budgets of the writer, and the least limit of cost grows with it', () => {
+    const tuned = policy({ frontier: SONNET, ceilings: RAISED, tuning: { fast: { writerContextBudget: 30_000, writerCompletionBudget: 24_576 } } });
+    const plain = admit(sotaRequest('fast'), policy({ frontier: SONNET, ceilings: RAISED }));
+    const wider = admit(sotaRequest('fast'), tuned);
+    expect(finalizationReserveOf(wider).writerCostUsd).toBeGreaterThan(finalizationReserveOf(plain).writerCostUsd);
+    expect(finalizationReserveOf(wider).writerCostUsd).toBe(frontierWriterCostUsd(tuningOf(wider), ANTHROPIC_MODEL_PRICES[SONNET.model]));
+    expect(minimumLimits(resolvePreset(tuned, 'fast'), 'sota', SONNET).maxCostUsd).toBeGreaterThan(minimumLimits(RESEARCH_MODE_PRESETS.fast, 'sota', SONNET).maxCostUsd);
+  });
+
+  test('a Fast run with Opus 5.5 as its sota writer needs a cost limit above the ceiling of the preset', () => {
+    // The least limit of Fast with Opus 5.5 is above the ceiling of the preset, so the deployment must raise the ceiling.
+    expect(rejectionOf(sotaRequest('fast'), policy({ frontier: OPUS }))).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.388 });
+    const raised = policy({ frontier: OPUS, ceilings: { fast: { maxCostUsd: 0.6 } } });
+    expect(admit(sotaRequest('fast'), raised).configuration.limits.maxCostUsd).toBe(0.6);
+    expect(rejectionOf(sotaRequest('fast'), policy({ frontier: OPUS, ceilings: { fast: { maxCostUsd: 0.387 } } }))).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxCostUsd', minimum: 0.388 });
+    // The ceiling of Deep admits the model.
+    expect(admit(sotaRequest('deep'), policy({ frontier: OPUS })).configuration.limits.maxCostUsd).toBe(RESEARCH_MODE_PRESETS.deep.maxCostUsd);
+    // A request that states its own cost limit states one at or above the least limit.
+    const stated = (maxCostUsd: number) => request({ depth: 'quick', harness: harness({ reportWriterMode: 'sota', maxCostUsd }) });
+    expect(admit(stated(0.388), policy({ frontier: OPUS, ceilings: { fast: { maxCostUsd: 0.6 } } })).configuration.limits.maxCostUsd).toBe(0.388);
   });
 });
 

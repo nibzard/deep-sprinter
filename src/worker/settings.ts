@@ -212,6 +212,12 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   researchModel: 'RESEARCH_MODEL',
   /** The name of the research provider of the live mode: `cerebras` or `openai-compatible`. */
   researchProvider: 'RESEARCH_PROVIDER',
+  /** The provider of the `sota` report writer: `anthropic`. */
+  frontierProvider: 'FRONTIER_PROVIDER',
+  /** The model of the `sota` report writer. The placeholder of `.env.example` and an empty value configure no frontier writer. */
+  frontierModel: 'FRONTIER_MODEL',
+  /** The key of the frontier writer: the key of the provider `anthropic`. */
+  frontierApiKey: 'ANTHROPIC_API_KEY',
   /** The base address of the `openai-compatible` server, for example `http://127.0.0.1:8123/v1`. */
   researchBaseUrl: 'RESEARCH_BASE_URL',
   /** `hosted` or `local`. The profile `local` refuses each hosted model adapter. */

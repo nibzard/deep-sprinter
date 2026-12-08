@@ -184,7 +184,7 @@ function admit(
   }
 
   const preset: ModePreset = resolvePreset(policy, mode);
-  const minimum = minimumLimits(preset, writerMode);
+  const minimum = minimumLimits(preset, writerMode, writer);
 
   const maxCostUsd = Math.min(preset.maxCostUsd, requested.maxCostUsd ?? Infinity);
   if (microUsd(maxCostUsd) < microUsd(minimum.maxCostUsd)) {

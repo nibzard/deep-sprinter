@@ -61,7 +61,11 @@ export interface ModePreset extends PresetLimits {
   readonly minimumResearchMs: number;
   /** Least spend for that research. */
   readonly minimumResearchCostUsd: number;
-  /** Estimated charge of one synthesis with the `sota` writer. The charge of the `default` writer is `defaultWriterCostUsd` of `tuning`. */
+  /**
+   * The reserve for one synthesis with the `sota` writer on a frontier model whose price this build does not know. A
+   * model of `ANTHROPIC_MODEL_PRICES` gets `frontierWriterCostUsd`. The reserve of the `default` writer is
+   * `defaultWriterCostUsd` of `tuning`.
+   */
   readonly sotaCostUsd: number;
   /** Estimated charge of the verification pass of a report. */
   readonly verificationCostUsd: number;
@@ -86,6 +90,8 @@ function preset(values: ModePreset): ModePreset {
  * - `minimumResearchCostUsd` is the estimated charge of one search request, one plan and one extraction at the
  *   illustrative rates of spec.md §12.2.
  * - `sotaCostUsd` of Deep is the synthesis of spec.md §12.2. A Fast report is about half as long, so Fast is half.
+ *   The value is for a frontier model of an unknown price. A model of the price table of Anthropic reserves the
+ *   reservation of its call.
  * - The charge of the `default` writer is `defaultWriterCostUsd` of the tuning values: the reservation of its call.
  * - `verificationCostUsd` of Fast is the largest charge of the checks of one report in the baseline of 2026-12-08
  *   ($0.0167 over 8 runs) with a margin. Deep has twice that value, because its report is twice as long. No
@@ -165,6 +171,60 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
  */
 export const RESEARCH_MODEL_PRICES = Object.freeze({ input: 990_000, output: 1_490_000 });
 
+/** The price of a million input tokens and of a million output tokens, in micro-USD. */
+export interface ModelPrices {
+  readonly input: number;
+  readonly output: number;
+}
+
+/**
+ * The prices of a million tokens of each model of Anthropic that this build knows. They are the prices that the
+ * provider published on 2026-11-03 for a prompt of 100K tokens or fewer. The adapter of the frontier writer
+ * (`src/providers/anthropic`) reads the same table, so the reserve of a run and the reservation of its call use one
+ * price list. The API and the worker stop their start at a model that is not in the table: a reserve at a wrong price
+ * admits work that the limit of the run cannot pay.
+ */
+export const ANTHROPIC_MODEL_PRICES: Readonly<Record<string, ModelPrices>> = Object.freeze({
+  'claude-opus-5-5': Object.freeze({ input: 4_000_000, output: 20_000_000 }),
+  'claude-sonnet-5-5': Object.freeze({ input: 2_000_000, output: 10_000_000 }),
+  'claude-haiku-5-5': Object.freeze({ input: 100_000, output: 500_000 }),
+  'claude-opus-5': Object.freeze({ input: 5_000_000, output: 25_000_000 }),
+  'claude-opus-4-8': Object.freeze({ input: 5_000_000, output: 25_000_000 }),
+  'claude-opus-4-7': Object.freeze({ input: 5_000_000, output: 25_000_000 }),
+  'claude-opus-4-6': Object.freeze({ input: 5_000_000, output: 25_000_000 }),
+  'claude-sonnet-5': Object.freeze({ input: 2_000_000, output: 10_000_000 }),
+  'claude-sonnet-4-6': Object.freeze({ input: 3_000_000, output: 15_000_000 }),
+  'claude-fable-5-2': Object.freeze({ input: 8_000_000, output: 40_000_000 }),
+  'claude-fable-5-1': Object.freeze({ input: 10_000_000, output: 50_000_000 }),
+  'claude-fable-5': Object.freeze({ input: 10_000_000, output: 50_000_000 }),
+});
+
+/**
+ * The input tokens of the most ample request of a frontier report writer for each token of the budget of the evidence
+ * of its context and of the margin of the request. The context of a writer counts one token for three characters
+ * (`CHARACTERS_PER_TOKEN` of `src/providers/writing/context.ts`). The adapter of Anthropic estimates one token for two
+ * ASCII characters, and no measurement of that adapter states the count of the provider. The reserve uses the same
+ * estimate, so the research protects what the call reserves.
+ */
+const FRONTIER_TOKENS_PER_CONTEXT_TOKEN = 3 / 2;
+
+/** The prices of the frontier model of a selection, or `undefined` for a model whose price this build does not know. */
+export function frontierModelPrices(frontier: ModelSelection): ModelPrices | undefined {
+  return Object.hasOwn(ANTHROPIC_MODEL_PRICES, frontier.model) ? ANTHROPIC_MODEL_PRICES[frontier.model] : undefined;
+}
+
+/**
+ * The spend that one call of the `sota` report writer reserves at the most on a model of the price table: the estimate
+ * of the adapter of Anthropic for a prompt at the budget of the evidence of the run and at the margin of the request,
+ * and the limit of the completion tokens of the run. The value rounds up to a thousandth of a dollar.
+ */
+export function frontierWriterCostUsd(tuning: ModeTuning, prices: ModelPrices): number {
+  const microUsd =
+    priceOf(Math.ceil((tuning.writerContextBudget + WRITER_REQUEST_MARGIN_TOKENS) * FRONTIER_TOKENS_PER_CONTEXT_TOKEN), prices.input) +
+    priceOf(tuning.writerCompletionBudget, prices.output);
+  return Math.ceil(microUsd / 1_000) / 1_000;
+}
+
 /**
  * The tokens of the request of a report writer above the budget of the evidence of its context: the instructions, the
  * question, the plan, the citation index and the marks of the blocks. The largest request of the baseline of 2026-12-08
@@ -225,20 +285,29 @@ function addUsd(...values: number[]): number {
 /**
  * The least cost and wall-clock that a run accepts (spec.md §4.2, §7.2).
  * Research needs its minimum. Synthesis with verification needs its reserve before research work is admitted.
+ * `writer` is the provider and model that write the report in `writerMode`. Without it, the `sota` writer reserves
+ * the estimate of the preset for a frontier model of an unknown price.
  */
 export function minimumLimits(
   preset: ModePreset,
   writerMode: ReportWriterMode,
+  writer: ModelSelection | null = null,
 ): { maxCostUsd: number; maxWallClockMs: number } {
   return {
-    maxCostUsd: addUsd(preset.minimumResearchCostUsd, writerCostUsd(preset, writerMode, preset.tuning), preset.verificationCostUsd),
+    maxCostUsd: addUsd(preset.minimumResearchCostUsd, writerCostUsd(preset, writerMode, preset.tuning, writer), preset.verificationCostUsd),
     maxWallClockMs: preset.minimumResearchMs + preset.tuning.synthesisVerificationMs,
   };
 }
 
-/** The spend that a run keeps for one call of its report writer: the estimate of the `sota` writer, or the reservation of the `default` writer at the tuning values of the run. */
-function writerCostUsd(preset: ModePreset, writerMode: ReportWriterMode, tuning: ModeTuning): number {
-  return writerMode === 'sota' ? preset.sotaCostUsd : defaultWriterCostUsd(tuning);
+/**
+ * The spend that a run keeps for one call of its report writer: the reservation of the `default` writer at the tuning
+ * values of the run, or the reservation of the `sota` writer at the prices of the frontier model of the run. A frontier
+ * model of an unknown price gets the estimate of the preset.
+ */
+function writerCostUsd(preset: ModePreset, writerMode: ReportWriterMode, tuning: ModeTuning, writer: ModelSelection | null): number {
+  if (writerMode === 'default') return defaultWriterCostUsd(tuning);
+  const prices = writer === null ? undefined : frontierModelPrices(writer);
+  return prices === undefined ? preset.sotaCostUsd : frontierWriterCostUsd(tuning, prices);
 }
 
 /** The share of the verification in the time of synthesis and verification. The specification asks for an explicit window and gives no split. */
@@ -254,7 +323,7 @@ export function finalizationReserveOf(run: ResearchRun) {
   return {
     totalMs: synthesisVerificationMs,
     verificationMs: Math.round(synthesisVerificationMs * VERIFICATION_SHARE),
-    writerCostUsd: writerCostUsd(preset, run.configuration.writer.mode, tuningOf(run)),
+    writerCostUsd: writerCostUsd(preset, run.configuration.writer.mode, tuningOf(run), run.configuration.writer),
     verificationCostUsd: preset.verificationCostUsd,
   };
 }

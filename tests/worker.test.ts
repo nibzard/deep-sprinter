@@ -5,11 +5,14 @@ import { join, resolve } from 'node:path';
 import * as nodeTimers from 'node:timers/promises';
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutError, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
-import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
+import { PASSAGE_TEXT_CHARS, citationIndexFor, hasUnstorableText, type EvidenceLedger, type ResearchDossier, type SourceCapture, type SourceSnapshot } from '../src/research/evidence/index';
+import type { ReportChunk } from '../src/research/reports/index';
 import type { ResearchPlan, RunRequestInput } from '../src/research/runs/index';
 import { isTerminalStatus, type ModeTuning, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PersistenceError, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
+  ANTHROPIC_ENDPOINT,
+  ANTHROPIC_MODELS,
   DEFAULT_FIXTURE_SET,
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
@@ -22,12 +25,15 @@ import {
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
+  OPENAI_COMPATIBLE_PROVIDER,
+  SYSTEMONE_PROVIDER,
   ProviderError,
   canonicalizeUrl,
   createRetrievalPolicy,
   excerptSnapshotOf,
   jevCalibrationOf,
   normalizeQuery,
+  selectReportWriter,
   uniqueQueries,
   writeReport,
   type AttemptStart,
@@ -119,7 +125,7 @@ const PREFIX = resourcePrefix();
 const TEST_KEY = 'test-key-of-the-worker-test-0000';
 const JOB_QUEUES: readonly WorkerTaskType[] = ['research.plan', 'research.branch', 'research.synthesize', 'research.verify'];
 /** The settings that a child of a test never gets from the environment of the test. */
-const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'TYPESAFE_API_KEY', 'DECISION_PROVIDER', 'DECISION_MODEL', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
+const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'TYPESAFE_API_KEY', 'ANTHROPIC_API_KEY', 'DECISION_PROVIDER', 'FRONTIER_PROVIDER', 'FRONTIER_MODEL', 'DECISION_MODEL', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
 
 const DEPLOYMENT: DeploymentConfiguration = {
   writerModes: ['default'],
@@ -535,6 +541,42 @@ function callContext(runId: string, now: () => number = Date.now): CallContext {
   return { runId, taskId: 'call-of-the-worker-test', traceId: randomUUID(), deadlineMs: now() + 5_000, reservationId: randomUUID(), signal: new AbortController().signal };
 }
 
+/** A frozen dossier with one supported claim and the passage that supports it. A report of it cites one source. */
+function dossierOf(runId: string): ResearchDossier {
+  const frozenAt = new Date().toISOString();
+  const source: SourceSnapshot = { id: 'src_district', runId, url: 'https://goldengate.org/toll', canonicalUrl: 'https://goldengate.org/toll', title: 'District toll page', retrievedAt: frozenAt, provider: 'fixture', captureType: 'full_content', contentHash: 'hash_src_district', contentRef: `content/${runId}/src_district` };
+  return {
+    runId,
+    version: 1,
+    frozenAt,
+    question: TOPIC,
+    plan: { question: TOPIC, requiredQuestions: [], branches: [] },
+    claims: [{ id: 'c_toll', runId, version: 1, text: 'A two-axle vehicle pays $9.75.', kind: 'fact', status: 'supported', requiredQuestionIds: [], branchIds: [], evidenceIds: [], contradictionGroupIds: [] }],
+    passages: [{ id: 'p_district', sourceId: 'src_district', text: 'A two-axle vehicle pays $9.75.' }],
+    links: [{ claimId: 'c_toll', passageId: 'p_district', relation: 'supports' }],
+    sources: [source],
+    contradictionGroups: [],
+    unresolved: [],
+    coverage: [],
+    verdicts: [],
+    citations: citationIndexFor([source]),
+    stopReason: 'sufficient',
+  };
+}
+
+/** The answer of the Messages API to one request: a block of text with `pieces`, then the end of the message. It states 2,000 input tokens and 120 output tokens. */
+function anthropicStreamOf(pieces: readonly string[]): Response {
+  const events = [
+    { type: 'message_start', message: { usage: { input_tokens: 2_000, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    ...pieces.map((text) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })),
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 120 } },
+    { type: 'message_stop' },
+  ];
+  const body = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
 /** A client that answers each request with one status. It keeps what each request sent, without the body of an answer. */
 function stubFetch(reply: number | (() => Response)): { fetch: typeof fetch; seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] } {
   const seen: { url: string; authorization: string | null; key: string | null; model: unknown }[] = [];
@@ -910,6 +952,9 @@ describe('the keys and the settings of the worker pools', () => {
       callBudget: 'WORKER_CALL_BUDGET_MS',
       decisionModel: 'DECISION_MODEL',
       decisionApiKey: 'TYPESAFE_API_KEY',
+      frontierProvider: 'FRONTIER_PROVIDER',
+      frontierModel: 'FRONTIER_MODEL',
+      frontierApiKey: 'ANTHROPIC_API_KEY',
     });
   });
 });
@@ -1279,7 +1324,11 @@ describe('the composition root of the worker process', () => {
       expect(result.status).toBe(1);
       expect(result.output).toContain(`The worker did not start. ProviderError: DECISION_PROVIDER is "${name}"`);
     }
-    expect(`${missing.output}`).not.toContain(TEST_KEY);
+    // The frontier writer needs the key of its provider when `FRONTIER_MODEL` names a model. The entry names the variable.
+    const frontier = await runEntry({ ...base, TYPESAFE_API_KEY: TEST_KEY, FRONTIER_MODEL: 'claude-sonnet-5-5' });
+    expect(frontier.status).toBe(1);
+    expect(frontier.output).toContain('The worker did not start. ProviderError: ANTHROPIC_API_KEY is not set. The live mode of the worker needs the key of the anthropic provider.');
+    expect(`${missing.output}${frontier.output}`).not.toContain(TEST_KEY);
   }, SLOW);
 
   test('a local corpus replaces the search adapter of the fixture mode and gets the same ledger and the same clock', async () => {
@@ -1448,6 +1497,169 @@ describe('the composition root of the worker process', () => {
       [MEASURED_JEV_CONFIGURATION.endpoint, `Bearer ${long.decisionApiKey}`, null],
     ]);
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the live mode makes the frontier writer of the deployment on Anthropic, and its policy offers the sota writer', async () => {
+    const FRONTIER = 'claude-sonnet-5-5';
+    const DRAFT = ['# The toll of the Golden Gate Bridge', 'A two-axle vehicle pays $9.75 [S1].'];
+    const network = stubFetch(() => anthropicStreamOf(DRAFT));
+    const ledger = new InMemoryProviderAttemptLedger();
+    const OFFSET = 4 * 24 * 3_600_000;
+    const clock = (): number => Date.now() + OFFSET;
+    const base = { mode: 'live' as const, environment: 'test', ledger, now: clock, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch: network.fetch };
+    // The deployment selects the model. A space at an end of a value changes nothing.
+    const providers = makeProviders({ ...base, frontierProvider: ' anthropic ', frontierModel: ` ${FRONTIER} `, frontierApiKey: TEST_KEY });
+    expect(providers.writerPolicy).toEqual({
+      writerModes: ['default', 'sota'],
+      research: { provider: 'cerebras', model: MEASURED_CEREBRAS_CONFIGURATION.model },
+      frontier: { provider: 'anthropic', model: FRONTIER },
+      calibration: MEASURED_JEV_CALIBRATION,
+    });
+    const writers = providers.writers ?? [];
+    expect(writers.map(({ selection }) => selection)).toEqual([
+      { mode: 'default', provider: 'cerebras', model: MEASURED_CEREBRAS_CONFIGURATION.model },
+      { mode: 'sota', provider: 'anthropic', model: FRONTIER },
+    ]);
+    // The `sota` writer streams a draft through the adapter of Anthropic. The adapter sends the key of Anthropic in the
+    // header of that provider, and it records the call in the ledger and at the clock of the process.
+    const runId = 'run_frontier_writer';
+    const own = callContext(runId, clock);
+    const sota = selectReportWriter(writers, { mode: 'sota', provider: 'anthropic', model: FRONTIER });
+    const chunks: ReportChunk[] = [];
+    for await (const chunk of sota.stream(dossierOf(runId), own, { mode: 'fast', version: 1 })) chunks.push(chunk);
+    expect(chunks.map(({ version, offset, text }) => ({ version, offset, text }))).toEqual([
+      { version: 1, offset: 0, text: DRAFT[0] },
+      { version: 1, offset: [...(DRAFT[0] ?? '')].length, text: DRAFT[1] },
+    ]);
+    expect(network.seen).toEqual([{ url: ANTHROPIC_ENDPOINT, authorization: null, key: TEST_KEY, model: FRONTIER }]);
+    // The charge is the estimate at the prices of the model: 2,000 input tokens at $2 for a million, and 120 output tokens at $10.
+    const attempts = await ledger.listAttempts(runId);
+    expect(attempts).toMatchObject([
+      { provider: 'anthropic', operation: 'synthesize', model: FRONTIER, status: 'succeeded', reservationId: own.reservationId, usage: { inputTokens: 2_000, outputTokens: 120 }, charge: { kind: 'estimated', costMicroUsd: 5_200 } },
+    ]);
+    expect(attempts[0]?.startedAtMs).toBeLessThanOrEqual(clock());
+    expect(attempts[0]?.startedAtMs).toBeGreaterThan(clock() - 5_000);
+  });
+
+  test('without a frontier model the live mode offers the default writer only, and a frontier writer that the worker cannot make stops the start', async () => {
+    const ledger = new InMemoryProviderAttemptLedger();
+    const network = stubFetch(503);
+    const base = { mode: 'live' as const, environment: 'test', ledger, now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY, fetch: network.fetch };
+    const FRONTIER = 'claude-sonnet-5-5';
+    // The process needs no key of Anthropic when `FRONTIER_MODEL` selects no model. The placeholder of `.env.example`
+    // and an empty value select none.
+    for (const frontierModel of [undefined, '', ' ', '<deployment-selected-model-id>']) {
+      const providers = makeProviders({ ...base, frontierModel });
+      expect([providers.writerPolicy.writerModes, providers.writerPolicy.frontier, providers.writers?.length]).toEqual([['default'], null, 1]);
+    }
+    // The key of the frontier provider has the rule of the other keys. The error names the variable and no value.
+    for (const frontierApiKey of ['', undefined]) {
+      const refused = await errorOf<ProviderError>(() => makeProviders({ ...base, frontierModel: FRONTIER, frontierApiKey }));
+      expect(refused).toMatchObject({ code: 'adapter_error', provider: 'anthropic', operation: 'configure', detail: 'ANTHROPIC_API_KEY', sent: false });
+      expect(refused.message).toBe('ANTHROPIC_API_KEY is not set. The live mode of the worker needs the key of the anthropic provider.');
+    }
+    const malformed = await errorOf<ProviderError>(() => makeProviders({ ...base, frontierModel: FRONTIER, frontierApiKey: 'fake-prefix fake-suffix' }));
+    expect(malformed).toMatchObject({ code: 'adapter_error', provider: 'anthropic', operation: 'configure', detail: 'ANTHROPIC_API_KEY', sent: false });
+    expect(malformed.message).toContain('ANTHROPIC_API_KEY is malformed.');
+    expect(malformed.message).not.toContain('fake-prefix');
+    // A model whose price this build does not know stops the start: the adapter can state no reservation for it.
+    const unknown = await errorOf<ProviderError>(() => makeProviders({ ...base, frontierModel: 'claude-test-writer', frontierApiKey: TEST_KEY }));
+    expect(unknown).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'FRONTIER_MODEL', sent: false });
+    expect(unknown.message).toBe(`FRONTIER_MODEL is "claude-test-writer". This build knows the price of these models of anthropic only: ${ANTHROPIC_MODELS.join(', ')}.`);
+    // A frontier provider that the worker makes no adapter for stops the start, as it stops the API.
+    const other = await errorOf<ProviderError>(() => makeProviders({ ...base, frontierModel: FRONTIER, frontierProvider: 'openai', frontierApiKey: TEST_KEY }));
+    expect(other).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'FRONTIER_PROVIDER', sent: false });
+    expect(other.message).toBe('FRONTIER_PROVIDER is "openai". The worker makes only "anthropic".');
+    // The local profile refuses the frontier writer, which is a hosted model.
+    const local = await errorOf<ProviderError>(() =>
+      makeProviders({
+        ...base,
+        inferenceProfile: 'local',
+        researchProvider: OPENAI_COMPATIBLE_PROVIDER,
+        researchBaseUrl: 'http://127.0.0.1:8123/v1',
+        researchModel: 'local-research',
+        decisionProvider: SYSTEMONE_PROVIDER,
+        decisionBaseUrl: 'http://127.0.0.1:8123/v1',
+        decisionModel: 'local-decisions',
+        decisionApiKey: undefined,
+        frontierModel: FRONTIER,
+        frontierApiKey: TEST_KEY,
+      }),
+    );
+    expect(local).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'INFERENCE_PROFILE', sent: false });
+    expect(local.message).toContain('INFERENCE_PROFILE is "local", and FRONTIER_MODEL names the hosted writer "claude-sonnet-5-5".');
+    // A policy that offers the `sota` writer and no adapter of the deployment for it is a defect of the configuration.
+    const defect = await errorOf<ProviderError>(() => makeProviders({ ...base, writerPolicy: { ...DEPLOYMENT, research: { provider: 'cerebras', model: MEASURED_CEREBRAS_CONFIGURATION.model }, writerModes: ['default', 'sota'], frontier: { provider: 'anthropic', model: FRONTIER } } }));
+    expect(defect).toMatchObject({ code: 'adapter_error', provider: 'anthropic', operation: 'synthesize', detail: 'configuration.writer.sota', sent: false });
+    // No request left the process.
+    expect(network.seen).toEqual([]);
+  });
+
+  test('a text model of the frontier writer that a test gives makes the policy offer the sota writer', async () => {
+    const frontier: TextModel = { provider: 'test', model: 'frontier-1', async *streamText(): AsyncGenerator<string, void, void> {} };
+    const base = { mode: 'live' as const, environment: 'test', ledger: new InMemoryProviderAttemptLedger(), now: Date.now, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: TEST_KEY };
+    // The policy names the model that the test gave, so the writers of the process have it.
+    const given = makeProviders({ ...base, textModels: { frontier } });
+    expect([given.writerPolicy.writerModes, given.writerPolicy.frontier]).toEqual([['default', 'sota'], { provider: 'test', model: 'frontier-1' }]);
+    expect(given.writers?.map(({ selection }) => selection.mode)).toEqual(['default', 'sota']);
+    // A policy that the caller states is the policy of the process. The model that the test gave writes no report when
+    // that policy offers no `sota` writer.
+    const stated = makeProviders({
+      ...base,
+      writerPolicy: { ...DEPLOYMENT, research: { provider: 'cerebras', model: MEASURED_CEREBRAS_CONFIGURATION.model }, calibration: MEASURED_JEV_CALIBRATION },
+      textModels: { frontier },
+    });
+    expect([stated.writerPolicy.writerModes, stated.writerPolicy.frontier, stated.writers?.map(({ selection }) => selection.mode)]).toEqual([['default'], null, ['default']]);
+  });
+
+  test('the worker reads the frontier writer from three variables of the environment, and its log masks the key', async () => {
+    const KEY = 'frontier-key-that-no-line-of-a-log-must-name';
+    const VARIABLES = { FRONTIER_PROVIDER: 'anthropic', FRONTIER_MODEL: 'claude-sonnet-5-5', ANTHROPIC_API_KEY: KEY } as const;
+    const saved = Object.fromEntries(Object.keys(VARIABLES).map((name) => [name, process.env[name]]));
+    let worker: WorkerHandle;
+    try {
+      Object.assign(process.env, VARIABLES);
+      worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, fetch: stubFetch(503).fetch } });
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect([worker.providers.writerPolicy.writerModes, worker.providers.writerPolicy.frontier]).toEqual([['default', 'sota'], { provider: 'anthropic', model: 'claude-sonnet-5-5' }]);
+    expect(textOf(worker)).not.toContain(KEY);
+  }, DATABASE);
+
+  test('a run that the API admits with the sota writer gets the frontier writer of the worker of the same deployment', async () => {
+    const FRONTIER = 'claude-sonnet-5-5';
+    const KEY = 'frontier-key-that-no-line-of-a-log-must-name';
+    const network = stubFetch(503);
+    const apiLog = captureLog();
+    // The API process and the worker process of one deployment read the same variables.
+    const api = await startApi({ databaseUrl: database.url, variables: { FRONTIER_MODEL: FRONTIER, ANTHROPIC_API_KEY: KEY }, port: 0, log: apiLog.log });
+    try {
+      const worker = await startInProcess({ mode: 'live', queues: [], providers: { researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, frontierModel: FRONTIER, frontierApiKey: KEY, fetch: network.fetch } });
+      expect([worker.providers.writerPolicy.writerModes, worker.providers.writerPolicy.frontier]).toEqual([api.configuration.writerModes, api.configuration.frontier]);
+      const answer = await fetch(`${api.server.url.origin}/v1/research-runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ topic: TOPIC, depth: 'quick', harness: { type: 'massively_parallel', reportWriterMode: 'sota' } }),
+      });
+      expect(answer.status).toBe(202);
+      const { id } = (await answer.json()) as { id: string };
+      const run = await runOf(id);
+      // Admission sealed the selection of the frontier writer into the run, and the worker of the deployment has that writer.
+      expect(run.configuration.writer).toEqual({ mode: 'sota', provider: 'anthropic', model: FRONTIER });
+      const [sota] = (worker.providers.writers ?? []).filter(({ selection }) => selection.mode === 'sota');
+      expect(selectReportWriter(worker.providers.writers ?? [], run.configuration.writer)).toBe(sota?.writer);
+      // The start of the two processes and the admission made no call to a provider.
+      expect(network.seen).toEqual([]);
+      // The key of Anthropic is in no line of the log of the worker and of the API.
+      expect([textOf(worker).includes(KEY), apiLog.text().includes(KEY)]).toEqual([false, false]);
+      await worker.operations.cancelRun('default', id);
+    } finally {
+      await api.close();
+    }
   }, DATABASE);
 
   test('the live mode makes the research model of Cerebras and the search adapter of Parallel with the clock and the ledger of the process', async () => {
@@ -1842,8 +2054,14 @@ describe('the composition root of the worker process', () => {
     // The key of Exa is optional, and the example states what the worker does without it.
     expect(example).toMatch(/^EXA_API_KEY=$/m);
     expect(example).toContain('Without `EXA_API_KEY`');
+    // The frontier writer is optional. The example states the models that the build makes and the section of the README
+    // with its table.
+    expect(example).toMatch(/^FRONTIER_PROVIDER=anthropic$/m);
+    expect(example).toMatch(/^FRONTIER_MODEL=<deployment-selected-model-id>$/m);
+    expect(example).toMatch(/^ANTHROPIC_API_KEY=$/m);
+    expect(example).toContain('"The frontier writer"');
     // The example has no key.
-    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY)=\S+/m);
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY|ANTHROPIC_API_KEY)=\S+/m);
   });
 });
 

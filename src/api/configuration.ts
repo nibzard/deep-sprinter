@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, anthropicModelPrices, selectedFrontierModel } from '../providers/anthropic/contract';
 import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
 import { OPENAI_COMPATIBLE_PROVIDER, SYSTEMONE_PROVIDER, localDecisionCalibrationOf } from '../providers/local/index';
 import type { CalibrationSettings } from '../research/runs/index';
@@ -21,8 +22,6 @@ export class ApiStartError extends Error {
   }
 }
 
-/** The value of `.env.example` for a model that the deployment selects. It states no model. */
-const FRONTIER_PLACEHOLDER = '<deployment-selected-model-id>';
 /** The model of the decision adapter: `DECISION_MODEL`, or the model of the measured configuration. */
 function decisionModelOf(environment: DeploymentEnvironment): string {
   return selectedJevModel(labelOf(environment, 'DECISION_MODEL', MEASURED_JEV_CONFIGURATION.model)) ?? MEASURED_JEV_CONFIGURATION.model;
@@ -154,13 +153,20 @@ function labelOf(environment: DeploymentEnvironment, name: string, fallback: str
  * The frontier writer of the deployment (spec.md §5.3), or `null` when the deployment configures none.
  *
  * The writer is a model of a provider and the key of that provider. `FRONTIER_MODEL` without a value, or with the
- * placeholder of `.env.example`, configures no writer. A model without its key stops the start: the API would offer a
- * writer that cannot write.
+ * placeholder of `.env.example`, configures no writer. A provider that this build makes no adapter for, a model whose
+ * price this build does not know, and a model without its key stop the start: the API would offer a writer that the
+ * worker cannot make or that cannot write. The worker stops at the same values, with the same rule.
  */
 function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
-  const model = valueOf(environment, 'FRONTIER_MODEL');
-  if (model === undefined || model === FRONTIER_PLACEHOLDER) return null;
-  const provider = labelOf(environment, 'FRONTIER_PROVIDER', 'anthropic');
+  const model = selectedFrontierModel(environment.FRONTIER_MODEL);
+  if (model === undefined) return null;
+  const provider = labelOf(environment, 'FRONTIER_PROVIDER', ANTHROPIC_PROVIDER);
+  if (provider !== ANTHROPIC_PROVIDER) {
+    throw new ApiStartError(`FRONTIER_PROVIDER is "${provider}". This build makes the frontier writer "${ANTHROPIC_PROVIDER}" only.`);
+  }
+  if (anthropicModelPrices(model) === undefined) {
+    throw new ApiStartError(`FRONTIER_MODEL is "${model}". This build knows the price of these models of ${ANTHROPIC_PROVIDER} only: ${ANTHROPIC_MODELS.join(', ')}.`);
+  }
   const key = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
   if (valueOf(environment, key) === undefined) {
     throw new ApiStartError(`${key} is not set. FRONTIER_MODEL names the frontier writer "${model}" of the provider "${provider}", and that writer needs the key of its provider. Set the key, or remove FRONTIER_MODEL to offer the default writer only.`);

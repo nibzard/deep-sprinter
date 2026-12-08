@@ -120,7 +120,8 @@ function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: N
  * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
  *    cannot start throws before the process opens a queue, and the caller reports the error. In the live mode the
  *    decision provider comes from `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` (T109): the process makes
- *    the provider of the calibration of its policy here, so a missing key stops the start.
+ *    the provider of the calibration of its policy here, so a missing key stops the start. The `sota` report writer
+ *    comes from `FRONTIER_PROVIDER`, `FRONTIER_MODEL` and the key of that provider (spec.md §5.3).
  * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
  *    a worker for each queue that it serves. The client of the queue of the coordinator gets a second pool, with a few
  *    connections of its own: a round of the coordinator holds the row of its run in one connection of the shared pool,
@@ -146,6 +147,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY'),
     ofDeployment(given.exaApiKey, 'EXA_API_KEY'),
     ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey),
+    ofDeployment(given.frontierApiKey, WORKER_ENVIRONMENT.frontierApiKey),
   ].filter((secret): secret is string => secret !== undefined && secret !== '');
   const log = options.log ?? consoleLog(secrets);
   const workerName = options.workerName ?? `${hostname()}:${process.pid}`;
@@ -169,6 +171,9 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const decisionModel = ofDeployment(given.decisionModel, WORKER_ENVIRONMENT.decisionModel);
     const decisionApiKey = ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey);
     const inferenceProfile = ofDeployment(given.inferenceProfile, WORKER_ENVIRONMENT.inferenceProfile);
+    const frontierProvider = ofDeployment(given.frontierProvider, WORKER_ENVIRONMENT.frontierProvider);
+    const frontierModel = ofDeployment(given.frontierModel, WORKER_ENVIRONMENT.frontierModel);
+    const frontierApiKey = ofDeployment(given.frontierApiKey, WORKER_ENVIRONMENT.frontierApiKey);
     const researchBaseUrl = ofDeployment(given.researchBaseUrl, WORKER_ENVIRONMENT.researchBaseUrl);
     const decisionBaseUrl = ofDeployment(given.decisionBaseUrl, WORKER_ENVIRONMENT.decisionBaseUrl);
     const localRuntimeLimit = given.localRuntimeLimit ?? positiveIntegerOf(env, WORKER_ENVIRONMENT.localRuntimeLimit);
@@ -186,6 +191,9 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(decisionModel === undefined ? {} : { decisionModel }),
       ...(decisionApiKey === undefined ? {} : { decisionApiKey }),
       ...(inferenceProfile === undefined ? {} : { inferenceProfile }),
+      ...(frontierProvider === undefined ? {} : { frontierProvider }),
+      ...(frontierModel === undefined ? {} : { frontierModel }),
+      ...(frontierApiKey === undefined ? {} : { frontierApiKey }),
       ...(researchBaseUrl === undefined ? {} : { researchBaseUrl }),
       ...(decisionBaseUrl === undefined ? {} : { decisionBaseUrl }),
       ...(localRuntimeLimit === undefined ? {} : { localRuntimeLimit }),

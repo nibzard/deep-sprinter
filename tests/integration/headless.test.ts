@@ -443,7 +443,7 @@ describe('a deployment that copied .env.example to .env', () => {
   }, 180_000);
 
   test('admits the sota mode when the deployment names the model of the frontier writer and has the key of its provider', async () => {
-    const frontier = await startApi('api-with-a-frontier-writer', { ...exampleEnvironment(), DEEP_SPRINTER_API_KEY: KEY, FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: 'a-test-key-that-no-output-must-name' });
+    const frontier = await startApi('api-with-a-frontier-writer', { ...exampleEnvironment(), DEEP_SPRINTER_API_KEY: KEY, FRONTIER_MODEL: 'claude-sonnet-5-5', ANTHROPIC_API_KEY: 'a-test-key-that-no-output-must-name' });
     const client = new Client(frontier.origin, frontier.contract, KEY);
     const capabilities = await client.call('GET', '/v1/capabilities');
     expect([capabilities.body.sotaAvailable, capabilities.body.writerModes]).toEqual([true, ['default', 'sota']]);

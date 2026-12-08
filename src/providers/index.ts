@@ -241,8 +241,8 @@ export interface TextRequest {
 }
 
 /**
- * A model that writes text (spec.md §5.3). The adapter of Cerebras implements it for the `default` writer, and an
- * adapter of a frontier provider implements it for the `sota` writer.
+ * A model that writes text (spec.md §5.3). The adapter of Cerebras implements it for the `default` writer, and the
+ * adapter of Anthropic implements it for the `sota` writer.
  */
 export interface TextModel {
   /** The name of the adapter for the attempt ledger and for errors, for example `cerebras`. */
@@ -298,6 +298,7 @@ export interface ReportWriter {
   stream(dossier: ResearchDossier, context: CallContext, draft: WriterDraft): AsyncIterable<ReportChunk>;
 }
 
+export * from './anthropic';
 export * from './attempt-ledger';
 export * from './call';
 export * from './call-context';

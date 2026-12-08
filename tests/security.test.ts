@@ -36,7 +36,7 @@ import {
 import { DOCUMENTED_PARALLEL_CONFIGURATION, createParallelSearchProvider } from '../src/providers/parallel';
 import { DOCUMENTED_EXA_CONFIGURATION, createExaSearchProvider } from '../src/providers/exa';
 import { MEASURED_CEREBRAS_CONFIGURATION } from '../src/providers/cerebras';
-import { createCallContext, isSourceLink, isSourceUrl } from '../src/providers/index';
+import { ANTHROPIC_ENDPOINT, createCallContext, isSourceLink, isSourceUrl } from '../src/providers/index';
 import { InMemoryProviderAttemptLedger } from '../src/providers/attempt-ledger';
 import { WRITER_SYSTEM, writerContextBlocks, writerContextOf, writerMessages } from '../src/providers/writing/index';
 import {
@@ -1424,13 +1424,14 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
   test('the code gives the research no capability beyond a call to a provider: no shell, no evaluation and no execution of code', () => {
     const server = sourceFiles('src', ['.ts']);
     expect(server.length).toBeGreaterThan(50);
-    // A call to the network is in one of the four adapters of a hosted provider, or in the local adapters, as the
+    // A call to the network is in one of the five adapters of a hosted provider, or in the local adapters, as the
     // default transport.
     // `fetch(` as a call: the name is whole, and it is not a member that ends with `fetch`, such as `refetch(`.
     const fetchCalls = server.flatMap((file) =>
       codeLines(file.text).filter((line) => /(?<![A-Za-z0-9_])fetch\(/.test(line)).map((line) => ({ path: file.path, line })),
     );
     expect(fetchCalls.map((call) => call.path).sort()).toEqual([
+      'src/providers/anthropic/index.ts',
       'src/providers/cerebras/index.ts',
       'src/providers/exa/index.ts',
       'src/providers/jev/index.ts',
@@ -1454,6 +1455,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     expect(server.filter((file) => /BROWSERLESS|STEEL_API_KEY|steel\.com|browserbase/i.test(file.text)).map((file) => file.path)).toEqual([]);
     // Each hosted adapter calls the endpoint of its configuration: a fixed address of https, not a link of a page.
     const endpoints = [
+      ANTHROPIC_ENDPOINT,
       MEASURED_CEREBRAS_CONFIGURATION.endpoint,
       DOCUMENTED_PARALLEL_CONFIGURATION.searchEndpoint,
       DOCUMENTED_PARALLEL_CONFIGURATION.extractEndpoint,
@@ -1462,7 +1464,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     ];
     for (const endpoint of endpoints) {
       expect(endpoint.startsWith('https://')).toBe(true);
-      expect(['api.cerebras.ai', 'api.parallel.ai', 'api.exa.ai', 'api.typesafe.ai']).toContain(new URL(endpoint).hostname);
+      expect(['api.anthropic.com', 'api.cerebras.ai', 'api.parallel.ai', 'api.exa.ai', 'api.typesafe.ai']).toContain(new URL(endpoint).hostname);
     }
   });
 });

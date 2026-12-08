@@ -239,8 +239,9 @@ describe('the listen address of the API', () => {
     { name: 'with a duration that is not an integer', variables: { RESEARCH_DEEP_WALL_CLOCK_MS: '12.5' }, error: [`Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "12.5" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`] },
     { name: 'with a deadline that is not a number', variables: { RESEARCH_FAST_EVIDENCE_DEADLINE_MS: '8s' }, error: ['Invalid RESEARCH_FAST_EVIDENCE_DEADLINE_MS: "8s" is not an integer above 0.'] },
     { name: 'with a port that is not a port', variables: { PORT: 'abc' }, error: ['Invalid PORT: "abc" is not a port, an integer from 0 to 65535.'] },
-    { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-test-writer' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-test-writer" of the provider "anthropic"'] },
-    { name: 'with a frontier model of another provider and no key for it', variables: { FRONTIER_MODEL: 'gpt-test-writer', FRONTIER_PROVIDER: 'openai' }, error: ['OPENAI_API_KEY is not set.'] },
+    { name: 'with a frontier model and no key for its provider', variables: { FRONTIER_MODEL: 'claude-sonnet-5-5' }, error: ['ANTHROPIC_API_KEY is not set. FRONTIER_MODEL names the frontier writer "claude-sonnet-5-5" of the provider "anthropic"'] },
+    { name: 'with a frontier provider that this build makes no adapter for', variables: { FRONTIER_MODEL: 'claude-sonnet-5-5', FRONTIER_PROVIDER: 'openai', ANTHROPIC_API_KEY: 'a-test-key' }, error: ['ApiStartError: FRONTIER_PROVIDER is "openai". This build makes the frontier writer "anthropic" only.'] },
+    { name: 'with a frontier model whose price this build does not know', variables: { FRONTIER_MODEL: 'claude-test-writer', ANTHROPIC_API_KEY: 'a-test-key' }, error: ['ApiStartError: FRONTIER_MODEL is "claude-test-writer". This build knows the price of these models of anthropic only:'] },
     { name: 'with a database that refuses the connection', variables: { DATABASE_URL: 'postgresql://postgres:not-the-password@127.0.0.1:1/deep_sprinter' }, error: ['The API cannot read the database of DATABASE_URL.'] },
     { name: 'with a database that has no migration', variables: {}, bareDatabase: true, error: ['The database of DATABASE_URL has 0 of the 8 migrations. Run `bun run db:migrate` before the API.'] },
   ];

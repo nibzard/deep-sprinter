@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { BudgetedProviderAttempts } from '../persistence/postgres/run-budget';
 import {
+  ANTHROPIC_MODELS,
+  ANTHROPIC_PROVIDER,
   DOCUMENTED_EXA_CONFIGURATION,
   DOCUMENTED_PARALLEL_CONFIGURATION,
   DOCUMENTED_RETRIEVAL_CONFIGURATION,
@@ -13,6 +15,8 @@ import {
   ProviderError,
   OPENAI_COMPATIBLE_PROVIDER,
   SYSTEMONE_PROVIDER,
+  anthropicModelPrices,
+  createAnthropicTextModel,
   createCerebrasResearchModel,
   createExaSearchProvider,
   createFixtureProviders,
@@ -28,6 +32,7 @@ import {
   createRetrievalPolicy,
   jevCalibrationOf,
   reportWritersOf,
+  selectedFrontierModel,
   selectedJevModel,
   withDecisionFallback,
   type CerebrasConfiguration,
@@ -47,7 +52,7 @@ import {
   usageTotalsOf,
 } from '../providers/index';
 import { isProviderApiKey } from '../providers/http';
-import type { CalibrationSettings, RunPolicy } from '../research/runs/index';
+import type { CalibrationSettings, ModelSelection, RunPolicy } from '../research/runs/index';
 import type { WorkerDecisions } from './decisions';
 import type { DecisionsFor, WorkerProviders } from './jobs';
 import { OPERATIONS_CONFIGURATION } from './settings';
@@ -80,8 +85,8 @@ export function providerModeOf(value: string | undefined): ProviderMode {
  */
 function requiredKey(
   value: string | undefined,
-  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY' | 'TYPESAFE_API_KEY',
-  provider: 'cerebras' | 'parallel' | 'exa' | typeof JEV,
+  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY' | 'TYPESAFE_API_KEY' | 'ANTHROPIC_API_KEY',
+  provider: 'cerebras' | 'parallel' | 'exa' | typeof JEV | typeof ANTHROPIC_PROVIDER,
 ): string {
   const refused = (message: string): ProviderError =>
     new ProviderError('adapter_error', { provider, operation: 'configure', detail: variable, sent: false, message });
@@ -98,6 +103,8 @@ function requiredKey(
 export type DecisionProviderName = typeof JEV | typeof SYSTEMONE_PROVIDER;
 /** The research adapters that the worker makes: the hosted Cerebras, and a local OpenAI-compatible server. */
 export type ResearchProviderName = 'cerebras' | typeof OPENAI_COMPATIBLE_PROVIDER;
+/** The frontier adapters that the worker makes: the hosted Anthropic. */
+export type FrontierProviderName = typeof ANTHROPIC_PROVIDER;
 /** `hosted`: each adapter can be hosted or local. `local`: the worker refuses each hosted model adapter (spec.md §5.4). */
 export type InferenceProfile = 'hosted' | 'local';
 
@@ -128,6 +135,39 @@ export function researchProviderOf(value: string | undefined): ResearchProviderN
     detail: 'RESEARCH_PROVIDER',
     sent: false,
     message: `RESEARCH_PROVIDER is "${name}". The worker makes only "cerebras" and "${OPENAI_COMPATIBLE_PROVIDER}".`,
+  });
+}
+
+/**
+ * `FRONTIER_PROVIDER` selects the adapter of the frontier writer, the `sota` report writer (spec.md §5.3). An empty
+ * value selects `anthropic`. A value that no adapter knows stops the process before it reads a task, and the message
+ * names the value, as it stops the API.
+ */
+export function frontierProviderOf(value: string | undefined): FrontierProviderName {
+  const name = value?.trim();
+  if (name === undefined || name === '' || name === ANTHROPIC_PROVIDER) return ANTHROPIC_PROVIDER;
+  throw new ProviderError('adapter_error', {
+    ...CONFIGURE_SITE,
+    detail: 'FRONTIER_PROVIDER',
+    sent: false,
+    message: `FRONTIER_PROVIDER is "${name}". The worker makes only "${ANTHROPIC_PROVIDER}".`,
+  });
+}
+
+/**
+ * `FRONTIER_MODEL`: the model of the frontier writer. Without a value, with an empty value, or with the placeholder of
+ * `.env.example`, the process offers the `default` writer only. A model whose price this build does not know stops the
+ * start, because the adapter can state no reservation and no charge for it. The message names the variable and the
+ * models that the build knows.
+ */
+export function frontierModelOf(value: string | undefined): string | undefined {
+  const model = selectedFrontierModel(value);
+  if (model === undefined || anthropicModelPrices(model) !== undefined) return model;
+  throw new ProviderError('adapter_error', {
+    ...CONFIGURE_SITE,
+    detail: 'FRONTIER_MODEL',
+    sent: false,
+    message: `FRONTIER_MODEL is "${model}". This build knows the price of these models of ${ANTHROPIC_PROVIDER} only: ${ANTHROPIC_MODELS.join(', ')}.`,
   });
 }
 
@@ -205,6 +245,15 @@ export interface WorkerProviderOptions {
   readonly localRuntimeLimit?: number;
   /** `RESEARCH_MODEL`. A value that differs from the model of the measured configuration replaces that model. */
   readonly researchModel?: string;
+  /** `FRONTIER_PROVIDER`: the provider of the `sota` report writer. Without a value: `anthropic`. */
+  readonly frontierProvider?: string;
+  /**
+   * `FRONTIER_MODEL`: the model of the `sota` report writer. Without a value, the process offers the `default` writer
+   * only. The placeholder of `.env.example` and an empty value configure no frontier writer.
+   */
+  readonly frontierModel?: string;
+  /** The key of the frontier provider (live mode): `ANTHROPIC_API_KEY`. It goes to no log and to no error. */
+  readonly frontierApiKey?: string;
   /** `DECISION_PROVIDER`: `jev` or `systemone`. Without a value the worker makes `jev`. */
   readonly decisionProvider?: string;
   /** `DECISION_MODEL` (live mode). A value replaces the model of the configuration of the decision adapter. */
@@ -232,7 +281,7 @@ export interface WorkerProviderOptions {
   readonly retrievalConfiguration?: RetrievalConfiguration;
   /**
    * The policy that names the report writers of the live mode: the modes and their models. Without it, the process
-   * offers the `default` writer on its research model and no `sota` writer.
+   * offers the `default` writer on its research model, and the `sota` writer when `frontierModel` names a frontier model.
    */
   readonly writerPolicy?: RunPolicy;
   /**
@@ -282,11 +331,12 @@ function retrievalOf(
 }
 
 /**
- * The policy of the writers of a process that has one text model: the `default` writer on that model. The policy also
- * seals the calibration of the decision provider of the process into each run.
+ * The policy of the writers of a process: the `default` writer on the research model, and the `sota` writer on the
+ * frontier model when the process has one. The policy also seals the calibration of the decision provider of the
+ * process into each run.
  */
-function writerPolicyOf(provider: string, model: string, calibration: CalibrationSettings): RunPolicy {
-  return { writerModes: ['default'], research: { provider, model }, frontier: null, calibration };
+function writerPolicyOf(research: ModelSelection, frontier: ModelSelection | null, calibration: CalibrationSettings): RunPolicy {
+  return { writerModes: frontier === null ? ['default'] : ['default', 'sota'], research, frontier, calibration };
 }
 
 /** The fields of the log for one record of the fallback of the decisions (spec.md §5.2), with the cost of its calls to the research model. */
@@ -321,8 +371,12 @@ export function fallbackLogFields(record: FallbackRecord): Readonly<Record<strin
  *   of the retrieval policy. Without that key, the policy has one provider and no call switches. A key of Exa that
  *   is present has the rule of the other keys: a malformed key stops the start and names `EXA_API_KEY`.
  * - The live mode makes its report writers with `reportWritersOf` (T024). Without `writerPolicy`, the process offers
- *   the `default` writer on the research model. A policy that names a writer without its adapter is a defect of the
- *   configuration: the function throws `adapter_error` with `sent: false`, as for a missing key.
+ *   the `default` writer on the research model, and the `sota` writer on the frontier model that `FRONTIER_MODEL`
+ *   names (spec.md §5.3). The adapter of that writer is Anthropic (`FRONTIER_PROVIDER`), and its key is
+ *   `ANTHROPIC_API_KEY`, with the rule of the other keys. A model whose price this build does not know, a provider that
+ *   the worker does not make, and a frontier model in the local profile stop the start, as they stop the API. A policy
+ *   that names a writer without its adapter is a defect of the configuration: the function throws `adapter_error` with
+ *   `sent: false`, as for a missing key.
  * - The result states the policy that made the writers (`writerPolicy`). The service of the process makes the
  *   configuration of its runs with it, so that the writer that the configuration of a run names is a writer of the
  *   process. The policy also seals the calibration of the decision provider of the process into each run.
@@ -361,7 +415,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     const textPolicy =
       textModels.research === undefined
         ? options.writerPolicy
-        : (options.writerPolicy ?? writerPolicyOf(textModels.research.provider, textModels.research.model, FIXTURE_DECISION_CALIBRATION));
+        : (options.writerPolicy ?? writerPolicyOf({ provider: textModels.research.provider, model: textModels.research.model }, null, FIXTURE_DECISION_CALIBRATION));
     const writers = textPolicy === undefined ? null : reportWritersOf(textPolicy, textModels);
     // The fixture decision provider has no fallback, and it answers for each calibration of a run: the fixture adapters
     // stand in for the hosted adapters.
@@ -379,7 +433,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     };
   }
   const researchProvider = researchProviderOf(options.researchProvider);
-  inferenceProfileOf(options.inferenceProfile, researchProvider, decisionProvider);
+  const profile = inferenceProfileOf(options.inferenceProfile, researchProvider, decisionProvider);
   // The local adapters of one runtime share one gate: generation and decisions on one accelerator count together.
   const gates = new Map<string, RuntimeGate>();
   const gateOf = (baseUrl: string | undefined): RuntimeGate => {
@@ -459,13 +513,37 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     byCalibration.set(primary.calibration, made);
     return made;
   };
-  // The report writers of the process (spec.md §5.3). The `default` writer is the research model. The process has no
-  // adapter of a frontier provider, so a policy that offers `sota` refuses the start before the process opens a queue.
+  // The frontier writer of the deployment (spec.md §5.3). Without `FRONTIER_MODEL` the process offers the `default`
+  // writer only. The key of the provider has the rule of the other keys, and its error names the variable.
+  const frontierModel = frontierModelOf(options.frontierModel);
+  if (profile === 'local' && frontierModel !== undefined) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'INFERENCE_PROFILE',
+      sent: false,
+      message: `INFERENCE_PROFILE is "local", and FRONTIER_MODEL names the hosted writer "${frontierModel}". Remove FRONTIER_MODEL: the local profile offers the default writer only.`,
+    });
+  }
   const textModels = options.textModels ?? {};
-  const policy = options.writerPolicy ?? writerPolicyOf(research.provider, research.model, local && jevConfiguration !== undefined ? localDecisionCalibrationOf(jevConfiguration.model) : jevCalibrationOf(jevConfiguration?.model));
+  const frontier: TextModel | undefined =
+    textModels.frontier ??
+    (frontierModel === undefined
+      ? undefined
+      : createAnthropicTextModel({
+          apiKey: requiredKey(options.frontierApiKey, 'ANTHROPIC_API_KEY', frontierProviderOf(options.frontierProvider)),
+          model: frontierModel,
+          ledger,
+          now,
+          ...fetch,
+        }));
+  // The report writers of the process. The `default` writer is the research model, and the `sota` writer is the frontier model.
+  const calibration = local && jevConfiguration !== undefined ? localDecisionCalibrationOf(jevConfiguration.model) : jevCalibrationOf(jevConfiguration?.model);
+  const policy =
+    options.writerPolicy ??
+    writerPolicyOf({ provider: research.provider, model: research.model }, frontier === undefined ? null : { provider: frontier.provider, model: frontier.model }, calibration);
   const writers = reportWritersOf(policy, {
     research: textModels.research ?? research,
-    ...(textModels.frontier === undefined ? {} : { frontier: textModels.frontier }),
+    ...(frontier === undefined ? {} : { frontier }),
   });
   // The process makes the provider of the calibration of its policy at once: a missing key or a calibration that the
   // adapter refuses stops the process before it opens a queue. A caller that states the decisions gives one provider to
