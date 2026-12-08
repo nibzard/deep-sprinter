@@ -1,24 +1,42 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ResearchClient } from '../../lib/research-client';
+import type { StopReason } from '../../lib/research-contract';
 import type { ResearchDraft, ResearchReport, ResearchState } from '../../lib/research-state';
 import { ReportMarkdown } from './report-markdown';
 
 const NO_SOURCES: ReadonlySet<string> = new Set();
 const COVERAGE_CAVEAT = 'Coverage is limited. This report covers only part of the research question.';
-const VERIFICATION_CAVEAT = 'Verification is limited. Some claims or coverage could not be fully checked.';
+const VERIFICATION_CAVEAT =
+  'Verification changed or flagged this report. The cited evidence does not confirm some claims, or the checks could not settle them. The section "Caveats" lists them.';
 const NO_CAUSE_CAVEAT = 'This report is partial. The research service gave no cause.';
 
 /**
+ * The stop reasons that end the research before its coverage is adequate, with the sentence of the banner. The report
+ * states the same limitation in its section "Coverage limitation" (`LIMITATION_SENTENCES` of the server). The web client
+ * imports no code of the server, so the sentences are here a second time.
+ */
+const LIMIT_CAVEATS: Readonly<Partial<Record<StopReason, string>>> = {
+  deadline: 'Coverage is limited. Research stopped at the time limit for evidence collection, so the evidence covers less than the question asks.',
+  budget: 'Coverage is limited. Research reached a limit on work or spend, so the evidence covers less than the question asks.',
+  user_finalize: 'Coverage is limited. A client ended the research before it was complete, so the evidence covers less than the question asks.',
+  degraded: 'Coverage is limited. A fallback produced a part of the research result, so the evidence can cover less than the question asks.',
+};
+
+/**
  * The sentences of the banner of a report. Each one states a cause that applies to the run (spec.md §2.1):
- * - A `partial` run with a gap in its coverage states the limited coverage.
- * - A report whose verification is partial states the limited verification, also before its run ends.
+ * - A `partial` run with a gap in its coverage states the limited coverage. When a limit stopped its research, the
+ *   sentence states that limit, because it is the cause of the gap. It states the limit also when each question of the
+ *   plan has an answer, because the limit ended the research and more evidence was possible.
+ * - A report whose verification is partial states what its checks found, also before its run ends.
  * - A `partial` run with neither of these states the cause that the service gives in the reason of `run.terminal`,
  *   for example a report that a fallback built. It does not state a limited coverage that the run does not have.
  */
-export function reportCaveats({ status, coverage, reason, report }: Pick<ResearchState, 'status' | 'coverage' | 'reason' | 'report'>): string[] {
+export function reportCaveats({ status, coverage, reason, stopReason, report }: Pick<ResearchState, 'status' | 'coverage' | 'reason' | 'stopReason' | 'report'>): string[] {
   const caveats: string[] = [];
-  if (status === 'partial' && coverage.partial + coverage.missing > 0) caveats.push(COVERAGE_CAVEAT);
+  const limit = stopReason === null ? undefined : LIMIT_CAVEATS[stopReason];
+  if (status === 'partial' && limit !== undefined) caveats.push(limit);
+  else if (status === 'partial' && coverage.partial + coverage.missing > 0) caveats.push(COVERAGE_CAVEAT);
   if (report?.verificationStatus === 'partial') caveats.push(VERIFICATION_CAVEAT);
   if (status === 'partial' && caveats.length === 0) caveats.push(reason ?? NO_CAUSE_CAVEAT);
   return caveats;

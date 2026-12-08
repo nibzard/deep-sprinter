@@ -222,9 +222,13 @@ export async function subscribeToResearchRun(client: ResearchClient, options: St
           break;
         }
         state = await applyEvent(client, state, event, signal);
-        // Only the snapshot has the coverage of the run. A page that follows the run has the snapshot of its start, so
-        // it reads the snapshot when a partial report ends the run. Its banner then states the same cause as after a reload.
-        if (event.type === 'run.terminal' && event.payload.status === 'partial') state = { ...state, coverage: (await readSnapshot()).coverage };
+        // Only the snapshot has the coverage and the stop reason of the run. A page that follows the run has the snapshot
+        // of its start, so it reads the snapshot when a partial report ends the run. Its banner then states the same
+        // causes as after a reload.
+        if (event.type === 'run.terminal' && event.payload.status === 'partial') {
+          const final = await readSnapshot();
+          state = { ...state, coverage: final.coverage, stopReason: final.stopReason };
+        }
         signal?.throwIfAborted();
         onState(state);
         if (event.type === 'run.terminal') return state;

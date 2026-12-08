@@ -277,10 +277,10 @@ test.each([
   expect(state.report).toBe(s.states[3].report);
 });
 
-test('reads the snapshot when a partial report ends the run, so that the view has the coverage of the run', async () => {
+test('reads the snapshot when a partial report ends the run, so that the view has the coverage and the stop reason of the run', async () => {
   const reason = 'The report is partial, because a report writer did not write it.';
   const coverage = { requiredQuestions: 3, covered: 3, partial: 0, missing: 0 };
-  const final = snapshot({ status: 'partial', phase: null, stopReason: 'sufficient', eventWatermark: 4, coverage });
+  const final = snapshot({ status: 'partial', phase: null, stopReason: 'deadline', eventWatermark: 4, coverage });
   // The read fails one time. The client tries again and publishes the end of the run one time, with the coverage.
   const s = script(
     Response.json(snapshot()),
@@ -293,9 +293,11 @@ test('reads the snapshot when a partial report ends the run, so that the view ha
   expect(s.requests.map(({ path }) => path)).toEqual([runPath, `${streamPath}?after=0`, reportPath, runPath, runPath]);
   expect(s.states.map(({ lastEventId }) => lastEventId)).toEqual([0, 1, 2, 3, 4]);
   expect(s.states[3].coverage).toEqual({ requiredQuestions: 0, covered: 0, partial: 0, missing: 0 });
-  expect(state).toMatchObject({ phase: 'report', status: 'partial', reason, coverage });
-  // The snapshot of the end gives its coverage only. The other members stay the ones of the events that the view applied.
-  expect(state.stopReason).toBeNull();
+  expect(s.states[3].stopReason).toBeNull();
+  expect(state).toMatchObject({ phase: 'report', status: 'partial', reason, coverage, stopReason: 'deadline' });
+  // The snapshot of the end gives its coverage and its stop reason. The other members stay the ones of the events that
+  // the view applied.
+  expect(state.findings).toBe(s.states[3].findings);
 
   // Each other end of a run reads no snapshot. A completed run reads its report, because no completion announced it here.
   for (const [status, reason, paths] of [
