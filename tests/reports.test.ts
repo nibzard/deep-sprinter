@@ -92,6 +92,7 @@ const SOURCE_LINES = [
   '- S2: Latency report 2026 <https://reports.example.com/latency>',
   '- S10: Cache pricing <https://pricing.example.com/cache>',
 ].join('\n');
+const PRIMARY_SOURCE_LEGEND = 'A source with the mark (primary source) is the origin of what it states, as the research judged it.';
 const CAVEATS = ['Only two providers publish prices.', 'The latency sample covers one region.'];
 
 const TITLE = '# Fast inference and the cost of deep research';
@@ -1127,6 +1128,37 @@ describe('fallback reports: acceptance 4', () => {
       stopReason: 'budget',
     });
   });
+
+  test('a page is a primary source of a report when a link that supports a claim states that its passage comes from a primary source', () => {
+    const primary = dossier({
+      links: [
+        // A passage of provider A supports a claim, and its link states the tier `primary`.
+        { claimId: 'c_a', passageId: 'p_a', relation: 'supports', sourceTier: 'primary' },
+        // The tier of a link that contradicts a claim gives no mark. A link that states a link with no tier gives no mark.
+        { claimId: 'c_b', passageId: 'p_b', relation: 'contradicts', sourceTier: 'primary' },
+        { claimId: 'c_b', passageId: 'p_b', relation: 'supports', sourceTier: 'secondary' },
+      ],
+    });
+    expect(frameFromDossier(primary).sources.map(({ citationId, primary: mark }) => [citationId, mark])).toEqual([
+      ['S1', undefined],
+      ['S2', true],
+    ]);
+    // A dossier with no such link gives no mark.
+    expect(frameFromDossier(dossier()).sources.some((source) => source.primary === true)).toBe(false);
+    // A link that names a passage of a later capture of a page marks the page.
+    const later = snapshot('src_a_later', 'Provider A pricing, a later excerpt', 'https://a.example.com/pricing');
+    const captured = [...sources, later];
+    const twice = dossier({
+      sources: captured,
+      citations: citationIndexFor(captured),
+      passages: [...dossier().passages, { id: 'p_a_later', sourceId: 'src_a_later', text: 'A published its price again.' }],
+      links: [{ claimId: 'c_founded', passageId: 'p_a_later', relation: 'supports', sourceTier: 'primary' }],
+    });
+    expect(frameFromDossier(twice).sources.map(({ citationId, primary: mark }) => [citationId, mark])).toEqual([
+      ['S1', undefined],
+      ['S2', true],
+    ]);
+  });
 });
 
 describe('final artifact: acceptance 5', () => {
@@ -1829,6 +1861,22 @@ describe('URLs that the writer wrote', () => {
     expect(artifact.verificationStatus).toBe('verified');
     expect(artifact.markdown).toContain(`Provider A publishes prices [S1](${S1_URL}). See also <${S2_URL}> and ${S1_URL}.`);
     expect(SOURCE_LINES).toContain(`- S1: Inference provider pricing index <${S1_URL}>`);
+  });
+
+  test('the source list marks the primary sources, and it states the mark once after the list', () => {
+    const marked = SOURCES.map((source) => (source.citationId === 'S10' ? { ...source, primary: true as const } : source));
+    const artifact = artifactOf(checked(draft()), frame({ sources: marked }));
+    expect(sectionsOf(artifact.markdown).Sources).toBe(
+      [
+        '- S1: Inference provider pricing index <https://pricing.example.com/index>',
+        '- S2: Latency report 2026 <https://reports.example.com/latency>',
+        '- S10: Cache pricing <https://pricing.example.com/cache> (primary source)',
+        '',
+        PRIMARY_SOURCE_LEGEND,
+      ].join('\n'),
+    );
+    // A report with no primary source has no mark and no legend.
+    expect(sectionsOf(artifactOf(checked(draft())).markdown).Sources).toBe(SOURCE_LINES);
   });
 
   test('the source list states the canonical link of a page, which has no parameter that tracks a reader', () => {

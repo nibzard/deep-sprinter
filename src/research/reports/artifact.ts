@@ -223,18 +223,25 @@ function editBody(rest: string, completion: DraftCompletion): ReportResult<Edite
   return { success: true, value: { text: applyEdits(rest, edits), missing } };
 }
 
+// The mark of a primary source in the source list of a report, and the sentence that states what the mark means.
+const PRIMARY_SOURCE_MARK = '(primary source)';
+const PRIMARY_SOURCE_LEGEND = 'A source with the mark (primary source) is the origin of what it states, as the research judged it.';
+
 /**
- * The line of a source in the source list: the citation identifier, the title and the link of its page as a link. The
- * link of a page is its canonical link, which has no parameter that tracks a reader; a source that states none has its
- * captured URL as its link. A URL that is not a safe link stays out of the report, and a source without a title shows
- * its link or its identifier.
+ * The line of a source in the source list: the citation identifier, the title, the link of its page as a link and the
+ * mark of a primary source. The link of a page is its canonical link, which has no parameter that tracks a reader; a
+ * source that states none has its captured URL as its link. A URL that is not a safe link stays out of the report, and
+ * a source without a title shows its link or its identifier.
  */
 function sourceLine(source: ReportSource): string {
   const url = source.canonicalUrl ?? source.url;
   const linkable = AUTOLINK_URL.test(url);
-  const link = linkable ? `<${url}>` : '';
-  const title = escapeInline(source.title) || (linkable ? '' : `Source ${source.citationId}`);
-  return `- ${source.citationId}: ${[title, link].filter((part) => part !== '').join(' ')}`;
+  const parts = [
+    escapeInline(source.title) || (linkable ? '' : `Source ${source.citationId}`),
+    linkable ? `<${url}>` : '',
+    ...(source.primary === true ? [PRIMARY_SOURCE_MARK] : []),
+  ];
+  return `- ${source.citationId}: ${parts.filter((part) => part !== '').join(' ')}`;
 }
 
 /**
@@ -369,7 +376,9 @@ export function buildReportArtifact(
   const sourceLines = [...listed.values()]
     .sort((left, right) => citationNumber(left.citationId) - citationNumber(right.citationId))
     .map(sourceLine);
-  markdown = appendBlock(markdown, `## ${REPORT_HEADINGS.sources}\n\n${sourceLines.join('\n')}`);
+  // The legend of the mark of a primary source follows the list when the list has the mark.
+  const legend = [...listed.values()].some((source) => source.primary === true) ? `\n\n${PRIMARY_SOURCE_LEGEND}` : '';
+  markdown = appendBlock(markdown, `## ${REPORT_HEADINGS.sources}\n\n${sourceLines.join('\n')}${legend}`);
 
   const researchDate = new Date(frame.frozenAt).toISOString().slice(0, 10);
   markdown = appendBlock(

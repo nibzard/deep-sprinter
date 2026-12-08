@@ -163,12 +163,25 @@ export function caveatsFromDossier(dossier: ResearchDossier): string[] {
   return caveats;
 }
 
-/** What a fallback report needs from its dossier: the question, the freeze time, the citation index, the caveats and the stop reason. */
+/**
+ * What a report needs from its dossier: the question, the freeze time, the citation index, the caveats and the stop
+ * reason. The citation index marks a page as a primary source when a link that supports a claim states that a passage
+ * of a capture of that page comes from a primary source.
+ */
 export function frameFromDossier(dossier: ResearchDossier): ReportFrame {
+  const citationOfSource = new Map(dossier.citations.map((citation) => [citation.sourceId, citation.citationId]));
+  const sourceOfPassage = new Map(dossier.passages.map((passage) => [passage.id, passage.sourceId]));
+  const primary = new Set(
+    dossier.links.flatMap(({ relation, sourceTier, passageId }) => {
+      if (relation !== 'supports' || sourceTier !== 'primary') return [];
+      const citation = citationOfSource.get(sourceOfPassage.get(passageId) ?? '');
+      return citation === undefined ? [] : [citation];
+    }),
+  );
   return {
     question: dossier.question,
     frozenAt: dossier.frozenAt,
-    sources: sourcesFromDossier(dossier),
+    sources: sourcesFromDossier(dossier).map((source) => (primary.has(source.citationId) ? { ...source, primary: true } : source)),
     caveats: caveatsFromDossier(dossier),
     stopReason: dossier.stopReason,
   };

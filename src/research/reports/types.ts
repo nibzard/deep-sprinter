@@ -153,6 +153,11 @@ export interface ReportSource {
   readonly url: string;
   /** The link that identifies the page of the source. A source of a dossier that an older build froze has no such member. */
   readonly canonicalUrl?: string;
+  /**
+   * `true` when a link of the dossier states that a passage of a capture of the page comes from a primary source. The
+   * source list of a report marks such a source.
+   */
+  readonly primary?: true;
 }
 
 /**
