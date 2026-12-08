@@ -23,6 +23,8 @@ import {
 import type { ResearchMode, ResearchPlan } from '../src/research/runs/index';
 import { frameFromDossier, sourcesFromDossier, type ReportArtifact } from '../src/research/reports/index';
 import {
+  MAX_WRITER_CONTEXT_TOKENS,
+  PROVIDER_LIMITS,
   WRITER_CONTEXT_CHARS,
   WRITER_CONTEXT_TOKENS,
   WRITER_RANK_FACTORS,
@@ -588,6 +590,31 @@ describe('the budget of the context by research mode: acceptance 2', () => {
     // A call without a mode gets the budget of Deep.
     expect(writerContextOf(dossier)).toEqual(deep);
     expectDescending(deep);
+  });
+
+  test('a budget that the caller states takes the place of the budget of the mode', () => {
+    const dossier = manyFindings(400, 900);
+    const deep = writerContextOf(dossier, 'deep');
+    const fast = writerContextOf(dossier, 'fast');
+    // The budget of Fast with the mode Deep gives the evidence of Fast, and the budget of Deep with the mode Fast gives
+    // the evidence of Deep. The mode sets the length that the instructions ask for, and nothing else in the context.
+    expect(writerContextOf(dossier, 'deep', WRITER_CONTEXT_TOKENS.fast)).toEqual(fast);
+    expect(writerContextOf(dossier, 'fast', WRITER_CONTEXT_TOKENS.deep)).toEqual(deep);
+    // A budget between the two keeps the findings with the best evidence: the start of the list of Deep.
+    const middle = writerContextOf(dossier, 'fast', 30_000);
+    expect(middle.findings.length).toBeGreaterThan(fast.findings.length);
+    expect(middle.findings.length).toBeLessThan(deep.findings.length);
+    expect(idsOf(middle)).toEqual(idsOf(deep).slice(0, middle.findings.length));
+    expect(charactersOfFindings(middle)).toBeLessThanOrEqual(30_000 * 3);
+    expect(middle.omitted.findings).toBe(400 - middle.findings.length);
+  });
+
+  test('the largest budget that a deployment sets leaves half of a message of the port for the rest of the request', () => {
+    // One token is 3 characters, and a message of the port holds at most `PROVIDER_LIMITS.textMessageChars`.
+    expect(MAX_WRITER_CONTEXT_TOKENS * 3 * 2).toBeLessThanOrEqual(PROVIDER_LIMITS.textMessageChars);
+    expect((MAX_WRITER_CONTEXT_TOKENS + 1) * 3 * 2).toBeGreaterThan(PROVIDER_LIMITS.textMessageChars);
+    // The budget of each preset is under that largest budget.
+    for (const mode of ['fast', 'deep'] as const) expect(WRITER_CONTEXT_TOKENS[mode]).toBeLessThan(MAX_WRITER_CONTEXT_TOKENS);
   });
 
   test('a small dossier gives a short context: the budget is a ceiling and not a size to reach', () => {

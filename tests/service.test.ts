@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ApiStartError, deploymentConfiguration, MAX_WALL_CLOCK_MS } from '../src/api/configuration';
+import { ApiStartError, deploymentConfiguration, MAX_WALL_CLOCK_MS, type DeploymentEnvironment } from '../src/api/configuration';
 import openapiDocument from '../src/api/openapi.json';
 import { InMemoryProviderAttemptLedger, type AttemptOutcome } from '../src/providers/attempt-ledger';
 import { runUsageOf } from '../src/persistence/run-usage';
@@ -487,20 +487,25 @@ describe('the research service', () => {
       const thresholds = { duplicate: 0.8 };
       const writerModes: ReportWriterMode[] = ['default', 'sota'];
       const ceiling = { maxCostUsd: 0.3 };
+      const tuning = { extractionPassages: 12 };
       const r = rig({
         writerModes,
         research,
         frontier: { provider: 'fixture', model: 'frontier-1' },
         calibration: { providerId: 'fixture', modelId: 'judge-1', version: '1', thresholds },
         ceilings: { fast: ceiling },
+        tuning: { fast: tuning },
       });
       // A change of the configuration after the creation of the service does not change the service.
       research.model = 'research-2';
       thresholds.duplicate = 0.1;
       writerModes.splice(0, 1);
       ceiling.maxCostUsd = 0.1;
+      tuning.extractionPassages = 20;
       expect(await r.service.getCapabilities()).toMatchObject({ defaultWriterLabel: 'research-1', writerModes: ['default', 'sota'] });
-      expect((await create(r)).limits.maxCostUsd).toBe(0.3);
+      const created = await create(r);
+      expect(created.limits.maxCostUsd).toBe(0.3);
+      expect((await storedRun(r, created.id)).configuration.tuning?.extractionPassages).toBe(12);
     });
   });
 
@@ -790,7 +795,79 @@ describe('the research service', () => {
       for (const depth of DEPTHS) {
         const preset = RESEARCH_MODE_PRESETS[depth === 'quick' ? 'fast' : 'deep'];
         const started = await readAfterTheStart(AT, configuration, depth);
-        expect(started?.limits.researchDeadlineMs).toBe(MAX_WALL_CLOCK_MS - preset.synthesisVerificationMs);
+        expect(started?.limits.researchDeadlineMs).toBe(MAX_WALL_CLOCK_MS - preset.tuning.synthesisVerificationMs);
+      }
+    });
+  });
+
+  describe('the tuning values of a deployment', () => {
+    /** A run of `depth` that the deployment admits. The result is the configuration of the run that the store holds. */
+    async function admittedConfiguration(environment: DeploymentEnvironment, depth: 'quick' | 'deep'): Promise<RunConfiguration> {
+      const store = InMemoryRunStore.open({ now: () => AT });
+      const service = createResearchService({
+        store,
+        configuration: deploymentConfiguration(environment),
+        identity: { newRunId: () => 'run_tuning', now: () => AT },
+      });
+      const made = await service.createRun(OWNER, { topic: TOPIC, depth, harness: { type: 'massively_parallel' }, idempotencyKey: KEY });
+      const stored = await store.runs.find(made.id);
+      if (stored === null) throw new Error(`The store has no run "${made.id}".`);
+      return stored.run.configuration;
+    }
+
+    test('a deployment that sets no variable leaves the tuning values of the preset of each mode', async () => {
+      expect((await admittedConfiguration({}, 'quick')).tuning).toEqual(RESEARCH_MODE_PRESETS.fast.tuning);
+      expect((await admittedConfiguration({}, 'deep')).tuning).toEqual(RESEARCH_MODE_PRESETS.deep.tuning);
+    });
+
+    test('a variable replaces one value of the preset of its mode, and no other value', async () => {
+      const configuration = await admittedConfiguration(
+        {
+          RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: ' 21000 ',
+          RESEARCH_FAST_EXTRACTION_PASSAGES: '20',
+          RESEARCH_FAST_EXTRACTION_CLAIMS: '6',
+          RESEARCH_FAST_WRITER_CONTEXT_TOKENS: '12000',
+          RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS: '16384',
+          RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000',
+          // An empty variable is the same as a variable that is not set.
+          RESEARCH_DEEP_EXTRACTION_CLAIMS: '  ',
+        },
+        'quick',
+      );
+      expect(configuration.tuning).toEqual({
+        synthesisVerificationMs: 21_000,
+        extractionPassages: 20,
+        extractionClaims: 6,
+        writerContextBudget: 12_000,
+        writerCompletionBudget: 16_384,
+      });
+      // The window of synthesis and verification is inside the wall clock, so a larger window shortens the research deadline.
+      expect((await admittedConfiguration({ RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: '55000' }, 'quick')).limits.researchDeadlineMs).toBe(5_000);
+      expect((await admittedConfiguration({ RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000' }, 'deep')).tuning).toEqual({
+        ...RESEARCH_MODE_PRESETS.deep.tuning,
+        writerContextBudget: 40_000,
+      });
+    });
+
+    test('a value out of the range of its variable stops the start, and the message names the variable', async () => {
+      const refused: readonly [name: string, value: string, range: string][] = [
+        ['RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS', '0', `an integer from 1 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS', String(MAX_WALL_CLOCK_MS + 1), `an integer from 1 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_DEEP_SYNTHESIS_VERIFICATION_MS', '17000.5', `an integer from 1 to ${MAX_WALL_CLOCK_MS}`],
+        ['RESEARCH_FAST_EXTRACTION_PASSAGES', '0', 'an integer from 1 to 50'],
+        ['RESEARCH_FAST_EXTRACTION_PASSAGES', '51', 'an integer from 1 to 50'],
+        ['RESEARCH_DEEP_EXTRACTION_CLAIMS', '101', 'an integer from 1 to 100'],
+        ['RESEARCH_DEEP_EXTRACTION_CLAIMS', 'ten', 'an integer from 1 to 100'],
+        ['RESEARCH_FAST_WRITER_CONTEXT_TOKENS', '66667', 'an integer from 1 to 66666'],
+        ['RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS', '32769', 'an integer from 1 to 32768'],
+        ['RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS', '-1', 'an integer from 1 to 32768'],
+      ];
+      for (const [name, value, range] of refused) {
+        const error = await errorOf(async () => deploymentConfiguration({ [name]: value }), `${name}="${value}"`);
+        expect([error instanceof ApiStartError, error.message], `${name}="${value}"`).toEqual([
+          true,
+          `Invalid ${name}: ${JSON.stringify(value)} is not ${range}.`,
+        ]);
       }
     });
   });
@@ -2125,7 +2202,7 @@ describe('the research service', () => {
   });
 
   describe('the configuration snapshot of a run', () => {
-    test('has the research model, the writer mode, the limits and the calibration settings of the deployment', async () => {
+    test('has the research model, the writer mode, the limits, the calibration settings and the tuning values of the deployment', async () => {
       const r = rig({ ...CONFIGURATION, ceilings: { deep: { maxWallClockMs: 100_000 } } });
       const created = await create(r, {
         depth: 'deep',
@@ -2136,11 +2213,13 @@ describe('the research service', () => {
         writer: { mode: 'sota', provider: 'fixture', model: 'frontier-1' },
         limits: { ...created.limits, maxSearchRoundsPerBranch: RESEARCH_MODE_PRESETS.deep.maxSearchRoundsPerBranch },
         calibration: { providerId: 'fixture', modelId: 'judge-1', version: '1', thresholds: { duplicate: 0.8 } },
+        tuning: { ...RESEARCH_MODE_PRESETS.deep.tuning },
       };
       expect(expected.limits).toMatchObject({ maxCostUsd: 0.9, maxWallClockMs: 100_000 });
       const started = await r.service.advanceRun(created.id, { to: 'researching' });
       expect(started.configuration).toEqual(expected);
       expect(Object.isFrozen(started.configuration)).toBe(true);
+      expect(Object.isFrozen(started.configuration.tuning)).toBe(true);
       // The configuration does not change with the status of the run.
       const stopped = await r.service.stopResearch(created.id, { reason: 'budget' });
       const ended = await r.service.advanceRun(created.id, { to: 'partial' });

@@ -7,6 +7,7 @@ import type { ReportChunk } from '../research/reports/index';
 import type { Id, ResearchMode, ResearchPlan } from '../research/runs/index';
 import type { ResearchTimeWindow } from '../research/runs/time-window';
 import type { GenerationMessage } from './generation/index';
+import type { WriterCallBudgets } from './writing/limits';
 
 /**
  * What an adapter needs for one call (spec.md §9). The caller of the adapter makes the context. The adapter does
@@ -108,6 +109,11 @@ export interface ExtractionInput {
    * passage here, an adapter makes no check of the quotes: the evidence ledger makes it (spec.md §4.5).
    */
   passages?: ExtractionPassage[];
+  /**
+   * The largest number of claims that one extraction states. The task of the prompt names it. Without it, the task
+   * names `MAX_CLAIMS`.
+   */
+  maxClaims?: number;
 }
 
 export interface ExtractionResult {
@@ -206,6 +212,11 @@ export interface TextRequest {
   readonly mode: ResearchMode;
   /** The messages of the request, in the form of the chat protocol that the providers of generation speak. */
   readonly messages: readonly GenerationMessage[];
+  /**
+   * The largest number of completion tokens of the call, when the caller sets it. Without it, the adapter sends the
+   * limit of the budget of the mode.
+   */
+  readonly maxCompletionTokens?: number;
 }
 
 /**
@@ -242,6 +253,11 @@ export interface WriterDraft {
    * supports it. Absent for a draft that is no repair.
    */
   readonly repair?: readonly string[];
+  /**
+   * The budgets of the call, from the tuning values of the run. A member that the draft does not state has the value
+   * of the research mode.
+   */
+  readonly budgets?: WriterCallBudgets;
 }
 
 /**

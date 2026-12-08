@@ -775,6 +775,23 @@ describe('the instructions and the context of the writer: acceptance 3', () => {
     expect(writerMessages(writerContextOf(other), 'fast')[1]?.role).toBe('user');
   });
 
+  test('the budgets of the draft set the evidence that the writer reads and the limit of its completion tokens', async () => {
+    const dossier = dossierOf();
+    const whole = writerContextOf(dossier, 'deep');
+    expect([whole.findings.length, whole.omitted]).toEqual([2, { tables: 0, calculations: 0, unresolved: 0, findings: 0 }]);
+    // A budget of 150 tokens keeps one of the two findings and leaves the unresolved item out.
+    const narrow = writerContextOf(dossier, 'deep', 150);
+    expect([narrow.findings.length, narrow.omitted]).toEqual([1, { tables: 0, calculations: 0, unresolved: 1, findings: 1 }]);
+    const model = textModel({ provider: 'fixture', model: 'writer-1', pieces: [DRAFT] });
+    await collect(createModelReportWriter(model).stream(dossier, context(), { mode: 'deep', version: 1, budgets: { contextTokens: 150, maxCompletionTokens: 4_096 } }));
+    // The request states the limit of its completion tokens, and its context is the one of the budget of the draft.
+    expect(model.calls[0]?.request).toEqual({ task: 'report', mode: 'deep', maxCompletionTokens: 4_096, messages: writerMessages(narrow, 'deep') });
+    // A draft without budgets gets the budget of its mode, and its request states no limit.
+    const plain = textModel({ provider: 'fixture', model: 'writer-1', pieces: [DRAFT] });
+    await collect(createModelReportWriter(plain).stream(dossier, context(), { mode: 'deep', version: 1 }));
+    expect(plain.calls[0]?.request).toEqual({ task: 'report', mode: 'deep', messages: writerMessages(writerContextOf(dossier, 'deep'), 'deep') });
+  });
+
   test('the text sent to the writer has the dossier in blocks of data and the identifiers of its citation index', async () => {
     const dossier = dossierOf();
     const model = textModel({ provider: 'fixture', model: 'writer-1', pieces: [DRAFT] });
@@ -2840,6 +2857,32 @@ describe('the text call of the adapter of Cerebras', () => {
     }
   });
 
+  test('a request that states a limit of completion tokens sends that limit in the place of the limit of the mode, and the reservation counts it', async () => {
+    const ledger = new InMemoryProviderAttemptLedger();
+    const { model } = cerebras({ ledger });
+    const { stream, received } = reportStream();
+    const pieces = model.streamText({ ...requestOf('fast'), maxCompletionTokens: 4_096 }, context());
+    const first = pieces.next();
+    await received.promise;
+    stream.send(contentEvent('A report [S1].'));
+    stream.send(finishEvent('stop'));
+    stream.send(DONE);
+    stream.end();
+    expect(await first).toEqual({ value: 'A report [S1].', done: false });
+    expect((await pieces.next()).done).toBe(true);
+    // The effort of the mode stays, and the limit of the request takes the place of the limit of the mode.
+    const body = bodyOf(0);
+    expect([body.reasoning_effort, body.max_completion_tokens]).toEqual([WRITER_BUDGETS.fast.effort, 4_096]);
+    const attempts = await ledger.listAttempts(RUN);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.reservation).toEqual({
+      costMicroUsd: promptPrice() + completionPrice({ maxCompletionTokens: 4_096 }),
+      requests: 1,
+      inputTokens: promptTokensOf(MESSAGES, {}),
+      outputTokens: 4_096,
+    });
+  });
+
   test('complete always asks for JSON with a strict schema, and the text call asks for no JSON: the writer cannot use complete', async () => {
     script.push({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(completion('# A report in Markdown\n\nIt cites [S1].')) });
     script.push({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(completion('{"value":"ok"}')) });
@@ -3220,6 +3263,8 @@ describe('the text call of the adapter of Cerebras', () => {
       [{ task: 'report', mode: 'fast', messages: [{ role: 'tool', content: 'A result.' }] }, 'request.messages[0].role'],
       [{ task: 'report', mode: 'fast', messages: [{ role: 'user', content: ' \n ' }] }, 'request.messages[0].content'],
       [{ task: 'report', mode: 'fast', messages: [{ role: 'user', content: 'x'.repeat(400_001) }] }, 'request.messages[0].content'],
+      [{ task: 'report', mode: 'fast', messages: MESSAGES, maxCompletionTokens: 0 }, 'request.maxCompletionTokens'],
+      [{ task: 'report', mode: 'fast', messages: MESSAGES, maxCompletionTokens: 2.5 }, 'request.maxCompletionTokens'],
     ];
     for (const [request, detail] of bad) {
       const error = await rejectionOf(() => collect(model.streamText(request as TextRequest, context())));
@@ -3234,6 +3279,8 @@ describe('the text call of the adapter of Cerebras', () => {
       messages: Array.from({ length: 8 }, () => ({ role: 'user', content: 'A.' })),
     });
     expect(Object.isFrozen(parseTextRequest(requestOf('deep'), SITE).messages)).toBe(true);
+    // The limit of the completion tokens is optional. The parser keeps it when the request states it.
+    expect(parseTextRequest({ ...requestOf('deep'), maxCompletionTokens: 4_096 }, SITE)).toEqual({ mode: 'deep', messages: MESSAGES, maxCompletionTokens: 4_096 });
   });
 
   test('the budgets of the writer are above the desired output of its mode, with an effort of reasoning for each mode', () => {

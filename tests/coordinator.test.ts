@@ -16,9 +16,10 @@ import {
   type EvidenceLedger,
   type FindingCard,
   type ResearchClaim,
+  type ResearchDossier,
 } from '../src/research/evidence/index';
 import { reassembleDraft } from '../src/research/reports/index';
-import { isTerminalStatus, type DossierStopReason, type OptimizeFor, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
+import { isTerminalStatus, RESEARCH_MODE_PRESETS, type DossierStopReason, type OptimizeFor, type ResearchPlan, type ResearchRun, type RunPolicy, type RunStopReason } from '../src/research/runs/index';
 import { migrate, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
@@ -35,6 +36,8 @@ import {
   ratingOf,
   normalizeQuery,
   reportWritersOf,
+  writerContextOf,
+  writerMessages,
   toProviderError,
   type CallContext,
   type Complexity,
@@ -3230,7 +3233,8 @@ describe('the report writer of the coordinator: a fake text model through the en
     // members, and the end of the wall clock of the run as its deadline.
     expect(model.calls).toHaveLength(1);
     const call = model.calls[0] as SentCall;
-    expect(call.request).toMatchObject({ task: 'report', mode: ended.request.mode });
+    // The request states the limit of the completion tokens of the tuning values of the run.
+    expect(call.request).toMatchObject({ task: 'report', mode: ended.request.mode, maxCompletionTokens: 12_288 });
     expect(Object.keys(call.context).sort()).toEqual(['deadlineMs', 'reservationId', 'runId', 'signal', 'taskId', 'traceId']);
     const { synthesisStartedAt } = await service.loadRun(ended.id);
     expect(call.context).toMatchObject({ runId: created.id, taskId: writing[0]?.taskKey, deadlineMs: synthesisDeadlineOf(ended, synthesisStartedAt) });
@@ -3273,6 +3277,30 @@ describe('the report writer of the coordinator: a fake text model through the en
     for (let index = 1; index < stats.length; index += 1) expect(stats[index]).not.toEqual(stats[index - 1]);
     expect(stats.at(-1)).toEqual([0, (ledger as EvidenceLedger).sources.length, claimCardsIn(ledger as EvidenceLedger).length]);
   }, SLOW);
+
+  test('the writer gets the budgets of the tuning values of the run', async () => {
+    const model = scriptedModel({ pieces: DRAFT_PIECES });
+    const providers = makeProviders({
+      mode: 'fixture',
+      environment: 'test',
+      ledger: ledgerOf(),
+      now: Date.now,
+      textModels: { research: model },
+      // The policy names the model of the test as the research model, and it sets the budgets of the writer of Fast.
+      writerPolicy: { ...DEPLOYMENT, research: { provider: model.provider, model: model.model }, tuning: { fast: { writerContextBudget: 9_000, writerCompletionBudget: 4_096 } } },
+    });
+    const { run, task } = await runAtWriting(providers.writerPolicy);
+    expect(run.configuration.tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, writerContextBudget: 9_000, writerCompletionBudget: 4_096 });
+    expect(await jobHandler('research.synthesize', providers).handler({ runId: run.id, taskKey: task.taskKey, attempt: task.attempt }, fakeContext())).toMatchObject({ ok: true, result: { version: 1 } });
+    expect(model.calls).toHaveLength(1);
+    // The request of the writer states the limit of the completion tokens of the run. The evidence of its context is
+    // the context of the budget of the run.
+    const request = (model.calls[0] as SentCall).request;
+    expect(request).toMatchObject({ task: 'report', mode: 'fast', maxCompletionTokens: 4_096 });
+    const { ledger } = await service.loadRun(run.id);
+    expect(request.messages).toEqual(writerMessages(writerContextOf((ledger as EvidenceLedger).dossier as ResearchDossier, 'fast', 9_000), 'fast'));
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
 
   test('redelivery after a writer loses its claim streams a new draft version', async () => {
     const firstText = '# An interrupted draft\n\n';

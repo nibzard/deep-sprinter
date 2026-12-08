@@ -210,7 +210,7 @@ function admit(
   const researchDeadlineMs = Math.min(
     preset.evidenceDeadlineMs,
     requested.researchDeadlineMs ?? Infinity,
-    maxWallClockMs - preset.synthesisVerificationMs,
+    maxWallClockMs - preset.tuning.synthesisVerificationMs,
   );
   if (researchDeadlineMs < preset.minimumResearchMs) {
     return rejection(
@@ -236,6 +236,7 @@ function admit(
     writer: Object.freeze({ mode: writerMode, ...copyModel(writer) }),
     limits,
     calibration: Object.freeze({ providerId, modelId, version, thresholds: Object.freeze({ ...thresholds }) }),
+    tuning: Object.freeze({ ...preset.tuning }),
   });
   const request: RunRequest = Object.freeze({
     topic,

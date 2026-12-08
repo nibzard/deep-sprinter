@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
 import { OPENAI_COMPATIBLE_PROVIDER, SYSTEMONE_PROVIDER, localDecisionCalibrationOf } from '../providers/local/index';
 import type { CalibrationSettings } from '../research/runs/index';
-import { RESEARCH_MODE_PRESETS, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
+import { RESEARCH_MODE_PRESETS, type ModeTuning, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
+import { MAX_WRITER_CONTEXT_TOKENS, PROVIDER_LIMITS } from '../providers/index';
 import { capabilitiesOf, type DeploymentConfiguration } from '../service/index';
 import { CONTRACT_LIMITS } from '../service/validation/limits';
 import { text } from '../service/validation/primitives';
@@ -83,6 +84,47 @@ function ceilingsOf(environment: DeploymentEnvironment, mode: ResearchMode): Pre
       MAX_WALL_CLOCK_MS,
     ),
     evidenceDeadlineMs: numberAboveZero(environment, `${prefix}_EVIDENCE_DEADLINE_MS`, preset.evidenceDeadlineMs, INTEGER, 'an integer above 0'),
+  };
+}
+
+/**
+ * An integer from `minimum` to `maximum` that a variable of the deployment states. A variable that is not set gives the
+ * fallback.
+ */
+function integerOf(environment: DeploymentEnvironment, name: string, fallback: number, minimum: number, maximum: number): number {
+  const value = valueOf(environment, name);
+  if (value === undefined) return fallback;
+  const number = Number(value);
+  if (!INTEGER.test(value) || !Number.isSafeInteger(number) || number < minimum || number > maximum) {
+    throw invalid(name, value, `an integer from ${minimum} to ${maximum}`);
+  }
+  return number;
+}
+
+/** The largest limit of the completion tokens of a report writer that a deployment sets: four times the value of the preset. The reservation of the call grows with the limit. */
+const MOST_WRITER_COMPLETION_TOKENS = 32_768;
+
+/**
+ * The tuning values of one mode that the deployment sets (spec.md §2.4, §5.1, §5.3). A variable that is not set leaves
+ * the value of the preset.
+ *
+ * - The window of synthesis and verification is at most one day, as the wall clock is. A window that leaves the wall
+ *   clock no time for research makes admission refuse each run of the mode (`limits_below_minimum`).
+ * - One extraction reads at most the sources that the port admits (`PROVIDER_LIMITS.sourcesPerExtraction`), and it states
+ *   at most the claims that the port admits (`PROVIDER_LIMITS.claimsPerExtraction`).
+ * - The evidence of the context of the writer is in one message of the port. `MAX_WRITER_CONTEXT_TOKENS` leaves half of
+ *   that message for the question, the plan, the citation index and the instructions.
+ * - The limit of the completion tokens of the writer is at most `MOST_WRITER_COMPLETION_TOKENS`.
+ */
+function modeTuningOf(environment: DeploymentEnvironment, mode: ResearchMode): Partial<ModeTuning> {
+  const preset = RESEARCH_MODE_PRESETS[mode].tuning;
+  const prefix = `RESEARCH_${mode.toUpperCase()}`;
+  return {
+    synthesisVerificationMs: integerOf(environment, `${prefix}_SYNTHESIS_VERIFICATION_MS`, preset.synthesisVerificationMs, 1, MAX_WALL_CLOCK_MS),
+    extractionPassages: integerOf(environment, `${prefix}_EXTRACTION_PASSAGES`, preset.extractionPassages, 1, PROVIDER_LIMITS.sourcesPerExtraction),
+    extractionClaims: integerOf(environment, `${prefix}_EXTRACTION_CLAIMS`, preset.extractionClaims, 1, PROVIDER_LIMITS.claimsPerExtraction),
+    writerContextBudget: integerOf(environment, `${prefix}_WRITER_CONTEXT_TOKENS`, preset.writerContextBudget, 1, MAX_WRITER_CONTEXT_TOKENS),
+    writerCompletionBudget: integerOf(environment, `${prefix}_WRITER_MAX_COMPLETION_TOKENS`, preset.writerCompletionBudget, 1, MOST_WRITER_COMPLETION_TOKENS),
   };
 }
 
@@ -173,6 +215,7 @@ export function deploymentConfiguration(environment: DeploymentEnvironment): Dep
     frontier,
     calibration: calibrationOf(environment),
     ceilings: { fast: ceilingsOf(environment, 'fast'), deep: ceilingsOf(environment, 'deep') },
+    tuning: { fast: modeTuningOf(environment, 'fast'), deep: modeTuningOf(environment, 'deep') },
   };
 }
 

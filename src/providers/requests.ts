@@ -27,6 +27,8 @@ export const PROVIDER_LIMITS = {
   objectiveChars: 4_000,
   contextSummaryChars: 200_000,
   sourcesPerExtraction: 50,
+  /** Claims in the answer of one extraction. */
+  claimsPerExtraction: 100,
   classificationTextChars: 50_000,
   labelsPerClassification: 50,
   claimChars: 2_000,
@@ -97,6 +99,16 @@ function requireMaxResults(site: ProviderCallSite, value: unknown): number | und
       'request.maxResults',
       `request.maxResults must be an integer from 1 to ${PROVIDER_LIMITS.maxResults}, not ${String(value)}.`,
     );
+  }
+  return value;
+}
+
+/** A count from 1 to `max` that the caller states, or `undefined` when the caller states none. */
+function requireCount(site: ProviderCallSite, detail: string, value: unknown, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > max) {
+    const range = max === Number.MAX_SAFE_INTEGER ? 'an integer of 1 or more' : `an integer from 1 to ${max}`;
+    throw invalidInput(site, detail, `${detail} must be ${range}, not ${String(value)}.`);
   }
   return value;
 }
@@ -208,6 +220,8 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Pa
         const item = requireObject(site, path, value);
         return { id: requireText(site, `${path}.id`, item.id, IDENTIFIER), text: requireText(site, `${path}.text`, item.text, TOPIC) };
       });
+  // The member is optional in the input. The port bounds it, so that the task of the prompt states a count that a model can write.
+  const maxClaims = requireCount(site, 'input.maxClaims', record.maxClaims, PROVIDER_LIMITS.claimsPerExtraction);
   let timeWindow: ExtractionInput['timeWindow'];
   if (record.timeWindow !== undefined) {
     const value = requireObject(site, 'input.timeWindow', record.timeWindow);
@@ -222,6 +236,7 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Pa
     question, objective, sources, passages,
     ...(requiredQuestions === undefined ? {} : { requiredQuestions }),
     ...(timeWindow === undefined ? {} : { timeWindow }),
+    ...(maxClaims === undefined ? {} : { maxClaims }),
   });
 }
 
@@ -264,12 +279,15 @@ export function parseScoreInput(input: unknown, site: ProviderCallSite): ScoreIn
 export interface ParsedTextRequest {
   readonly mode: 'fast' | 'deep';
   readonly messages: readonly GenerationMessage[];
+  /** The limit of the completion tokens that the request states. Absent when the request states none. */
+  readonly maxCompletionTokens?: number;
 }
 
 /**
  * Checks a `TextRequest`. The task is `report` and the mode is `fast` or `deep`. The request has 1 to
  * `PROVIDER_LIMITS.messagesPerTextRequest` messages, and the content of each is text with at most
- * `PROVIDER_LIMITS.textMessageChars` characters. Each problem is an `invalid_input` error that names the member.
+ * `PROVIDER_LIMITS.textMessageChars` characters. `maxCompletionTokens` is optional, and it is an integer of 1 or more.
+ * Each problem is an `invalid_input` error that names the member.
  */
 export function parseTextRequest(request: unknown, site: ProviderCallSite): ParsedTextRequest {
   const record = requireObject(site, 'request', request);
@@ -290,5 +308,6 @@ export function parseTextRequest(request: unknown, site: ProviderCallSite): Pars
     }
     return { role, content: requireText(site, `${detail}.content`, message.content, TEXT_MESSAGE) };
   });
-  return Object.freeze({ mode, messages: Object.freeze(messages) });
+  const maxCompletionTokens = requireCount(site, 'request.maxCompletionTokens', record.maxCompletionTokens);
+  return Object.freeze({ mode, messages: Object.freeze(messages), ...(maxCompletionTokens === undefined ? {} : { maxCompletionTokens }) });
 }

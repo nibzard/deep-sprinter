@@ -1,4 +1,5 @@
 import type { RunIntake } from './intake';
+import type { ModeTuning } from './presets';
 
 export type Id = string;
 export type ISODateTime = string;
@@ -158,6 +159,8 @@ export interface RunConfiguration {
   readonly limits: EffectiveLimits;
   readonly calibration: CalibrationSettings;
   readonly intake?: RunIntake;
+  /** The tuning values in force for the run. A run that a build before them admitted has none; `tuningOf` states the values of each run. */
+  readonly tuning?: ModeTuning;
 }
 
 /** A request of a run after admission applied its defaults. */

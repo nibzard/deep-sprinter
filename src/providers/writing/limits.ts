@@ -31,6 +31,17 @@ export const WRITER_BUDGETS: Readonly<Record<ResearchMode, Readonly<WriterBudget
   }),
 });
 
+/**
+ * The budgets of one call of a report writer that the tuning values of a run set (spec.md §2.4). A member that a draft
+ * does not state has the value of the research mode: `WRITER_BUDGETS` and `WRITER_CONTEXT_TOKENS`.
+ */
+export interface WriterCallBudgets {
+  /** The input tokens of the evidence that the context of the writer holds, at the most. */
+  readonly contextTokens?: number;
+  /** The largest number of completion tokens of the call. The reasoning tokens are completion tokens. */
+  readonly maxCompletionTokens?: number;
+}
+
 // One token is about 0.75 words in English. The instructions state the length in words, because a model cannot count
 // its tokens.
 const WORDS_PER_TOKEN = 0.75;

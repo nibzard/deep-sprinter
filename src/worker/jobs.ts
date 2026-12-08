@@ -26,6 +26,7 @@ import {
   researchTimeWindow,
   synthesisDeadlineOf,
   timeInResearchWindow,
+  tuningOf,
   type CalibrationSettings,
   type QueryPurpose,
   type ResearchRun,
@@ -54,6 +55,7 @@ import {
   type RetrievalPurpose,
   type RetrievedResult,
   type SourceJudgment,
+  type WriterCallBudgets,
 } from '../providers/index';
 import {
   LATE_DELIVERY,
@@ -144,8 +146,6 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
  * branch start together. The pool of the process bounds the branch tasks that run at the same time.
  */
 export const BRANCH_SEARCH_CONCURRENCY = 4;
-/** The most sources that one extraction reads (`PROVIDER_LIMITS.sourcesPerExtraction` of the port). */
-const EXTRACTION_SOURCES = 50;
 /** The supported claims of the run that a branch compares with each of its passages to find a candidate contradiction. */
 const COMPARED_CLAIMS = 200;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
@@ -719,7 +719,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: passageTextOf(content) }));
   const readableIds = new Set(sources.filter(readableCapture).map(({ snapshot }) => snapshot.id));
   const readable = passages.filter((passage) => readableIds.has(passage.sourceId));
-  // The extraction reads at most `EXTRACTION_SOURCES` passages, and it gets only the sources of the passages that it reads.
+  // The extraction reads at most `extractionPassages` passages of the tuning values of the run, and it gets only the
+  // sources of the passages that it reads. It states at most `extractionClaims` claims.
   const sourceById = new Map(sources.map(({ snapshot }) => [snapshot.id, snapshot]));
   const dateRank = (sourceId: string): number => {
     const published = sourceById.get(sourceId)?.publishedAt;
@@ -727,7 +728,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     const day = published.slice(0, 10);
     return day >= timeWindow.start.slice(0, 10) && day <= timeWindow.end.slice(0, 10) ? 0 : 2;
   };
-  const extractionPassages = readable.sort((first, second) => dateRank(first.sourceId) - dateRank(second.sourceId)).slice(0, EXTRACTION_SOURCES);
+  const { extractionPassages: passageCap, extractionClaims } = tuningOf(run);
+  const extractionPassages = readable.sort((first, second) => dateRank(first.sourceId) - dateRank(second.sourceId)).slice(0, passageCap);
   const extractionSources = new Set(extractionPassages.map((passage) => passage.sourceId));
   const requiredIds = new Set(input.requiredQuestionIds);
   const requiredQuestions = (ledger?.plan?.requiredQuestions ?? []).filter(({ id }) => requiredIds.has(id));
@@ -742,6 +744,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
             ...(timeWindow === undefined ? {} : { timeWindow }),
             sources: extractionPassages.map(({ sourceId }) => sourceById.get(sourceId)!),
             passages: extractionPassages,
+            maxClaims: extractionClaims,
           },
           call(),
         ).catch((error: unknown) => {
@@ -936,6 +939,12 @@ function storableWriter(writer: ReportWriter): ReportWriter {
   };
 }
 
+/** The budgets of one call of the report writer, from the tuning values that admission sealed into the run. */
+function writerBudgets(run: ResearchRun): WriterCallBudgets {
+  const { writerContextBudget, writerCompletionBudget } = tuningOf(run);
+  return { contextTokens: writerContextBudget, maxCompletionTokens: writerCompletionBudget };
+}
+
 /** `true` when the service refused the start of a draft because the delivery of the task comes late. */
 const isLateDelivery = (error: unknown): boolean => error instanceof ServiceError && error.path === LATE_DELIVERY;
 
@@ -989,7 +998,7 @@ const synthesizeJob: Job = async ({ run, task, operations, providers, call, now 
     writer: storableWriter(writer),
     dossier,
     context,
-    draft: { mode: run.request.mode, version },
+    draft: { mode: run.request.mode, version, budgets: writerBudgets(run) },
     identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
     pendingClaimCheck: providers.decisions?.checkCitations !== undefined || providers.decisions?.checkCitation !== undefined,
     onChunk: deltas.push,
@@ -1088,7 +1097,7 @@ const verifyJob: Job = async ({ run, task, operations, providers, call, now }) =
       dossier,
       // A new context of a call. Its deadline is the wall clock that remains for the run.
       context: call(),
-      draft: { mode: run.request.mode, version, repair: checked.found.map(({ text }) => text) },
+      draft: { mode: run.request.mode, version, repair: checked.found.map(({ text }) => text), budgets: writerBudgets(run) },
       identity: { id: `report_${randomUUID()}`, createdAt: new Date(now()).toISOString() },
       onChunk: deltas.push,
     });

@@ -11,6 +11,7 @@ import {
   type ValueProvenance,
 } from '../../research/evidence/index';
 import type { Id, ResearchMode } from '../../research/runs/index';
+import { PROVIDER_LIMITS } from '../requests';
 import { claimLinksByClaim, sourcesFromDossier, type ClaimEvidence, type ClaimLinks, type ReportSource } from '../../research/reports/index';
 import { selectByRank, type WriterRank } from './rank';
 
@@ -38,6 +39,13 @@ export const WRITER_CONTEXT_TOKENS: Readonly<Record<ResearchMode, number>> = Obj
 // (spec.md §7.2): one token for 3 characters of the ASCII range, and 2 tokens for each other character. So the budget
 // of a mode in characters is its tokens times 3, and `charactersOf` counts a character of another script as 6.
 const CHARACTERS_PER_TOKEN = 3;
+
+/**
+ * The largest budget of the context of a writer that one message of the port holds: half of `PROVIDER_LIMITS.textMessageChars`,
+ * in tokens. The question, the plan and the citation index are outside the budget and in the same message, so the other
+ * half is for them and for the instructions.
+ */
+export const MAX_WRITER_CONTEXT_TOKENS = Math.floor(PROVIDER_LIMITS.textMessageChars / (2 * CHARACTERS_PER_TOKEN));
 
 /** The budget of the Deep mode in characters: about 50K tokens. `WRITER_CONTEXT_TOKENS` has the budget of each mode. */
 export const WRITER_CONTEXT_CHARS = WRITER_CONTEXT_TOKENS.deep * CHARACTERS_PER_TOKEN;
@@ -207,10 +215,11 @@ type Candidate = Omit<WriterFinding, 'rank'> & { readonly size: number };
 
 /**
  * Makes the context of the writer of a frozen dossier: a projection that reads the dossier and changes nothing in it.
- * A call without a research mode gets the budget of Deep.
+ * A call without a research mode gets the budget of Deep. `contextTokens` is the budget of the run in tokens; a call
+ * without it gets the budget of the mode.
  */
-export function writerContextOf(dossier: ResearchDossier, mode: ResearchMode = 'deep'): WriterContext {
-  const budget = WRITER_CONTEXT_TOKENS[mode] * CHARACTERS_PER_TOKEN;
+export function writerContextOf(dossier: ResearchDossier, mode: ResearchMode = 'deep', contextTokens: number = WRITER_CONTEXT_TOKENS[mode]): WriterContext {
+  const budget = contextTokens * CHARACTERS_PER_TOKEN;
   const index = sourcesFromDossier(dossier);
   const citationOfSource = new Map(index.map((source) => [source.sourceId, source.citationId]));
   const passageOf = new Map(dossier.passages.map((passage) => [passage.id, passage]));

@@ -880,6 +880,18 @@ describe('the research model of Cerebras', () => {
       expect(messagesOf(1)[1]?.content.startsWith(`<<<${other} research question\nAnother question.\n<<<END ${other}\n`)).toBe(true);
     });
 
+    test('the task of extraction states the largest number of claims that its input states', async () => {
+      answers(completion(JSON.stringify(claimAnswer())));
+      answers(completion(JSON.stringify(claimAnswer())));
+      const { model } = cerebras();
+      // An input that states no count gets the count of the port.
+      await model.extract(extraction(), context());
+      expect(messagesOf(0)[1]?.content).toContain('\nExtract at most 10 claims from the passages that help to answer the research question.');
+      // An input that states a count gets that count.
+      await model.extract(extraction({ maxClaims: 6 }), context());
+      expect(messagesOf(1)[1]?.content).toContain('\nExtract at most 6 claims from the passages that help to answer the research question.');
+    });
+
     test('the prompt of extraction holds the text of each passage and asks for a verbatim copy as the quote', async () => {
       const input = extraction();
       answers(completion(JSON.stringify(claimAnswer())));

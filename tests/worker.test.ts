@@ -44,7 +44,7 @@ import {
   type SearchRequest,
   type SearchResult,
 } from '../src/providers/index';
-import { admitRun } from '../src/research/runs/index';
+import { RESEARCH_MODE_PRESETS, admitRun } from '../src/research/runs/index';
 import { ApiStartError, deploymentConfiguration, startApi } from '../src/api/index';
 import { researchEndOf } from '../src/worker/research-loop';
 import { createSequentialRunLoop } from '../src/worker/sequential-loop';
@@ -3196,6 +3196,8 @@ describe('the job adapter', () => {
     expect(input.sources.length).toBe(found);
     const passages = (input.passages ?? []) as { key: string; sourceId: string; text: string }[];
     expect(passages).toHaveLength(input.sources.length);
+    // The tuning values of the preset let one extraction state at most 10 claims.
+    expect(input.maxClaims).toBe(10);
     passages.forEach((passage, index) => {
       expect(passage.key).toBe(`p${index}`);
       expect(input.sources.some((source) => source.id === passage.sourceId)).toBe(true);
@@ -3223,6 +3225,55 @@ describe('the job adapter', () => {
       expect(passages.find((passage) => passage.sourceId === stored.sourceId && passage.text.trim() === stored.text)).toBeDefined();
     }
     expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job reads the passages and states the claims that the tuning values of the run set', async () => {
+    const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // The deployment seals its tuning values into each run that it admits.
+    const tuned = createResearchService({ store, configuration: { ...DEPLOYMENT, tuning: { fast: { extractionPassages: 2, extractionClaims: 4 } } } });
+    const created = await tuned.createRun(OWNER, {
+      topic: TOPIC,
+      depth: 'quick',
+      harness: { type: 'massively_parallel', researchDeadlineMs: 30_000 },
+      idempotencyKey: `worker-test-key-${++keys}`,
+    } as CreateRunInput);
+    const run = await runOf(created.id);
+    expect(run.configuration.tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, extractionPassages: 2, extractionClaims: 4 });
+    await service.advanceRun(run.id, { to: 'researching' });
+    const plan = await providers.research.plan(run.request.topic, callContext(run.id));
+    await service.setPlan(run.id, { plan });
+    const branch = plan.branches[0] as ResearchPlan['branches'][number];
+    const work = { branchId: branch.id, objective: branch.objective, queries: branch.queries, round: 1 };
+    const params = await admitJob(run, 'research.branch', work, work);
+    // The model of the test keeps the input of its calls.
+    const extract = providers.research.extract;
+    const given: ExtractionInput[] = [];
+    const research: WorkerProviders['research'] = {
+      ...providers.research,
+      extract: async (input, context) => {
+        given.push(input);
+        return extract(input, context);
+      },
+    };
+    const { handler } = jobHandler('research.branch', { ...providers, research }, { operations: spyOperations().operations });
+
+    const outcome = await handler(params, fakeContext().ctx);
+
+    expect(outcome.ok).toBe(true);
+    const result = outcome.ok ? outcome.result : {};
+    // The branch found more passages than the run lets one extraction read. The model made one call, it read two
+    // passages with the sources of those passages only, and the task asks it for at most four claims.
+    expect(result.sources as number).toBeGreaterThan(2);
+    expect(given).toHaveLength(1);
+    const input = given[0] as ExtractionInput;
+    expect(input.maxClaims).toBe(4);
+    expect((input.passages ?? []).length).toBe(2);
+    expect(input.sources).toHaveLength(2);
+    expect(input.sources.map((source) => source.id)).toEqual((input.passages ?? []).map((passage) => passage.sourceId));
+    // The batch of the task states each passage of the branch. Only the model read fewer.
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.passages.length).toBe(result.sources as number);
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 

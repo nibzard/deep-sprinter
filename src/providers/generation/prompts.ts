@@ -50,7 +50,7 @@ export function planUser(question: string, referenceTime?: string): string {
   return `${dataOf(blocks)}\n${PLAN_TASK}${timing}`;
 }
 
-/** The most claims that one extraction asks for. The limit of the completion tokens of the role bounds the answer. */
+/** The most claims that one extraction asks for when its input states no count. The limit of the completion tokens of the role bounds the answer. */
 export const MAX_CLAIMS = 10;
 
 export const EXTRACTION_SYSTEM =
@@ -63,8 +63,8 @@ export const EXTRACTION_SYSTEM =
   DATA_RULE +
   ' Return JSON only.';
 
-const EXTRACTION_TASK =
-  `Extract at most ${MAX_CLAIMS} claims from the passages that help to answer the research question. For each claim ` +
+const extractionTask = (maxClaims: number): string =>
+  `Extract at most ${maxClaims} claims from the passages that help to answer the research question. For each claim ` +
   'give "source" (the number of its source), "quote" (a continuous copy of the words of its passage that support the ' +
   `claim, at most ${PASSAGE_TEXT_CHARS} characters) and "text" (the claim on its own, at most ` +
   `${CONTRACT_LIMITS.cardSummaryChars} characters). Give no claim that a passage does not support. Give an empty list ` +
@@ -86,7 +86,7 @@ export function extractionUser(input: ParsedExtractionInput): string {
     ...(input.requiredQuestions?.length ? [['required questions', input.requiredQuestions.map(({ text }, index) => `[${index}] ${text}`).join('\n')] as const] : []),
     ...(input.timeWindow ? [['requested event window (UTC)', `${input.timeWindow.start} through ${input.timeWindow.end}`] as const] : []),
     ...passages,
-  ])}\n${EXTRACTION_TASK}${
+  ])}\n${extractionTask(input.maxClaims ?? MAX_CLAIMS)}${
     input.requiredQuestions?.length ? ' For each claim give "coveredQuestions", an array of the numbers of questions that this claim directly helps answer. Give an empty array for background evidence. A claim related only to the same topic does not answer the question.' : ''
   }${
     input.timeWindow ? ' For each claim give "eventTime" as the event date in YYYY-MM-DD or an ISO timestamp with an explicit time zone, citing a quote that supports that date. Use null if no date is established. Exclude events outside the requested window. Identify the action the source actually supports. For example, a mention, popularity spike or listing does not show that a tool launched. Such context cannot cover a question about launches.' : ''

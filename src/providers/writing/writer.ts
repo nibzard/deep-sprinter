@@ -61,13 +61,14 @@ export async function* reportChunksOf(pieces: AsyncIterable<string>, version: nu
  * model of the run. The `sota` writer is the one on the frontier model of the deployment.
  *
  * The request of the writer has the instructions and the context of the dossier. The context is the projection of the
- * dossier that `writerContextOf` makes, with the budget of the research mode of the draft. The citation index of the
- * context has the identifiers of the index of the dossier, so a citation in a draft resolves against the dossier.
+ * dossier that `writerContextOf` makes, with the budget of the research mode of the draft, or with the budget that the
+ * draft states. The citation index of the context has the identifiers of the index of the dossier, so a citation in a
+ * draft resolves against the dossier.
  */
 export function createModelReportWriter(model: TextModel): ReportWriter {
   return Object.freeze({
     async *stream(dossier: ResearchDossier, context: CallContext, draft: WriterDraft): AsyncGenerator<ReportChunk, void, void> {
-      const writerContext = writerContextOf(dossier, draft.mode);
+      const writerContext = writerContextOf(dossier, draft.mode, draft.budgets?.contextTokens);
       // Without a source that a claim cites, the model can cite no source, and the report would be unsourced (spec.md §7.3).
       if (writerContext.sources.length === 0) {
         throw new ProviderError('invalid_input', {
@@ -79,7 +80,8 @@ export function createModelReportWriter(model: TextModel): ReportWriter {
         });
       }
       const messages = writerMessages(writerContext, draft.mode, draft.repair ?? []);
-      yield* reportChunksOf(model.streamText({ task: 'report', mode: draft.mode, messages }, context), draft.version);
+      const { maxCompletionTokens } = draft.budgets ?? {};
+      yield* reportChunksOf(model.streamText({ task: 'report', mode: draft.mode, messages, ...(maxCompletionTokens === undefined ? {} : { maxCompletionTokens }) }, context), draft.version);
     },
   });
 }

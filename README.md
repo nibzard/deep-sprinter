@@ -198,6 +198,28 @@ The values in `.env.example` are the values of the presets. The six variables wo
 
 The other limit variables of `.env.example` are comments in this build, because no code reads them: the five in-flight caps `RESEARCH_MAX_ACTIVE_RUNS`, `RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT`, `RESEARCH_MAX_SEARCH_INFLIGHT`, `RESEARCH_MAX_DECISION_INFLIGHT` and `RESEARCH_MAX_SYNTHESIS_INFLIGHT`, and the limit of spend for a day, `RESEARCH_ACCOUNT_DAILY_MAX_COST_USD`. A comment on each line names the round and the task that add the code. The same rule holds for `STEEL_API_KEY`: its line becomes active when its task adds the code that reads it. The worker and the API read `INFERENCE_PROFILE`, `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` in this build. `INFERENCE_PROFILE`, `DECISION_PROVIDER` and `TYPESAFE_API_KEY` are active lines. `DECISION_MODEL` is optional, so its line is a comment. The variables of the local profile are comments, because a deployment selects that profile. The next section has them.
 
+### Tuning variables of a mode
+
+A tuning value sets how a run of a mode does its work. It is not a limit. `<MODE>` is `FAST` or `DEEP`:
+
+| Variable | Fast | Deep | Range | It sets |
+|---|---:|---:|---|---|
+| `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS` | 17000 | 40000 | 1 to 86400000 | The time that synthesis and verification get, in milliseconds. |
+| `RESEARCH_<MODE>_EXTRACTION_PASSAGES` | 50 | 50 | 1 to 50 | The passages that one extraction reads, at the most. |
+| `RESEARCH_<MODE>_EXTRACTION_CLAIMS` | 10 | 10 | 1 to 100 | The claims that one extraction states, at the most. |
+| `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` | 15000 | 50000 | 1 to 66666 | The input tokens of the evidence that the report writer reads, at the most. |
+| `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` | 12288 | 12288 | 1 to 32768 | The completion tokens of one call of the report writer, at the most. The reasoning tokens are completion tokens. |
+
+The variables work in this way:
+
+1. The API reads them at its start. It seals the values into each new run, as it does with the limits. The worker reads the values of the run, so a retry and a restart use the same values.
+2. Each value is an integer in its range. A different value stops the API at its start, and the message names the variable: `Invalid RESEARCH_FAST_EXTRACTION_PASSAGES: "51" is not an integer from 1 to 50.` An empty variable or a missing variable leaves the value of the preset.
+3. A tuning value changes no limit. `GET /v1/capabilities` does not publish it.
+4. The window of synthesis and verification must leave time for the research in the wall clock. A window that leaves less than 3 seconds makes admission refuse each run of the mode with `limits_below_minimum`. When you increase `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS`, increase `RESEARCH_<MODE>_WALL_CLOCK_MS` also.
+5. A larger limit of the completion tokens of the writer increases the spend that a run keeps for its report before it admits more research.
+
+Measure before you change a value. `python3 -B -m eval.harness bench` runs a fixed set of questions and stores the cost, the latency and the score of each run, and `bun run ops:inspect-run <run-id>` shows each call of one run.
+
 ### Local inference
 
 The local profile runs generation and decisions on a server of this machine. One Splash process (`brew install incoai/tap/splash`) can serve both: it serves the OpenAI-compatible chat completions and the System One decisions on one port.
@@ -220,7 +242,7 @@ The rules of the profile:
 - `DECISION_MODEL` must be the name of the served model. Splash states that name in each answer, and the calibration applies only to the model that an answer states. The calibration has the uncalibrated thresholds of Jev until a labeled decision set calibrates the local model (T068).
 - The generation and the decisions of one worker process on one address share `LOCAL_RUNTIME_MAX_INFLIGHT` places (default 2). Set it to the `--max-concurrent-requests` of the server.
 - A local call costs nothing in the usage of a run. The attempt ledger records its tokens.
-- A local model is slower than the hosted model. On an Apple M5 Pro, Qwen4-35B-A3B decoded 40 to 93 tokens a second, and a plan took 18 s. Give each call and each run more time: `WORKER_CALL_BUDGET_MS`, `WORKER_BRANCH_CONCURRENCY`, `RESEARCH_FAST_WALL_CLOCK_MS` and `RESEARCH_DEEP_WALL_CLOCK_MS`. `.env.example` has example values.
+- A local model is slower than the hosted model. On an Apple M5 Pro, Qwen4-35B-A3B decoded 40 to 93 tokens a second, and a plan took 18 s. Give each call and each run more time: `WORKER_CALL_BUDGET_MS`, `WORKER_BRANCH_CONCURRENCY`, `RESEARCH_FAST_WALL_CLOCK_MS` and `RESEARCH_DEEP_WALL_CLOCK_MS`. Give the report writer more time also: `RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS` and `RESEARCH_DEEP_SYNTHESIS_VERIFICATION_MS`. `.env.example` has example values.
 
 ### Start the API, the worker and the web client
 

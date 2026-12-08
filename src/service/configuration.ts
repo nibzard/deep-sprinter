@@ -3,6 +3,7 @@ import {
   mapResearchModeToDepth,
   offeredWriterModes,
   resolvePreset,
+  type ModeTuning,
   type ModelSelection,
   type PresetLimits,
   type ResearchMode,
@@ -24,15 +25,18 @@ export type DeploymentConfiguration = RunPolicy;
 
 /** Makes the run policy: a sealed copy of the configuration, so that a later change of the configuration does not change a running service. */
 export function runPolicyOf(configuration: DeploymentConfiguration): RunPolicy {
-  const { writerModes, research, frontier, calibration, ceilings } = configuration;
+  const { writerModes, research, frontier, calibration, ceilings, tuning } = configuration;
   const ceiling = (limits: Partial<PresetLimits> | undefined): Partial<PresetLimits> | undefined =>
     limits === undefined ? undefined : Object.freeze({ ...limits });
+  const sealed = (values: Partial<ModeTuning> | undefined): Partial<ModeTuning> | undefined =>
+    values === undefined ? undefined : Object.freeze({ ...values });
   return Object.freeze({
     writerModes: Object.freeze([...writerModes]),
     research: sealedModel(research),
     frontier: frontier === null ? null : sealedModel(frontier),
     calibration: Object.freeze({ ...calibration, thresholds: Object.freeze({ ...calibration.thresholds }) }),
     ...(ceilings === undefined ? {} : { ceilings: Object.freeze({ fast: ceiling(ceilings.fast), deep: ceiling(ceilings.deep) }) }),
+    ...(tuning === undefined ? {} : { tuning: Object.freeze({ fast: sealed(tuning.fast), deep: sealed(tuning.deep) }) }),
   });
 }
 

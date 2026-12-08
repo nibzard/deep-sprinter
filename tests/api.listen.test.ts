@@ -330,6 +330,29 @@ describe('the listen address of the API', () => {
       variables: { RESEARCH_DEEP_WALL_CLOCK_MS: String(MAX_WALL_CLOCK_MS + 1) },
       refusal: `Invalid RESEARCH_DEEP_WALL_CLOCK_MS: "${MAX_WALL_CLOCK_MS + 1}" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
     },
+    // A tuning value sets how a run of a mode makes its work, and it is no limit. The entry refuses a value out of the range
+    // of its variable.
+    {
+      name: 'RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS with a number that is not an integer',
+      variables: { RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: '17000.5' },
+      refusal: `Invalid RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: "17000.5" is not an integer from 1 to ${MAX_WALL_CLOCK_MS}.`,
+    },
+    {
+      name: 'RESEARCH_FAST_EXTRACTION_PASSAGES above the sources that the port admits',
+      variables: { RESEARCH_FAST_EXTRACTION_PASSAGES: '51' },
+      refusal: 'Invalid RESEARCH_FAST_EXTRACTION_PASSAGES: "51" is not an integer from 1 to 50.',
+    },
+    {
+      name: 'RESEARCH_DEEP_WRITER_MAX_COMPLETION_TOKENS above the largest limit',
+      variables: { RESEARCH_DEEP_WRITER_MAX_COMPLETION_TOKENS: '32769' },
+      refusal: 'Invalid RESEARCH_DEEP_WRITER_MAX_COMPLETION_TOKENS: "32769" is not an integer from 1 to 32768.',
+    },
+    // A tuning value that passes changes no limit: the capabilities are those of the preset.
+    {
+      name: 'RESEARCH_DEEP_WRITER_CONTEXT_TOKENS with an integer',
+      variables: { RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000' },
+      published: { 'limits.deep.maxCostUsd': RESEARCH_MODE_PRESETS.deep.maxCostUsd },
+    },
     // A model is a name, so text is a valid value of `RESEARCH_MODEL`. The capabilities publish it as the label of the default writer.
     { name: 'RESEARCH_MODEL with text', variables: { RESEARCH_MODEL: 'abc' }, published: { defaultWriterLabel: 'abc' } },
     {

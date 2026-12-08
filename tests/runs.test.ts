@@ -37,6 +37,7 @@ import {
   stopResearch,
   synthesisDeadlineOf,
   transition,
+  tuningOf,
   type AdmissionError,
   type ModePreset,
   type NewRunIdentity,
@@ -50,6 +51,8 @@ import {
   type RunStopReason,
   type StopReason,
 } from '../src/research/runs/index';
+import { PROVIDER_LIMITS, WRITER_BUDGETS, WRITER_CONTEXT_TOKENS } from '../src/providers/index';
+import { MAX_CLAIMS } from '../src/providers/generation/prompts';
 import { capabilitiesFixture } from './fixtures/contracts';
 
 test('intake sets breadth and follow-up limits for both modes', () => {
@@ -178,14 +181,13 @@ describe('research modes', () => {
 
 describe('presets: acceptance 6', () => {
   // The table of spec.md §2.4.
-  const SPEC: Record<ResearchMode, Omit<ModePreset, 'minimumResearchMs' | 'minimumResearchCostUsd' | 'synthesisCostUsd' | 'verificationCostUsd'>> = {
+  const SPEC: Record<ResearchMode, Omit<ModePreset, 'minimumResearchMs' | 'minimumResearchCostUsd' | 'synthesisCostUsd' | 'verificationCostUsd' | 'tuning'>> = {
     fast: {
       initialBranches: { min: 4, max: 8 },
       maxBranches: 16,
       maxSearchRequests: 24,
       maxSearchRoundsPerBranch: 2,
       evidenceDeadlineMs: 8_000,
-      synthesisVerificationMs: 17_000,
       maxWallClockMs: 60_000,
       maxCostUsd: 0.35,
     },
@@ -195,11 +197,12 @@ describe('presets: acceptance 6', () => {
       maxSearchRequests: 100,
       maxSearchRoundsPerBranch: 3,
       evidenceDeadlineMs: 20_000,
-      synthesisVerificationMs: 40_000,
       maxWallClockMs: 120_000,
       maxCostUsd: 1.5,
     },
   };
+  // The time budget of synthesis and verification of spec.md §2.4. It is a tuning value of the mode.
+  const SYNTHESIS_VERIFICATION: Record<ResearchMode, number> = { fast: 17_000, deep: 40_000 };
 
   const ceilingOf = (mode: ResearchMode) => {
     const { maxCostUsd, maxWallClockMs, evidenceDeadlineMs } = RESEARCH_MODE_PRESETS[mode];
@@ -217,6 +220,24 @@ describe('presets: acceptance 6', () => {
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode])).toBe(true);
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].initialBranches)).toBe(true);
       expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].synthesisCostUsd)).toBe(true);
+      expect(Object.isFrozen(RESEARCH_MODE_PRESETS[mode].tuning)).toBe(true);
+    }
+  });
+
+  test('the time budget of synthesis and verification is that of spec.md §2.4', () => {
+    for (const mode of MODES) expect(RESEARCH_MODE_PRESETS[mode].tuning.synthesisVerificationMs).toBe(SYNTHESIS_VERIFICATION[mode]);
+  });
+
+  test('the tuning values of the presets agree with the constants of the port that they replace', () => {
+    // A run states its tuning values to the providers. A provider that gets none uses its own constants, so the two
+    // must be the same, or a run of the default values would work differently from a direct call.
+    for (const mode of MODES) {
+      const { tuning } = RESEARCH_MODE_PRESETS[mode];
+      expect([tuning.extractionPassages, tuning.extractionClaims], mode).toEqual([PROVIDER_LIMITS.sourcesPerExtraction, MAX_CLAIMS]);
+      expect([tuning.writerContextBudget, tuning.writerCompletionBudget], mode).toEqual([
+        WRITER_CONTEXT_TOKENS[mode],
+        WRITER_BUDGETS[mode].maxCompletionTokens,
+      ]);
     }
   });
 
@@ -246,6 +267,47 @@ describe('presets: acceptance 6', () => {
     expect(capped).toEqual({ ...RESEARCH_MODE_PRESETS.fast, maxCostUsd: 0.2 });
     expect(resolvePreset(policy({ ceilings: { fast: { maxCostUsd: 0.2 } } }), 'deep')).toEqual(RESEARCH_MODE_PRESETS.deep);
     expect(resolvePreset(policy(), 'deep')).toEqual(RESEARCH_MODE_PRESETS.deep);
+  });
+
+  test('the tuning values of the policy replace the values of the preset, and only the values that the policy sets', () => {
+    const tuned = resolvePreset(policy({ tuning: { fast: { extractionPassages: 20, writerCompletionBudget: 16_384 } } }), 'fast');
+    expect(tuned.tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, extractionPassages: 20, writerCompletionBudget: 16_384 });
+    expect(resolvePreset(policy({ tuning: { fast: { extractionPassages: 20 } } }), 'deep').tuning).toEqual(RESEARCH_MODE_PRESETS.deep.tuning);
+  });
+});
+
+describe('the tuning values of a run', () => {
+  test('admission seals the tuning values of the policy into the run', () => {
+    const run = admit(request(), policy({ tuning: { fast: { synthesisVerificationMs: 25_000, extractionClaims: 6 } } }));
+    expect(run.configuration.tuning).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, synthesisVerificationMs: 25_000, extractionClaims: 6 });
+    expect(Object.isFrozen(run.configuration.tuning)).toBe(true);
+    expect(tuningOf(run)).toEqual({ ...RESEARCH_MODE_PRESETS.fast.tuning, synthesisVerificationMs: 25_000, extractionClaims: 6 });
+    // The other mode keeps the values of the preset.
+    expect(admit(request({ depth: 'deep' })).configuration.tuning).toEqual(RESEARCH_MODE_PRESETS.deep.tuning);
+  });
+
+  test('a run without tuning values uses the values of the preset of its mode', () => {
+    const admitted = admit();
+    const { tuning, ...without } = admitted.configuration;
+    expect(tuning).toEqual(RESEARCH_MODE_PRESETS.fast.tuning);
+    const run: ResearchRun = { ...admitted, request: { ...admitted.request, mode: 'deep' }, configuration: without };
+    expect(tuningOf(run)).toEqual(RESEARCH_MODE_PRESETS.deep.tuning);
+    expect(finalizationReserveOf(run).totalMs).toBe(40_000);
+  });
+
+  test('the reserve of the report and the least limits read the window of the run', () => {
+    const tuned = policy({ tuning: { fast: { synthesisVerificationMs: 25_000 } } });
+    const run = admit(request(), tuned);
+    expect(finalizationReserveOf(run)).toMatchObject({ totalMs: 25_000, verificationMs: 5_000 });
+    expect(minimumLimits(resolvePreset(tuned, 'fast'), 'default').maxWallClockMs).toBe(3_000 + 25_000);
+    // The wall clock must leave the whole window after the least research time.
+    const least = request({ harness: harness({ maxWallClockMs: 27_999 }) });
+    expect(rejectionOf(least, tuned)).toMatchObject({ code: 'limits_below_minimum', path: 'harness.maxWallClockMs', minimum: 28_000 });
+    expect(admit(request({ harness: harness({ maxWallClockMs: 28_000 }) }), tuned).configuration.limits.researchDeadlineMs).toBe(3_000);
+    // A shorter window gives the research more of the wall clock.
+    const shorter = policy({ tuning: { fast: { synthesisVerificationMs: 10_000 } } });
+    const low = admit(request({ harness: harness({ maxWallClockMs: 13_000 }) }), shorter);
+    expect([low.configuration.limits.researchDeadlineMs, finalizationDeadlineOf(low) - Date.parse(low.createdAt)]).toEqual([3_000, 13_000]);
   });
 });
 
@@ -640,6 +702,7 @@ describe('admission: acceptance 3', () => {
             maxSearchRoundsPerBranch: 2,
           },
           calibration: CALIBRATION,
+          tuning: RESEARCH_MODE_PRESETS.fast.tuning,
         },
         finalizeRequested: false,
       },
@@ -958,7 +1021,7 @@ describe('limits: acceptance 3 and acceptance 4', () => {
         const sum = preset.minimumResearchCostUsd + preset.synthesisCostUsd[writer] + preset.verificationCostUsd;
         expect(LEAST_COST[mode][writer], `${mode} ${writer}`).toBeCloseTo(sum, 9);
       }
-      expect(LEAST_WALL_CLOCK[mode]).toBe(preset.minimumResearchMs + preset.synthesisVerificationMs);
+      expect(LEAST_WALL_CLOCK[mode]).toBe(preset.minimumResearchMs + preset.tuning.synthesisVerificationMs);
     }
   });
 
@@ -1020,7 +1083,7 @@ describe('limits: acceptance 3 and acceptance 4', () => {
     });
 
     test('the research deadline leaves the reserve for synthesis and verification inside the wall clock', () => {
-      const reserve = preset.synthesisVerificationMs;
+      const reserve = preset.tuning.synthesisVerificationMs;
       const cases: [number, number][] = [
         [LEAST_WALL_CLOCK[mode], preset.minimumResearchMs],
         [LEAST_WALL_CLOCK[mode] + 1, preset.minimumResearchMs + 1],
@@ -1116,7 +1179,7 @@ describe('the reserve of the report: acceptance 2 and acceptance 4', () => {
     for (const mode of MODES) {
       const preset = RESEARCH_MODE_PRESETS[mode];
       const depth = mapResearchModeToDepth(mode);
-      const least = preset.minimumResearchMs + preset.synthesisVerificationMs;
+      const least = preset.minimumResearchMs + preset.tuning.synthesisVerificationMs;
       const clocks = [least, Math.floor((least + preset.maxWallClockMs) / 2), preset.maxWallClockMs];
       for (const maxWallClockMs of clocks) {
         const run = admit(request({ depth, harness: harness({ maxWallClockMs }) }));
@@ -1126,9 +1189,9 @@ describe('the reserve of the report: acceptance 2 and acceptance 4', () => {
         const label = `${mode} with a wall clock of ${maxWallClockMs} ms`;
         // The report is final when a synthesis that starts at the deadline of the research ends. That time is inside
         // the wall clock of the run, and the verification has one fifth of it after the drafting.
-        expect(final, label).toBe(created + researchDeadlineMs + preset.synthesisVerificationMs);
+        expect(final, label).toBe(created + researchDeadlineMs + preset.tuning.synthesisVerificationMs);
         expect(final - created, label).toBeLessThanOrEqual(maxWallClockMs);
-        expect(final - synthesisDeadlineOf(run), label).toBe(Math.round(preset.synthesisVerificationMs / 5));
+        expect(final - synthesisDeadlineOf(run), label).toBe(Math.round(preset.tuning.synthesisVerificationMs / 5));
       }
     }
   });
@@ -1170,7 +1233,7 @@ describe('optimizeFor: acceptance 5', () => {
 });
 
 describe('configuration snapshot: acceptance 7', () => {
-  test('the run stores the resolved provider, model, writer mode, limits and calibration settings', () => {
+  test('the run stores the resolved provider, model, writer mode, limits, calibration settings and tuning values', () => {
     const run = admit(request({ depth: 'deep', harness: { type: 'massively_parallel', reportWriterMode: 'sota', maxBranches: 8 } }));
     expect(run.configuration).toEqual({
       research: { provider: 'cerebras', model: 'qwen-3.8-27b' },
@@ -1189,8 +1252,9 @@ describe('configuration snapshot: acceptance 7', () => {
         version: 'cal-2026-11-28',
         thresholds: { relevance: 0.7, support: 0.8 },
       },
+      tuning: RESEARCH_MODE_PRESETS.deep.tuning,
     });
-    expect(Object.keys(run.configuration).sort()).toEqual(['calibration', 'limits', 'research', 'writer']);
+    expect(Object.keys(run.configuration).sort()).toEqual(['calibration', 'limits', 'research', 'tuning', 'writer']);
   });
 
   test('the configuration is sealed on each level', () => {

@@ -284,14 +284,17 @@ export function createChatCompletionsModel<P extends string>(
 
   /**
    * The call of a report writer (spec.md §5.3). The request sends the reasoning effort and the limit of the completion
-   * tokens of the budgets of the mode, as each other request does, and no `response_format`. The answer is a stream:
-   * the adapter gives the text of `delta.content` of each chunk as the chunk arrives. The call makes no retry and no
-   * repair. An answer that ended before it was complete is an error after its last piece: the finish reason `length`
-   * means that the draft is truncated.
+   * tokens of the budgets of the mode, as each other request does, and no `response_format`. The request can state
+   * its own limit of the completion tokens: the adapter then sends that limit, and the reservation of the call counts
+   * it. The answer is a stream: the adapter gives the text of `delta.content` of each chunk as the chunk arrives. The
+   * call makes no retry and no repair. An answer that ended before it was complete is an error after its last piece:
+   * the finish reason `length` means that the draft is truncated.
    */
   async function* streamText(request: TextRequest, context: CallContext): AsyncGenerator<string, void, void> {
     const parsed = parseTextRequest(request, TEXT_SITE);
-    const budget = WRITER_BUDGETS[parsed.mode];
+    const budget = parsed.maxCompletionTokens === undefined
+      ? WRITER_BUDGETS[parsed.mode]
+      : { ...WRITER_BUDGETS[parsed.mode], maxCompletionTokens: parsed.maxCompletionTokens };
     const site = TEXT_SITE;
     const body = textBodyOf(configuration, budget.effort, budget.maxCompletionTokens, parsed.messages);
     // The request has no schema, so the estimate of its prompt counts its messages and the fixed part of the prompt.
