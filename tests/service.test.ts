@@ -828,6 +828,7 @@ describe('the research service', () => {
           RESEARCH_FAST_EXTRACTION_CLAIMS: '6',
           RESEARCH_FAST_WRITER_CONTEXT_TOKENS: '12000',
           RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS: '16384',
+          RESEARCH_FAST_PLAN_MAX_BRANCHES: '7',
           RESEARCH_DEEP_WRITER_CONTEXT_TOKENS: '40000',
           // An empty variable is the same as a variable that is not set.
           RESEARCH_DEEP_EXTRACTION_CLAIMS: '  ',
@@ -840,6 +841,7 @@ describe('the research service', () => {
         extractionClaims: 6,
         writerContextBudget: 12_000,
         writerCompletionBudget: 16_384,
+        planMaxBranches: 7,
       });
       // The window of synthesis and verification is inside the wall clock, so a larger window shortens the research deadline.
       expect((await admittedConfiguration({ RESEARCH_FAST_SYNTHESIS_VERIFICATION_MS: '55000' }, 'quick')).limits.researchDeadlineMs).toBe(5_000);
@@ -861,6 +863,8 @@ describe('the research service', () => {
         ['RESEARCH_FAST_WRITER_CONTEXT_TOKENS', '66667', 'an integer from 1 to 66666'],
         ['RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS', '32769', 'an integer from 1 to 32768'],
         ['RESEARCH_FAST_WRITER_MAX_COMPLETION_TOKENS', '-1', 'an integer from 1 to 32768'],
+        ['RESEARCH_FAST_PLAN_MAX_BRANCHES', '0', 'an integer from 1 to 24'],
+        ['RESEARCH_DEEP_PLAN_MAX_BRANCHES', '25', 'an integer from 1 to 24'],
       ];
       for (const [name, value, range] of refused) {
         const error = await errorOf(async () => deploymentConfiguration({ [name]: value }), `${name}="${value}"`);

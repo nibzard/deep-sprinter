@@ -347,6 +347,11 @@ describe('the listen address of the API', () => {
       variables: { RESEARCH_DEEP_WRITER_MAX_COMPLETION_TOKENS: '32769' },
       refusal: 'Invalid RESEARCH_DEEP_WRITER_MAX_COMPLETION_TOKENS: "32769" is not an integer from 1 to 32768.',
     },
+    {
+      name: 'RESEARCH_FAST_PLAN_MAX_BRANCHES with no branch',
+      variables: { RESEARCH_FAST_PLAN_MAX_BRANCHES: '0' },
+      refusal: 'Invalid RESEARCH_FAST_PLAN_MAX_BRANCHES: "0" is not an integer from 1 to 24.',
+    },
     // A tuning value that passes changes no limit: the capabilities are those of the preset.
     {
       name: 'RESEARCH_DEEP_WRITER_CONTEXT_TOKENS with an integer',

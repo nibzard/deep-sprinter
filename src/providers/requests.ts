@@ -12,6 +12,7 @@ import type {
   ExtractionPassage,
   GenerationMessage,
   JudgmentInput,
+  PlanOptions,
   ScoreInput,
 } from './index';
 import { isSourceUrl } from './sources';
@@ -238,6 +239,17 @@ export function parseExtractionInput(input: unknown, site: ProviderCallSite): Pa
     ...(timeWindow === undefined ? {} : { timeWindow }),
     ...(maxClaims === undefined ? {} : { maxClaims }),
   });
+}
+
+/** The most branches that a call of `plan` can state. */
+export const MOST_PLAN_BRANCHES = 50;
+
+/** Checks the options of a call of `plan`. `maxBranches` is an integer from 1 to `MOST_PLAN_BRANCHES`. */
+export function parsePlanOptions(options: unknown, site: ProviderCallSite): PlanOptions {
+  if (options === undefined) return {};
+  const record = requireObject(site, 'options', options);
+  const maxBranches = requireCount(site, 'options.maxBranches', record.maxBranches, MOST_PLAN_BRANCHES);
+  return Object.freeze(maxBranches === undefined ? {} : { maxBranches });
 }
 
 export function parseBranchInput(input: unknown, site: ProviderCallSite): BranchInput {

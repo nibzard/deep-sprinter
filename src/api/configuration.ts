@@ -104,6 +104,9 @@ function integerOf(environment: DeploymentEnvironment, name: string, fallback: n
 /** The largest limit of the completion tokens of a report writer that a deployment sets: four times the value of the preset. The reservation of the call grows with the limit. */
 const MOST_WRITER_COMPLETION_TOKENS = 32_768;
 
+/** The most branches that a deployment lets the task of the plan ask for: the largest number of initial branches of a mode. */
+const MOST_PLAN_BRANCHES_OF_A_MODE = Math.max(...Object.values(RESEARCH_MODE_PRESETS).map((preset) => preset.initialBranches.max));
+
 /**
  * The tuning values of one mode that the deployment sets (spec.md §2.4, §5.1, §5.3). A variable that is not set leaves
  * the value of the preset.
@@ -115,6 +118,8 @@ const MOST_WRITER_COMPLETION_TOKENS = 32_768;
  * - The evidence of the context of the writer is in one message of the port. `MAX_WRITER_CONTEXT_TOKENS` leaves half of
  *   that message for the question, the plan, the citation index and the instructions.
  * - The limit of the completion tokens of the writer is at most `MOST_WRITER_COMPLETION_TOKENS`.
+ * - The most branches of the plan is at most `MOST_PLAN_BRANCHES_OF_A_MODE`. A plan of more branches opens no more
+ *   branches than the target of the intake.
  */
 function modeTuningOf(environment: DeploymentEnvironment, mode: ResearchMode): Partial<ModeTuning> {
   const preset = RESEARCH_MODE_PRESETS[mode].tuning;
@@ -125,6 +130,7 @@ function modeTuningOf(environment: DeploymentEnvironment, mode: ResearchMode): P
     extractionClaims: integerOf(environment, `${prefix}_EXTRACTION_CLAIMS`, preset.extractionClaims, 1, PROVIDER_LIMITS.claimsPerExtraction),
     writerContextBudget: integerOf(environment, `${prefix}_WRITER_CONTEXT_TOKENS`, preset.writerContextBudget, 1, MAX_WRITER_CONTEXT_TOKENS),
     writerCompletionBudget: integerOf(environment, `${prefix}_WRITER_MAX_COMPLETION_TOKENS`, preset.writerCompletionBudget, 1, MOST_WRITER_COMPLETION_TOKENS),
+    planMaxBranches: integerOf(environment, `${prefix}_PLAN_MAX_BRANCHES`, preset.planMaxBranches, 1, MOST_PLAN_BRANCHES_OF_A_MODE),
   };
 }
 

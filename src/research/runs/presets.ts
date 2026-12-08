@@ -1,3 +1,4 @@
+import { PLAN_CAPS } from './queries';
 import type { CalibrationSettings, ModelSelection, ResearchMode, ResearchRun, ReportWriterMode } from './types';
 
 /** The limits of one mode that a deployment can override. They are the `limits` of `/v1/capabilities`. */
@@ -28,6 +29,8 @@ export interface ModeTuning {
   readonly writerContextBudget: number;
   /** The largest number of completion tokens of one call of a report writer. The reasoning tokens are completion tokens. */
   readonly writerCompletionBudget: number;
+  /** The most branches that the task of the plan asks for. The coordinator keeps at least the initial branches of the intake. */
+  readonly planMaxBranches: number;
 }
 
 /** The values of one research mode (spec.md §2.4), with the least limits that admission accepts. */
@@ -74,6 +77,9 @@ function preset(values: ModePreset): ModePreset {
  * - `tuning.extractionPassages` and `tuning.extractionClaims` are what one extraction reads and states since T018.
  * - `tuning.writerContextBudget` is the range of spec.md §5.3: Fast gets the bottom and Deep the top. The limit of the
  *   completion tokens leaves room for the reasoning of the writer above the desired output of the report.
+ * - `tuning.planMaxBranches` is the count that the task of the plan asked for since T018. The baseline of 2026-12-08
+ *   states 5 branches in 9 runs of 12, at an intake target of 7 or 8: the count stops the plan before the intake does.
+ *   A Fast run has 24 search requests, so 8 branches need 2 or 3 queries each. Measure before you change the value.
  * Tune the proposed values with measured prices and latencies.
  */
 export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> = Object.freeze({
@@ -95,6 +101,7 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       extractionClaims: 10,
       writerContextBudget: 15_000,
       writerCompletionBudget: 12_288,
+      planMaxBranches: PLAN_CAPS.branches,
     },
   }),
   deep: preset({
@@ -115,6 +122,7 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
       extractionClaims: 10,
       writerContextBudget: 50_000,
       writerCompletionBudget: 12_288,
+      planMaxBranches: PLAN_CAPS.branches,
     },
   }),
 });

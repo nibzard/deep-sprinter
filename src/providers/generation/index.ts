@@ -2,8 +2,8 @@ import type { z } from 'zod';
 import type { ResearchPlan } from '../../research/runs/index';
 import { createCallContext } from '../call-context';
 import type { ProviderCallSite } from '../errors';
-import type { BranchResult, CallContext, ExtractionResult, ResearchModel } from '../index';
-import { parseBranchInput, parseExtractionInput, parseQuestion } from '../requests';
+import type { BranchResult, CallContext, ExtractionResult, PlanOptions, ResearchModel } from '../index';
+import { parseBranchInput, parseExtractionInput, parsePlanOptions, parseQuestion } from '../requests';
 import { acceptAnalysis, acceptExtraction, acceptPlan } from './answers';
 import {
   ANALYSIS_SYSTEM,
@@ -183,10 +183,11 @@ export function readAnswer<T>(
  */
 export function createResearchModel(generation: GenerationModel): ResearchModel {
   const model: ResearchModel = {
-    async plan(question, context, referenceTime): Promise<ResearchPlan> {
+    async plan(question, context, referenceTime, options): Promise<ResearchPlan> {
       const site: ProviderCallSite = { provider: generation.provider, operation: 'plan' };
       createCallContext(context, site);
       const text = parseQuestion(question, site);
+      const stated = parsePlanOptions(options, site);
       return generation.complete(
         {
           role: 'planning',
@@ -194,7 +195,7 @@ export function createResearchModel(generation: GenerationModel): ResearchModel 
           schema: PlanAnswerSchema,
           messages: [
             { role: 'system', content: PLAN_SYSTEM },
-            { role: 'user', content: planUser(text, referenceTime) },
+            { role: 'user', content: planUser(text, referenceTime, stated) },
           ],
           accept: (answer) => acceptPlan(answer, text, site),
         },

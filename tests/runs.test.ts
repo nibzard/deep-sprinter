@@ -14,6 +14,7 @@ import {
   CreateRunPayloadSchema,
 } from '../src/service/validation/schemas';
 import {
+  PLAN_CAPS,
   defaultWriterCostUsd,
   RESEARCH_MODEL_PRICES,
   RESEARCH_MODE_PRESETS,
@@ -240,6 +241,8 @@ describe('presets: acceptance 6', () => {
         WRITER_CONTEXT_TOKENS[mode],
         WRITER_BUDGETS[mode].maxCompletionTokens,
       ]);
+      // The prompt of the plan asks for at most five branches when a caller states no count.
+      expect(tuning.planMaxBranches, mode).toBe(PLAN_CAPS.branches);
     }
   });
 

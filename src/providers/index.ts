@@ -185,8 +185,14 @@ export interface SearchProvider {
   extractWithStatus?(request: ExtractRequest, context: CallContext): Promise<ExtractOutcome>;
 }
 
+/** What a call of `plan` states. Each member is optional. */
+export interface PlanOptions {
+  /** The most branches that the plan states. Without it, the task of the plan asks for at most five branches. */
+  readonly maxBranches?: number;
+}
+
 export interface ResearchModel {
-  plan(question: string, context: CallContext, referenceTime?: string): Promise<ResearchPlan>;
+  plan(question: string, context: CallContext, referenceTime?: string, options?: PlanOptions): Promise<ResearchPlan>;
   extract(input: ExtractionInput, context: CallContext): Promise<ExtractionResult>;
   analyze(input: BranchInput, context: CallContext): Promise<BranchResult>;
 }

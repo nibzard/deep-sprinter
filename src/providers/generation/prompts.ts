@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { PASSAGE_TEXT_CHARS } from '../../research/evidence/index';
+import { PLAN_CAPS } from '../../research/runs/queries';
 import { researchTimeWindow } from '../../research/runs/time-window';
 import { CONTRACT_LIMITS } from '../../service/validation/limits';
-import type { BranchInput } from '../index';
+import type { BranchInput, PlanOptions } from '../index';
 import type { ParsedExtractionInput } from '../requests';
 
 /**
@@ -30,9 +31,9 @@ export const PLAN_SYSTEM =
   DATA_RULE +
   ' Return JSON only.';
 
-const PLAN_TASK =
+const planTask = (maxBranches: number): string =>
   'Plan the research. Give 1 to 6 "requiredQuestions". Each has a "text" (one question) and an "importance" ' +
-  '(1 for essential, 0 for optional). Give 1 to 5 "branches" with different angles, and include counter-evidence ' +
+  `(1 for essential, 0 for optional). Give 1 to ${maxBranches} "branches" with different angles, and include counter-evidence ` +
   'or limits when the answer can be contested. Each branch has an "objective", "requiredQuestions" (the numbers of ' +
   'the required questions that it serves), "queries" (1 to 4 short web search queries) and, when a branch tests a ' +
   'guess, a "hypothesis". When the question has more than one common meaning, or it leaves open a choice that ' +
@@ -40,14 +41,17 @@ const PLAN_TASK =
   'means, as a time, a place, a unit or a meaning. Each has an "id" (a short identifier) and a "text" (one ' +
   'sentence). A question with one meaning needs no "assumptions".';
 
-/** The user message of a call of `plan`. The question is the research question as the caller stated it. */
-export function planUser(question: string, referenceTime?: string): string {
+/**
+ * The user message of a call of `plan`. The question is the research question as the caller stated it. The task asks
+ * for at most the branches that the caller states, or at most `PLAN_CAPS.branches`.
+ */
+export function planUser(question: string, referenceTime?: string, options: PlanOptions = {}): string {
   const window = referenceTime === undefined ? undefined : researchTimeWindow(question, referenceTime);
   const blocks: [string, string][] = [['research question', question]];
   if (referenceTime !== undefined) blocks.push(['research reference time (UTC)', referenceTime]);
   if (window !== undefined) blocks.push(['requested event window (UTC)', `${window.start} through ${window.end}`]);
   const timing = referenceTime === undefined ? '' : ' Use the supplied clock for relative dates. For a strict time window, focus the first branches on dated primary records and include the actual calendar dates in targeted searches. The run clock is already known. Preserve the requested action, such as a release or launch. A page update, mention or discovery does not establish that the action occurred.';
-  return `${dataOf(blocks)}\n${PLAN_TASK}${timing}`;
+  return `${dataOf(blocks)}\n${planTask(options.maxBranches ?? PLAN_CAPS.branches)}${timing}`;
 }
 
 /** The most claims that one extraction asks for when its input states no count. The limit of the completion tokens of the role bounds the answer. */

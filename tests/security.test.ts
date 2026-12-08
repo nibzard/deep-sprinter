@@ -1291,10 +1291,10 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     expect(after.ledger?.plan).toBeUndefined();
     expect(after.run.configuration.research.provider).not.toBe('attacker');
 
-    // The worker passes the topic and its own run timestamp to the planner.
+    // The worker passes the topic, its own run timestamp and the count of the branches to the planner.
     const jobs = codeLines(readFileSync(join(ROOT, 'src', 'worker', 'jobs.ts'), 'utf8'));
     const planCall = jobs.find((line) => line.includes('providers.research.plan('));
-    expect(planCall).toContain('providers.research.plan(run.request.topic, call(), run.createdAt)');
+    expect(planCall).toContain('providers.research.plan(run.request.topic, call(), run.createdAt, { maxBranches: planMaxBranches })');
     // The user message of the plan has one block of data, and its content is the topic exactly: no passage, no
     // title and no link of a page is in the request of the plan.
     const planUserMessage = planUser(TOPIC);

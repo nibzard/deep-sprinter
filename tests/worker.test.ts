@@ -7,7 +7,7 @@ import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutErr
 import pg from 'pg';
 import { PASSAGE_TEXT_CHARS, hasUnstorableText, type EvidenceLedger, type SourceCapture } from '../src/research/evidence/index';
 import type { ResearchPlan, RunRequestInput } from '../src/research/runs/index';
-import { isTerminalStatus, type ResearchRun } from '../src/research/runs/index';
+import { isTerminalStatus, type ModeTuning, type ResearchRun } from '../src/research/runs/index';
 import { migrate, PersistenceError, PostgresRunStore, PostgresStore, wakeEventName } from '../src/persistence/index';
 import {
   DEFAULT_FIXTURE_SET,
@@ -37,6 +37,7 @@ import {
   type ExtractionInput,
   type FallbackNeed,
   type ParallelSearchProvider,
+  type PlanOptions,
   type ProviderAttemptLedger,
   type ProviderOperation,
   type RetrievalRequest,
@@ -3157,6 +3158,53 @@ describe('the job adapter', () => {
     expect(spy.writes()).toEqual(['setPlan']);
     expect((await attemptsOf(run.id)).length).toBe(1);
     await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the plan job states the most branches of the tuning values of the run to the model, and it keeps them', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // A model that states seven branches for any question, and that keeps the options of its calls.
+    const given: (PlanOptions | undefined)[] = [];
+    const research: WorkerProviders['research'] = {
+      ...base.research,
+      plan: async (question, _context, _referenceTime, options) => {
+        given.push(options);
+        return {
+          question,
+          requiredQuestions: [{ id: 'rq-1', text: question, importance: 1 }],
+          branches: Array.from({ length: 7 }, (_, index) => ({
+            id: `branch-${index + 1}`, objective: `Angle ${index + 1} of: ${question}`, requiredQuestionIds: ['rq-1'], queries: [`${question} angle ${index + 1}`],
+          })),
+        };
+      },
+    };
+    const planOf = async (tuning: Partial<ModeTuning> | undefined, maxBranchesOfRun?: number): Promise<ResearchPlan> => {
+      // The deployment seals its tuning values into each run that it admits.
+      const service = tuning === undefined
+        ? createResearchService({ store, configuration: DEPLOYMENT })
+        : createResearchService({ store, configuration: { ...DEPLOYMENT, tuning: { fast: tuning } } });
+      const created = await service.createRun(OWNER, {
+        topic: TOPIC, depth: 'quick',
+        harness: { type: 'massively_parallel', researchDeadlineMs: 30_000, ...(maxBranchesOfRun === undefined ? {} : { maxBranches: maxBranchesOfRun }) },
+        idempotencyKey: `worker-test-key-${++keys}`,
+      } as CreateRunInput);
+      const run = await runOf(created.id);
+      await service.advanceRun(run.id, { to: 'researching' });
+      const { handler } = jobHandler('research.plan', { ...base, research }, { operations: spyOperations().operations });
+      const params = await admitJob(run, 'research.plan', run.request.topic, { question: run.request.topic });
+      expect((await handler(params, fakeContext().ctx)).ok).toBe(true);
+      const plan = (await service.loadRun(run.id)).ledger?.plan as ResearchPlan;
+      await service.cancelRun(OWNER, run.id);
+      return plan;
+    };
+    // The preset asks for five branches at the most. The coordinator caps the plan of the model at that count, unless
+    // the intake of the question opens more branches. The limit of branches of these two runs keeps the intake at two.
+    expect((await planOf(undefined, 3)).branches).toHaveLength(5);
+    expect(given.at(-1)).toEqual({ maxBranches: 5 });
+    expect((await planOf({ planMaxBranches: 3 }, 3)).branches).toHaveLength(3);
+    expect(given.at(-1)).toEqual({ maxBranches: 3 });
+    // A deployment that asks for eight gets the seven branches of the model.
+    expect((await planOf({ planMaxBranches: 8 })).branches).toHaveLength(7);
+    expect(given.at(-1)).toEqual({ maxBranches: 8 });
   }, DATABASE);
 
   test('the branch job delivers its evidence with the key of its task, and one rejected value does not fail the task', async () => {

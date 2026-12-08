@@ -859,6 +859,17 @@ describe('the research model of Cerebras', () => {
       expect(user?.content).toMatch(/a "hypothesis"\. When the question has more than one common meaning[\s\S]* A question with one meaning needs no "assumptions"\.$/);
     });
 
+    test('the caller states the most branches that the task of the plan asks for', async () => {
+      const { model } = cerebras();
+      answers(completion(JSON.stringify(PLAN_ANSWER)));
+      await model.plan(QUESTION, context(), undefined, { maxBranches: 8 });
+      // The task names the count of the caller. Each other sentence of the task stays.
+      expect(messagesOf(0)[1]?.content).toContain(
+        'Give 1 to 8 "branches" with different angles, and include counter-evidence or limits when the answer can be contested.',
+      );
+      expect(messagesOf(0)[1]?.content).not.toContain('Give 1 to 5 "branches"');
+    });
+
     test('the mark of each block of data carries a digest of the texts of all the blocks of the request', async () => {
       answers(completion(JSON.stringify(claimAnswer())));
       const { model } = cerebras();
@@ -2657,6 +2668,9 @@ describe('the model of generation without a provider', () => {
     const bad: readonly [string, () => Promise<unknown>, string][] = [
       ['plan', () => model.plan('   ', context()), 'question'],
       ['plan', () => model.plan(OVERLONG(CONTRACT_LIMITS.topicChars), context()), 'question'],
+      ['plan', () => model.plan('q', context(), undefined, { maxBranches: 0 }), 'options.maxBranches'],
+      ['plan', () => model.plan('q', context(), undefined, { maxBranches: 51 }), 'options.maxBranches'],
+      ['plan', () => model.plan('q', context(), undefined, { maxBranches: 'eight' as unknown as number }), 'options.maxBranches'],
       ['extract', extract({ question: 'q', objective: 'o' }), 'input.sources'],
       ['extract', extract({ question: 'q', objective: 'o', sources: [], passages: 'none' }), 'input.passages'],
       [

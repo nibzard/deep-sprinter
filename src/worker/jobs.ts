@@ -16,7 +16,6 @@ import {
 } from '../research/evidence/index';
 import { buildReportArtifact, frameFromDossier, type ReportArtifact, type ReportChunk } from '../research/reports/index';
 import {
-  PLAN_CAPS,
   cappedPlan,
   dispatchablePlan,
   finalizationDeadlineOf,
@@ -323,12 +322,15 @@ const planJob: Job = async (work) => {
   const { run, task, operations, providers, call } = work;
   if (isVerificationTask(task)) return verifyEvidence(work);
   if (Array.isArray(task.input?.gapBatch)) return rateGapBatch(work);
+  // The task of the plan asks for at most the branches of the tuning values of the run. The coordinator keeps at least
+  // the initial branches of the intake, because Deep opens one branch for each query of a branch of the plan.
+  const { planMaxBranches } = tuningOf(run);
   const [stated, classification] = await Promise.all([
-    providers.research.plan(run.request.topic, call(), run.createdAt),
+    providers.research.plan(run.request.topic, call(), run.createdAt, { maxBranches: planMaxBranches }),
     classifyIntake(run.request.topic, providers.decisions, call()),
   ]);
   const intake = run.configuration.intake ?? intakeOf(run, classification);
-  const plan = dispatchablePlan(cappedPlan(stated, Math.max(PLAN_CAPS.branches, intake.initialBranches)));
+  const plan = dispatchablePlan(cappedPlan(stated, Math.max(planMaxBranches, intake.initialBranches)));
   // The research model bounds no count. A plan with no required question, no branch or a branch without a query
   // cannot guide the research, and a new attempt gives another plan only by chance: it stays out of the ledger, and
   // the coordinator makes the deterministic plan. The class of the question sets the number of branches that the plan

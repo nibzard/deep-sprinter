@@ -211,6 +211,7 @@ A tuning value sets how a run of a mode does its work. It is not a limit. `<MODE
 | `RESEARCH_<MODE>_EXTRACTION_CLAIMS` | 10 | 10 | 1 to 100 | The claims that one extraction states, at the most. |
 | `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` | 15000 | 50000 | 1 to 66666 | The input tokens of the evidence that the report writer reads, at the most. |
 | `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` | 12288 | 12288 | 1 to 32768 | The completion tokens of one call of the report writer, at the most. The reasoning tokens are completion tokens. |
+| `RESEARCH_<MODE>_PLAN_MAX_BRANCHES` | 5 | 5 | 1 to 24 | The most branches that the plan of a run states. |
 
 The variables work in this way:
 
@@ -218,7 +219,8 @@ The variables work in this way:
 2. Each value is an integer in its range. A different value stops the API at its start, and the message names the variable: `Invalid RESEARCH_FAST_EXTRACTION_PASSAGES: "51" is not an integer from 1 to 50.` An empty variable or a missing variable leaves the value of the preset.
 3. A tuning value changes no limit. `GET /v1/capabilities` does not publish it.
 4. The window of synthesis and verification must leave time for the research in the wall clock. A window that leaves less than 3 seconds makes admission refuse each run of the mode with `limits_below_minimum`. When you increase `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS`, increase `RESEARCH_<MODE>_WALL_CLOCK_MS` also.
-5. The two writer variables set the spend that a run keeps for its report: `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` with 4,000 more input tokens at the input price, and `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` at the output price of the hosted research model. A larger value keeps more spend for the report, so the research admits less work and the least cost limit of the mode is higher.
+5. The plan states at most `RESEARCH_<MODE>_PLAN_MAX_BRANCHES` branches, and a branch has 1 to 4 queries. Each query is one search request of the run. A Fast run has 24 search requests: 8 branches with 3 queries each leave one for the speculative search and none for a follow-up. Deep opens one branch for each query of a branch of the plan, so its plan needs no more branches than 5.
+6. The two writer variables set the spend that a run keeps for its report: `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` with 4,000 more input tokens at the input price, and `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS` at the output price of the hosted research model. A larger value keeps more spend for the report, so the research admits less work and the least cost limit of the mode is higher.
 
 Measure before you change a value. `python3 -B -m eval.harness bench` runs a fixed set of questions and stores the cost, the latency and the score of each run, and `bun run ops:inspect-run <run-id>` shows each call of one run.
 

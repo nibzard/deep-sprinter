@@ -56,8 +56,8 @@ export function intakeOf(run: ResearchRun, classification: IntakeClassification)
  *
  * - More branches than the target: the branches that serve the most important questions stay. The order of the plan stays.
  * - Fewer branches in the mode `deep`: the queries of a branch with several queries become one branch for each, until
- *   the run reaches the target. The prompt of the plan asks for five branches at the most, and Deep opens 12 to 24
- *   (spec.md §2.4).
+ *   the run reaches the target. The task of the plan asks for at most `planMaxBranches` branches (five in the presets),
+ *   and Deep opens 12 to 24 (spec.md §2.4).
  * - Fewer branches in the mode `fast`: the plan stays as the research model stated it. The evidence budget of Fast is
  *   short, and more branch tasks would wait for a free worker.
  */
