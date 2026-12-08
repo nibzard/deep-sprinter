@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { hasUnstorableText, type EvidenceLedger } from '../research/evidence/index';
+import { distinctSourceCount, hasUnstorableText, type EvidenceLedger } from '../research/evidence/index';
 import type { ReportArtifact, ReportDraft } from '../research/reports/index';
 import { isTerminalStatus, type Id, type ISODateTime, type ResearchRun } from '../research/runs/index';
 import type { RunEvent, RunPhase, RunStats, RunTimings } from './index';
@@ -200,7 +200,7 @@ export class InMemoryRunStore implements RunStore {
         stats,
         timings: timingsOf(stageStarts, run.status, Date.parse(createdAt), Date.parse(updatedAt), now),
         coverage: coverageOf(ledger?.coverage ?? [], ledger?.plan?.requiredQuestions.length ?? 0),
-        usage: { ...usage, sources: new Set(ledger?.sources.map(({ canonicalUrl }) => canonicalUrl)).size },
+        usage: { ...usage, sources: distinctSourceCount(ledger?.sources ?? []) },
         cards: ledger?.cards ?? [],
       };
     };

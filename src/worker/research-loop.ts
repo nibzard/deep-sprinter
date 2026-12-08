@@ -1,4 +1,4 @@
-import { hasMeaningfulEvidence, isAssumptionCard, type EvidenceLedger } from '../research/evidence/index';
+import { distinctSourceCount, hasMeaningfulEvidence, isAssumptionCard, type EvidenceLedger } from '../research/evidence/index';
 import { MATERIAL_IMPORTANCE, coverageState, materialQuestions } from '../research/evidence/material';
 import { finalizationDeadlineOf, synthesisDeadlineOf } from '../research/runs/presets';
 import {
@@ -159,6 +159,11 @@ export function coverageAdequate(ledger: EvidenceLedger): boolean {
 /** The cards of the claims of a run. The cards of the assumptions of the plan are not findings. */
 function findingsOf(ledger: EvidenceLedger | null): number {
   return ledger?.cards.filter((card) => !isAssumptionCard(card)).length ?? 0;
+}
+
+/** The sources of a run that a client counts (spec.md §2.1: "distinct sources examined"): each page once. */
+function sourcesExaminedOf(ledger: EvidenceLedger | null): number {
+  return distinctSourceCount(ledger?.sources ?? []);
 }
 
 /** `true` when a required question of the plan that is material to the answer has no evidence or has a conflict. */
@@ -564,7 +569,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       // The verification ends its work on the state of the ledger before the dossier freezes.
       const verification = await adversarial(true);
       if (inFlight > 0 || verification.open || verification.admitted > 0) {
-        await progress(context, { phase: 'investigating', activeBranches: inFlight, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
+        await progress(context, { phase: 'investigating', activeBranches: inFlight, sourcesExamined: sourcesExaminedOf(ledger), findings: findingsOf(ledger) });
         return { action: 'wait', deadlineAt: new Date(Math.min(end, verification.wakeAt)).toISOString() };
       }
       await stop('sufficient');
@@ -598,7 +603,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         if (ledger !== null) for (const { id } of materialQuestions(ledger)) material.add(id);
         plannedRun = loaded.run;
       } else {
-        await progress(context, { phase: 'discovering', activeBranches: active, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger) });
+        await progress(context, { phase: 'discovering', activeBranches: active, sourcesExamined: sourcesExaminedOf(ledger), findings: findingsOf(ledger) });
         return { action: 'wait', deadlineAt: new Date(end).toISOString() };
       }
     }
@@ -656,14 +661,14 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     const verification = await adversarial(false);
     const until = Math.min(followUps.wakeAt, retryAt, verification.wakeAt);
     if (active > 0 || verification.open || until < end) {
-      await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: evidence.sources.length, findings: findingsOf(evidence) });
+      await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: sourcesExaminedOf(evidence), findings: findingsOf(evidence) });
       return { action: 'wait', deadlineAt: new Date(until).toISOString() };
     }
     // No branch work is open, and none can start. The last verification reads the state of the ledger after the last
     // evidence: it waits for no window. An investigation that it asks for is a branch task, so the research goes on.
     const last = await adversarial(true);
     if (last.open || last.admitted > 0) {
-      await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: evidence.sources.length, findings: findingsOf(evidence) });
+      await progress(context, { phase: 'investigating', activeBranches: active, sourcesExamined: sourcesExaminedOf(evidence), findings: findingsOf(evidence) });
       return { action: 'wait', deadlineAt: new Date(Math.min(end, last.wakeAt)).toISOString() };
     }
     // No research work is open, and none can start. A limit that stopped the research keeps its reason: a limit of work
@@ -688,7 +693,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
         await operations.setPlan(run.id, { plan: fallbackPlan({ question: run.request.topic, evidence: evidenceOf(ledger) }) });
       }
       await operations.freezeDossier(run.id, { stopReason: dossierReason(run.stopReason) });
-      await progress(context, { phase: 'checking', activeBranches: 0, sourcesExamined: ledger?.sources.length ?? 0, findings: findingsOf(ledger ?? null) });
+      await progress(context, { phase: 'checking', activeBranches: 0, sourcesExamined: sourcesExaminedOf(ledger), findings: findingsOf(ledger ?? null) });
       return { action: 'again' };
     }
     // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6). The run keeps the stop
@@ -720,7 +725,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
       } else if (writing.state === 'open' && writing.wakeAt !== undefined) {
         return { action: 'wait', deadlineAt: new Date(writing.wakeAt).toISOString() };
       }
-      await progress(context, { phase: 'writing', activeBranches: 0, sourcesExamined: ledger.sources.length, findings: findingsOf(ledger) });
+      await progress(context, { phase: 'writing', activeBranches: 0, sourcesExamined: sourcesExaminedOf(ledger), findings: findingsOf(ledger) });
       return { action: 'wait', deadlineAt: new Date(deadline).toISOString() };
     }
     // A draft exists, also when the writer stopped before its end: the verification makes the report of the draft.

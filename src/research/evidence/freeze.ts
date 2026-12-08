@@ -37,6 +37,14 @@ export function citationIndexFor(sources: readonly SourceSnapshot[]): readonly C
 }
 
 /**
+ * The count of the pages that a run examined (spec.md §2.1: "distinct sources examined"). A source of the ledger is a
+ * page with one captured content, so a page with two excerpts makes two sources. A reader counts that page once.
+ */
+export function distinctSourceCount(sources: readonly Pick<SourceSnapshot, 'canonicalUrl'>[]): number {
+  return new Set(sources.map((source) => source.canonicalUrl)).size;
+}
+
+/**
  * Freezes the dossier of a run (spec.md §4.6, §6). The dossier is the complete immutable record of the evidence at
  * this moment. Its version is 1.
  *

@@ -2197,6 +2197,43 @@ describe('the research loop of the coordinator: through the entry of the worker'
     expect((await worker.operations.getReport(OWNER, created.id))?.id).toBe(report?.id);
   }, SLOW);
 
+  test('the count of the sources that a run examined counts a page once when two captures of it have two excerpts', async () => {
+    const worker = await startInProcess();
+    const policy = worker.providers.retrieval;
+    let again = true;
+    (worker.providers as { retrieval: typeof policy }).retrieval = {
+      ...policy,
+      retrieve: async (request, context) => {
+        const outcome = await policy.retrieve(request, context);
+        // One answer of a search states the first page of its results a second time, with another excerpt.
+        if (!again || outcome.results.length === 0) return outcome;
+        again = false;
+        const first = outcome.results[0] as RetrievedResult;
+        const snippet = `${first.snippet}\n\nThe same page states more in a later excerpt of the search.`;
+        return { ...outcome, results: [first, { ...first, snippet, contentHash: contentHashOf(snippet), rank: first.rank + 1 }] };
+      },
+    };
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    const ended = await waitTerminal(created.id);
+    expect(ended.status).toBe('partial');
+
+    // The ledger keeps the two captures of the page, because their content differs. The reader sees one source.
+    const { ledger } = await service.loadRun(created.id);
+    const pages = new Set((ledger?.sources ?? []).map((source) => source.canonicalUrl)).size;
+    expect((ledger?.sources ?? []).length).toBe(pages + 1);
+    const events = await eventsOf(created.id);
+    const counts = events.filter((event) => event.type === 'run.stats').map((event) => event.sourcesExamined as number);
+    // No count of the run states the two captures as two sources.
+    expect(counts.every((count) => count <= pages)).toBe(true);
+    // The research ended. The count that the phase `checking` publishes, and the last count of the run, state each page
+    // of the ledger.
+    const checking = events.findIndex((event) => event.type === 'run.phase' && event.phase === 'checking');
+    expect(events[checking + 1]).toMatchObject({ type: 'run.stats', sourcesExamined: pages });
+    expect(events.filter((event) => event.type === 'run.stats').at(-1)).toMatchObject({ sourcesExamined: pages });
+    // The usage of the run counts the same pages.
+    expect((await worker.operations.getRun(OWNER, created.id)).usage.sources).toBe(pages);
+  }, SLOW);
+
   test('a run whose research finds no meaningful evidence fails: the stop reason is `low_expected_value`, and the reason is a text for a user', async () => {
     const worker = await startInProcess();
     const created = await worker.operations.createRun(OWNER, requestOf({ topic: INSUFFICIENT_QUESTION }));
