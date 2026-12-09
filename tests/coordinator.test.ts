@@ -4216,6 +4216,7 @@ function scriptedRetrieval(
   const retrieval: RetrievalPolicy = {
     default: policy.default,
     complementary: policy.complementary,
+    refusedLinks: policy.refusedLinks,
     retrieve: async (request, context) => {
       const index = calls.length;
       calls.push({ request, context });

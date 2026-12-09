@@ -280,6 +280,11 @@ export interface WorkerProviderOptions {
    */
   readonly retrievalConfiguration?: RetrievalConfiguration;
   /**
+   * `SEARCH_REFUSED_LINK_PATTERNS`: the patterns of the links that the search refuses. A search result whose link
+   * matches one of them gives no source. Without the patterns, the search refuses no link.
+   */
+  readonly refusedLinkPatterns?: readonly RegExp[];
+  /**
    * The policy that names the report writers of the live mode: the modes and their models. Without it, the process
    * offers the `default` writer on its research model, and the `sota` writer when `frontierModel` names a frontier model.
    */
@@ -318,6 +323,7 @@ function retrievalOf(
   primary: PolicyProvider,
   complementary: PolicyProvider | undefined,
   configuration: RetrievalConfiguration | undefined,
+  refusedLinks: readonly RegExp[] | undefined,
   now: () => number,
   budget: ReturnType<typeof searchBudgetOf>,
 ): RetrievalPolicy {
@@ -325,6 +331,7 @@ function retrievalOf(
     default: primary,
     ...(complementary === undefined ? {} : { complementary }),
     configuration: configuration ?? (complementary === undefined ? ONE_PROVIDER_RETRIEVAL_CONFIGURATION : DOCUMENTED_RETRIEVAL_CONFIGURATION),
+    ...(refusedLinks === undefined ? {} : { refusedLinks }),
     ...budget,
     now,
   });
@@ -423,7 +430,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     return {
       mode,
       label: fixture.label,
-      retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, now, budget),
+      retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, options.refusedLinkPatterns, now, budget),
       research: fixture.research,
       decisions,
       decisionsFor: () => decisions,
@@ -552,7 +559,7 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   return {
     mode,
     label: null,
-    retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, now, budget),
+    retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, options.refusedLinkPatterns, now, budget),
     research,
     // The research model answers constrained JSON, so it is the second judge of the worker.
     judge: options.judge ?? research,

@@ -105,6 +105,30 @@ function positiveIntegerOf(environment: NodeJS.ProcessEnv, name: string): number
   return count;
 }
 
+/**
+ * The patterns of the variable `name`: a JSON array of regular expressions. Without the variable, or with an empty
+ * value, the list is empty.
+ */
+function linkPatternsOf(environment: NodeJS.ProcessEnv, name: string): RegExp[] {
+  const value = environment[name];
+  if (value === undefined || value.trim() === '') return [];
+  const refused = (): never => {
+    throw new WorkerStartError(`${name} is "${value}". It must be a JSON array of regular expressions.`);
+  };
+  let list: unknown;
+  try {
+    list = JSON.parse(value);
+  } catch {
+    return refused();
+  }
+  if (!Array.isArray(list) || list.some((pattern) => typeof pattern !== 'string')) return refused();
+  try {
+    return list.map((pattern) => new RegExp(pattern));
+  } catch {
+    return refused();
+  }
+}
+
 function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: NodeJS.ProcessEnv): WorkerSettings {
   const concurrency = { ...WORKER_SETTINGS.concurrency, ...partial?.concurrency };
   const branchConcurrency = positiveIntegerOf(environment, WORKER_ENVIRONMENT.branchConcurrency);
@@ -177,6 +201,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const researchBaseUrl = ofDeployment(given.researchBaseUrl, WORKER_ENVIRONMENT.researchBaseUrl);
     const decisionBaseUrl = ofDeployment(given.decisionBaseUrl, WORKER_ENVIRONMENT.decisionBaseUrl);
     const localRuntimeLimit = given.localRuntimeLimit ?? positiveIntegerOf(env, WORKER_ENVIRONMENT.localRuntimeLimit);
+    const refusedLinkPatterns = given.refusedLinkPatterns ?? linkPatternsOf(env, WORKER_ENVIRONMENT.refusedLinkPatterns);
     providers = makeProviders({
       mode,
       environment,
@@ -204,6 +229,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(given.parallelConfiguration === undefined ? {} : { parallelConfiguration: given.parallelConfiguration }),
       ...(given.exaConfiguration === undefined ? {} : { exaConfiguration: given.exaConfiguration }),
       ...(given.retrievalConfiguration === undefined ? {} : { retrievalConfiguration: given.retrievalConfiguration }),
+      ...(refusedLinkPatterns.length === 0 ? {} : { refusedLinkPatterns }),
       ...(given.fixtures === undefined ? {} : { fixtures: given.fixtures }),
       ...(given.corpus === undefined ? {} : { corpus: given.corpus }),
       ...(given.fetch === undefined ? {} : { fetch: given.fetch }),
@@ -297,13 +323,15 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
   }
 
   // The line names the search adapters of the process, so that a person who starts the worker sees whether Exa is on.
+  // Its field `refusedLinkPatterns` states how many patterns of links the search refuses, so that a batch of the
+  // benchmark can state that the deployment blocks the pages that hold the answers of its tasks.
   // The line comes after the first pass of the reconciler: the entry of the process registers its handlers of the
   // signals when this function returns, and nothing waits between that line and their registration. A signal that
   // comes after the line thus stops the worker through `close`, and not with the default action of the signal.
   const retrieval = [providers.retrieval.default.name, providers.retrieval.complementary?.name].filter((name) => name !== undefined);
   log.info(
     providers.label === null ? `The worker started in the live mode. Search adapters: ${retrieval.join(', ')}.` : `The worker started in the fixture mode. ${providers.label}`,
-    { mode, queues, worker: workerName, concurrency: settings.concurrency },
+    { mode, queues, worker: workerName, concurrency: settings.concurrency, refusedLinkPatterns: providers.retrieval.refusedLinks.length },
   );
   const timer = setInterval(() => {
     reconcileOnce().catch((error) => log.error('A pass of the reconciler did not end.', { error: error instanceof Error ? error.message : String(error) }));

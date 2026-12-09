@@ -230,6 +230,8 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   localRuntimeLimit: 'LOCAL_RUNTIME_MAX_INFLIGHT',
   /** The time that one provider call has, in milliseconds (`callBudgetMs`). */
   callBudget: 'WORKER_CALL_BUDGET_MS',
+  /** A JSON array of regular expressions. A search result whose link matches one of them gives no source. */
+  refusedLinkPatterns: 'SEARCH_REFUSED_LINK_PATTERNS',
   /** `DECISION_MODEL`. Without the variable, the decision adapter requests the model of the measured configuration. */
   decisionModel: 'DECISION_MODEL',
   /** The key of the decision provider of the live mode: `TYPESAFE_API_KEY`. */

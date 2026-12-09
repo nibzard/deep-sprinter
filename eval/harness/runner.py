@@ -517,6 +517,7 @@ def _research(client: Client, entry, position: int, plan: Plan, *, batch_id: str
         reason=reason,
         detail=detail,
         report=batch.relative(output, report),
+        leaked_links=batch.leaked_links_of(report_text) if report is not None else [],
         seconds=total,
         spend=admission.spend(),
         **extra,

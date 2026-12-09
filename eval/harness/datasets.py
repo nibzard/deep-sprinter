@@ -15,6 +15,16 @@ import urllib.request
 
 HUB = "https://huggingface.co/datasets"
 BENCHMARKS = ("draco", "researchrubrics")
+# Patterns of the links of pages that hold an answer to a task of these benchmarks: the reports that other agents
+# wrote for the same tasks, and the datasets themselves. `batch.leaked_links_of` finds the ones that a report cites,
+# and the README states the value that refuses them in the worker of the deployment.
+ANSWER_PAGE_PATTERNS = (
+    "Multi-Turn-Evaluation-of-DRAs",
+    "steel-dev/atlas",
+    "odere-pro/software-design-atlas",
+    "datasets/MO-AXO/researchrubrics",
+    "/evals/reports/",
+)
 
 
 @dataclass(frozen=True)

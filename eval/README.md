@@ -279,6 +279,30 @@ changes. The files that Git ignores stay out, as they stay out of a commit.
 With `--build`, `source` is `option`, `commit` is that commit, and the three other members
 are `null`.
 
+### Pages that hold the answers of the tasks
+
+Some tasks of the development set have public answers. Other agents published the reports
+that they wrote for the same DRACO tasks, one design document answers a task of
+ResearchRubrics, and the dataset of ResearchRubrics is public. A run that finds such a page
+did not find its evidence alone. A report of the baseline of 2026-12-08 cites one of these
+pages as a source.
+
+Start the worker of the deployment with the patterns of these pages before a batch. The
+search of the worker refuses a result whose link matches one of them, and the start line of
+the worker states the count in `refusedLinkPatterns`:
+
+```sh
+export SEARCH_REFUSED_LINK_PATTERNS='["Multi-Turn-Evaluation-of-DRAs","steel-dev/atlas","odere-pro/software-design-atlas","datasets/MO-AXO/researchrubrics","/evals/reports/"]'
+```
+
+The patterns are in `datasets.ANSWER_PAGE_PATTERNS`. A test states that this file has the
+same value. When you add a pattern, change the two places.
+
+The summary of a batch states how many reports cite such a page (`Leaked pages:`), because
+a page that the patterns do not name can appear. The check reads the links of each stored
+report, so it sees the pages that a report cites and not the pages that a run only examined.
+A batch with a count above zero is not a measurement of the research alone.
+
 ### The research stage
 
 The runner makes one run for each task. The body of the create request holds the prompt of

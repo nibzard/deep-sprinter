@@ -6,7 +6,7 @@ A batch has one output directory, and no two batches share it. It holds:
   system under test, the tasks and the budget.
 - `tasks.json`: the result of each task that ended, in the order of the manifest.
 - `budget.json`: the budget after the last task that ended.
-- `summary.json`: the counts, the spend, the latency and the unfinished work.
+- `summary.json`: the counts, the spend, the latency, the leaked pages and the unfinished work.
 - `reports/BENCHMARK/TASK.md`: the report of a task. Its sidecars are `.usage.json` and `.progress.jsonl`.
 - `verdicts/BENCHMARK/TASK.jsonl`: one record for each criterion that a judge graded.
 """
@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
@@ -57,6 +58,17 @@ INCOMPLETE = "incomplete"
 NOT_GRADED = "not_graded"
 
 INTERRUPTED_DETAIL = "The runner stopped the batch at an interrupt."
+
+ANSWER_PAGE_LINKS = tuple(re.compile(pattern) for pattern in datasets.ANSWER_PAGE_PATTERNS)
+REPORT_LINK = re.compile(r"<(https?://[^>\s]+)>")
+
+
+def leaked_links_of(text) -> list[str]:
+    """
+    The links in the text of a report that lead to a page which holds an answer to a task of the benchmarks. Each
+    link is stated once, in the order of the report.
+    """
+    return list(dict.fromkeys(link for link in REPORT_LINK.findall(text) if any(pattern.search(link) for pattern in ANSWER_PAGE_LINKS)))
 
 
 def utc_now() -> str:
@@ -365,7 +377,8 @@ def in_pool(entries, work, *, concurrency: int, recorder: Recorder, on_interrupt
 def result_of(entry, status: str, *, reason=None, detail=None, resumed=False, report=None, seconds=None, spend=None, **extra) -> dict:
     """
     The result of one task. `spend` is `None` before the task ran. It states `known_usd` (`None` when the actual
-    charge is not known), `unknown_usd` and `reservation_usd`.
+    charge is not known), `unknown_usd` and `reservation_usd`. `leaked_links` states each link of the report that
+    leads to a page which holds an answer to the task.
     """
     benchmark, _, task = entry
     return {
@@ -431,10 +444,14 @@ def summarize(run: dict, results: list[dict], budget) -> dict:
         if grading["status"] == INCOMPLETE:
             reasons[grading["reason"]] = reasons.get(grading["reason"], 0) + 1
     unfinished = [entry for result in results for entry in unfinished_of(result)]
+    # A report of a batch that an earlier build wrote states no leaked links, so it is not in the count.
+    checked = [result for result in results if result["report"] is not None and "leaked_links" in result]
+    leaked = {"reports_checked": len(checked), "cited": {f"{result['benchmark']}:{result['id']}": result["leaked_links"] for result in checked if result["leaked_links"]}}
     return {
         "version": VERSION,
         "batch_id": run["batch_id"],
         "kind": run["kind"],
+        "leaked_links": leaked,
         "tasks": {
             "total": len(results),
             "attempted": len(attempted),
@@ -490,6 +507,11 @@ def summary_lines(summary: dict) -> list[str]:
             f"Latency of {latency['count']} tasks that ended: median {latency['median']} s, p90 {latency['p90']} s, "
             f"from {latency['min']} s to {latency['max']} s."
         )
+    # The summary of a batch that an earlier build wrote states no leaked pages.
+    leaked = summary.get("leaked_links")
+    if leaked and leaked["reports_checked"]:
+        lines.append(f"Leaked pages: {len(leaked['cited'])} of {leaked['reports_checked']} reports cite a page that holds an answer to its task.")
+        lines += [f"  {task}: {link}" for task, links in leaked["cited"].items() for link in links]
     if not grading["requested"]:
         lines.append("Grading: not requested. The reports are stored for the grading step.")
     else:

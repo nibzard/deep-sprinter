@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 import uuid
 
-from eval.harness import __main__ as cli, batch, grading, runner, scoring
+from eval.harness import __main__ as cli, batch, datasets, grading, runner, scoring
 from eval.harness.budget import GRADING, RESEARCH, BatchBudget
 from eval.harness.client import RUNS, ApiProblem, ApiTransportError, Client
 from eval.tests.api_stub import ApiStub, CREATE_PROBLEMS, FAST, DEEP, TERMINAL
@@ -384,6 +384,40 @@ class HelperTests(unittest.TestCase):
             ],
         )
 
+    def test_the_links_of_a_report_that_hold_an_answer_of_a_task_are_stated_in_its_result_and_in_the_summary(self):
+        leaked = "https://github.com/steel-dev/atlas/blob/main/evals/reports/gpt-5.5/097-finance.md"
+        task = "https://github.com/sabharwalrishabh/Multi-Turn-Evaluation-of-DRAs/blob/main/ablations/reports/reports_gpt4.1/task_001_v1.md"
+        report = (
+            "# A report\n\n## Sources\n\n"
+            "- S1: A paper <https://arxiv.org/abs/2401.0001>\n"
+            f"- S2: The report of another agent <{leaked}> (primary source)\n"
+            f"- S3: A copy of that report <{leaked}>\n"
+            f"- S4: A task of DRACO <{task}>\n"
+        )
+        # Each leaked link is stated once, in the order of the report.
+        self.assertEqual(batch.leaked_links_of(report), [leaked, task])
+        self.assertEqual(batch.leaked_links_of("# A report\n\n- S1: A paper <https://arxiv.org/abs/2401.0001>\n"), [])
+        entries = [("draco", {}, SimpleNamespace(id=f"d-{position}", row=position)) for position in range(3)]
+        results = [
+            batch.result_of(entries[0], batch.COMPLETED, report="reports/draco/d-0.md", leaked_links=[leaked]),
+            batch.result_of(entries[1], batch.COMPLETED, report="reports/draco/d-1.md", leaked_links=[]),
+            # A task without a report has no links to state.
+            batch.result_of(entries[2], batch.FAILED, reason="no_report", detail="The report did not come."),
+        ]
+        summary = batch.summarize({"batch_id": "b-1", "kind": "test"}, results, BatchBudget(6.0))
+        self.assertEqual(summary["leaked_links"], {"reports_checked": 2, "cited": {"draco:d-0": [leaked]}})
+        lines = batch.summary_lines(summary)
+        self.assertIn("Leaked pages: 1 of 2 reports cite a page that holds an answer to its task.", lines)
+        self.assertIn(f"  draco:d-0: {leaked}", lines)
+        # The summary of a batch that an earlier build wrote states no leaked pages, and its lines have no count of them.
+        del summary["leaked_links"]
+        self.assertEqual([line for line in batch.summary_lines(summary) if line.startswith("Leaked pages")], [])
+
+    def test_the_readme_states_the_patterns_of_the_pages_that_hold_the_answers_of_the_tasks(self):
+        readme = (batch.EVAL / "README.md").read_text(encoding="utf-8")
+        stated = [text.split("SEARCH_REFUSED_LINK_PATTERNS=", 1)[1] for text in readme.splitlines() if "SEARCH_REFUSED_LINK_PATTERNS=" in text]
+        self.assertEqual([json.loads(value.strip().strip("'\"")) for value in stated], [list(datasets.ANSWER_PAGE_PATTERNS)])
+
     def test_the_commit_of_the_head_of_a_work_tree_is_text(self):
         # The harness is in a Git work tree, or in a copy of the tree without `.git`, as the copy of `bun run verify` is.
         # The rule of `git_head`: the commit is the text of `git rev-parse HEAD` when that command ends with status 0,
@@ -631,6 +665,15 @@ class HttpBatchTests(BenchCase):
             self.assertIsNotNone(result["first_finding_seconds"])
         latency = summary["research"]["latency_seconds"]
         self.assertEqual((latency["count"], summary["research"]["first_finding_seconds"]["count"]), (3, 3))
+
+    def test_a_report_that_cites_a_leaked_page_states_the_page_in_its_result_and_in_the_summary(self):
+        leaked = "https://github.com/steel-dev/atlas/blob/main/evals/reports/gpt-5.5/097-finance.md"
+        with mock.patch.object(batch, "leaked_links_of", side_effect=lambda text: [leaked] if "first question" in text else []):
+            summary, results, output = self.run_batch()
+        tasks = json.loads((output / batch.TASKS_FILE).read_text(encoding="utf-8"))
+        self.assertEqual([result["leaked_links"] for result in tasks], [[leaked], [], []])
+        self.assertEqual(summary["leaked_links"], {"reports_checked": 3, "cited": {"draco:d-0": [leaked]}})
+        self.assertIn("Leaked pages: 1 of 3 reports cite a page that holds an answer to its task.", batch.summary_lines(summary))
 
     def test_the_research_spend_is_the_charge_that_the_api_states(self):
         summary, results, output = self.run_batch()

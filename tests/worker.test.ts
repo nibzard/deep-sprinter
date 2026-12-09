@@ -950,6 +950,7 @@ describe('the keys and the settings of the worker pools', () => {
       decisionBaseUrl: 'DECISION_BASE_URL',
       localRuntimeLimit: 'LOCAL_RUNTIME_MAX_INFLIGHT',
       callBudget: 'WORKER_CALL_BUDGET_MS',
+      refusedLinkPatterns: 'SEARCH_REFUSED_LINK_PATTERNS',
       decisionModel: 'DECISION_MODEL',
       decisionApiKey: 'TYPESAFE_API_KEY',
       frontierProvider: 'FRONTIER_PROVIDER',
@@ -1924,6 +1925,31 @@ describe('the composition root of the worker process', () => {
         expect((await startInProcess({ queues: [] })).settings.concurrency['research.branch']).toBe(WORKER_SETTINGS.concurrency['research.branch']);
       }
       // Each start that refused made no worker: the three that started are the one with the value 1 and the two with an empty value.
+      expect(workers).toHaveLength(3);
+    } finally {
+      if (before === undefined) delete process.env[name];
+      else process.env[name] = before;
+    }
+  }, DATABASE);
+
+  test('the variable of the refused links gives the patterns of the links that the search refuses: an empty value gives none, and a value that is no array of regular expressions refuses the start', async () => {
+    const name = WORKER_ENVIRONMENT.refusedLinkPatterns;
+    const before = process.env[name];
+    const patternsOf = async (value: string): Promise<string[]> => {
+      process.env[name] = value;
+      return (await startInProcess({ queues: [] })).providers.retrieval.refusedLinks.map(String);
+    };
+    try {
+      expect(await patternsOf('["ablations/reports", "steel-dev/atlas"]')).toEqual(['/ablations\\/reports/', '/steel-dev\\/atlas/']);
+      expect(await patternsOf('')).toEqual([]);
+      expect(await patternsOf('  ')).toEqual([]);
+      for (const value of ['ablations/reports', '{"pattern": "a"}', '[1]', '["("]']) {
+        process.env[name] = value;
+        const refused = await errorOf(() => startInProcess({ queues: [] }));
+        expect(refused).toBeInstanceOf(WorkerStartError);
+        expect(refused.message).toBe(`${name} is "${value}". It must be a JSON array of regular expressions.`);
+      }
+      // Each start that refused made no worker: the one with the patterns and the two with an empty value started.
       expect(workers).toHaveLength(3);
     } finally {
       if (before === undefined) delete process.env[name];

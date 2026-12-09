@@ -213,14 +213,17 @@ export interface RetrievedGroup {
 
 /**
  * The results of one answer as `RetrievedResult`, in the order of the provider. A result that gives no source leaves
- * the list: one with a link that the contract refuses, because the caller must get no such link, and one with a
- * snippet without visible text. `refused` counts them.
+ * the list: one with a link that the contract refuses, because the caller must get no such link, one with a link
+ * that matches a pattern of `refusedLinks`, and one with a snippet without visible text. `refused` counts them.
  */
-export function retrievedResultsOf(group: RetrievedGroup): { readonly results: RetrievedResult[]; readonly refused: number } {
+export function retrievedResultsOf(
+  group: RetrievedGroup,
+  refusedLinks: readonly RegExp[] = [],
+): { readonly results: RetrievedResult[]; readonly refused: number } {
   const results: RetrievedResult[] = [];
   let refused = 0;
   for (const [rank, result] of group.results.entries()) {
-    if (!isSourceUrl(result.url) || BLANK.test(result.snippet)) {
+    if (!isSourceUrl(result.url) || BLANK.test(result.snippet) || refusedLinks.some((pattern) => pattern.test(result.url))) {
       refused += 1;
       continue;
     }
@@ -309,10 +312,10 @@ export interface RetrievalOutcome {
   /** The results of the answer that won, after `mergeResults`. */
   readonly results: readonly RetrievedResult[];
   /**
-   * The results of the search that gave no source: a link that is not a source, or a snippet without visible text.
-   * It has the count of the adapter of the call that won and the count of the results that the adapter returned and
-   * that `retrievedResultsOf` refuses. The two have no common result. A call that failed gives no count, and a hedge
-   * that was still in flight gives none, because its results are dropped.
+   * The results of the search that gave no source: a link that is not a source, a link that the deployment refuses,
+   * or a snippet without visible text. It has the count of the adapter of the call that won and the count of the
+   * results that the adapter returned and that `retrievedResultsOf` refuses. The two have no common result. A call
+   * that failed gives no count, and a hedge that was still in flight gives none, because its results are dropped.
    */
   readonly refused: number;
   /** The results that repeat a source in the answer that won. */

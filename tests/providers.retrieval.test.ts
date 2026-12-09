@@ -248,6 +248,8 @@ interface Script {
   readonly random?: () => number;
   /** `true`: the policy has one provider, the default one, and each purpose maps to it. */
   readonly single?: boolean;
+  /** The patterns of the links that the deployment refuses. */
+  readonly refusedLinks?: readonly RegExp[];
 }
 
 interface Rig {
@@ -271,6 +273,7 @@ function rig(script: Script): Rig {
     reserve: budget.reserve,
     now: clock.now,
     ...(script.random === undefined ? {} : { random: script.random }),
+    ...(script.refusedLinks === undefined ? {} : { refusedLinks: script.refusedLinks }),
     sleep: sleepOf(clock),
   });
   return { clock, parallel, exa, budget, policy };
@@ -1513,6 +1516,24 @@ describe('deduplication after retrieval', () => {
     expect(refused.results.map((result) => result.url)).toEqual([A_URL, C_URL]);
     expect(refused.results.map((result) => result.rank)).toEqual([0, 3]);
     expect(refused.refused).toBe(2);
+  });
+
+  test('a result whose link matches a pattern that the deployment refuses is refused and counted', async () => {
+    const direct = retrievedResultsOf(
+      { provider: 'exa', retrievedAt: T0_TEXT, results: [page(A_URL, 'Example domains.'), page(B_URL, 'Replication.'), page(D_URL, 'ACID.')] },
+      [/iana\.org/, /POSTGRES/i],
+    );
+    expect(direct.results.map((result) => result.url)).toEqual([D_URL]);
+    expect(direct.refused).toBe(2);
+    // Through the policy: the adapter makes its call, and the caller gets no refused link.
+    const r = rig({ single: true, refusedLinks: [/wiki/], parallel: [{ results: [page(A_URL, 'Example domains.'), page(D_URL, 'ACID.')] }] });
+    const outcome = await r.policy.retrieve({ query: QUERY }, contextOf(r.clock));
+    expect(r.parallel.calls).toHaveLength(1);
+    expect(outcome.results.map((result) => result.url)).toEqual([A_URL]);
+    expect(outcome.refused).toBe(1);
+    expect(r.policy.refusedLinks).toEqual([/wiki/]);
+    // Without a pattern of the deployment, the policy refuses no link.
+    expect(rig({ single: true, parallel: [] }).policy.refusedLinks).toEqual([]);
   });
 
   test('through the policy: a repetition in one answer ranks last, and refused results are counted', async () => {

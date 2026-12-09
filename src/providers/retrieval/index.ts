@@ -109,6 +109,11 @@ export interface RetrievalPolicyOptions {
    * A rejection changes no result of the call.
    */
   readonly release?: (context: CallContext, reservationId: Id) => Promise<void>;
+  /**
+   * The patterns of the links that the deployment refuses. A search result whose link matches one of them gives no
+   * source: the caller gets no such link, and `refused` counts the result. Without the patterns, no link is refused.
+   */
+  readonly refusedLinks?: readonly RegExp[];
   /** The clock in UTC milliseconds. Without it, the policy reads the system clock. */
   readonly now?: () => number;
   /** A number from 0 (inclusive) to 1 (exclusive) for the jitter. Without it, the policy uses `Math.random`. */
@@ -122,6 +127,8 @@ export interface RetrievalPolicy {
   readonly default: PolicyProvider;
   /** `undefined` without a complementary provider. */
   readonly complementary: PolicyProvider | undefined;
+  /** The patterns of the links that the deployment refuses. An empty list refuses no link. */
+  readonly refusedLinks: readonly RegExp[];
   /**
    * Retrieves sources for one query.
    * - The purpose of the query selects one provider. The query goes to that provider only, also when the policy has
@@ -201,6 +208,7 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
   }
   const { purposes, limits } = checked.data;
   const complementary = options.complementary;
+  const refusedLinks: readonly RegExp[] = Object.freeze([...(options.refusedLinks ?? [])]);
   if (complementary !== undefined && complementary.name === options.default.name) {
     throw new ProviderError('adapter_error', {
       ...SITE,
@@ -402,11 +410,14 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
         const { flight, settled } = event;
         pending.delete(flight);
         if (settled.ok) {
-          const won = retrievedResultsOf({
-            provider: flight.provider.name,
-            retrievedAt: isoTimeOf(flight.answeredAtMs ?? settled.endedAtMs),
-            results: settled.results,
-          });
+          const won = retrievedResultsOf(
+            {
+              provider: flight.provider.name,
+              retrievedAt: isoTimeOf(flight.answeredAtMs ?? settled.endedAtMs),
+              results: settled.results,
+            },
+            refusedLinks,
+          );
           const merged = mergeResults([won.results]);
           attempts.push(recordOf(flight, settled, false), ...(await cancelPending()));
           return Object.freeze({
@@ -453,6 +464,7 @@ export function createRetrievalPolicy(options: RetrievalPolicyOptions): Retrieva
   return Object.freeze({
     default: options.default,
     complementary,
+    refusedLinks,
     retrieve,
   });
 }

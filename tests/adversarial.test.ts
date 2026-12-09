@@ -609,7 +609,8 @@ function scriptedRetrieval(base: WorkerProviders, results: readonly RetrievedRes
   const retrieval: RetrievalPolicy = {
     default: base.retrieval.default,
     complementary: base.retrieval.complementary,
-    retrieve: async (): Promise<RetrievalOutcome> => ({ results: [...results], refused: 0, duplicates: 0, attempts: [], durationMs: 1 }),
+    refusedLinks: base.retrieval.refusedLinks,
+    retrieve: async(): Promise<RetrievalOutcome> => ({ results: [...results], refused: 0, duplicates: 0, attempts: [], durationMs: 1 }),
   };
   return { ...base, retrieval };
 }
@@ -957,6 +958,7 @@ describe('the independence group of a source (spec.md §4.5, §6)', () => {
       retrieval: {
         default: h.providers.retrieval.default,
         complementary: h.providers.retrieval.complementary,
+        refusedLinks: h.providers.retrieval.refusedLinks,
         retrieve: async (request) => {
           if (request.query.includes('accounts')) await firstBatch;
           return { results: [...(answers[request.query] ?? [])], refused: 0, duplicates: 0, attempts: [], durationMs: 1 };
