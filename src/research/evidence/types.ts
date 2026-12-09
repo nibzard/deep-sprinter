@@ -236,8 +236,10 @@ export interface ContradictionGroup {
 
 /** A part of the research question that the evidence does not settle at freeze. */
 export interface UnresolvedItem {
-  /** Absent for a contradiction group. */
+  /** Absent for a contradiction group and for a screening. */
   questionId?: Id;
+  /** The claims of a contradiction, or the finding of a screening. Absent for a required question without a full answer. */
+  claimIds?: readonly Id[];
   description: string;
   importance: number;
 }

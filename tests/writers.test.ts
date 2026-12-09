@@ -1732,7 +1732,7 @@ describe('the report of a writer: acceptance 3, 6 and 7', () => {
     // A source without a citation stays out of the list.
     expect(artifact.markdown).not.toContain('bayareafastrak');
     expect(artifact.markdown).toContain('## Research date\n\n2026-11-29 (UTC). The research ended at 2026-11-29T03:00:00.000Z.');
-    expect(artifact.markdown).toContain('- The research left this item unresolved: The toll for carpools in 2026 is not public.');
+    expect(artifact.markdown).toContain('- The toll for carpools in 2026 is not public.');
     expect(artifact.markdown).toContain('- The evidence disagrees on this claim: "The toll was $7 in 2019.".');
   });
 

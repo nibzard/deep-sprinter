@@ -146,17 +146,28 @@ export function buildFallbackDraft(dossier: ResearchDossier, version: number): R
   };
 }
 
-/** The caveats of the research of a dossier as plain text: the required questions without a full answer, the unresolved items and the contested claims. */
+/**
+ * The caveats of the research of a dossier as plain text: the required questions without a full answer, the unresolved
+ * items and the contested claims. Each fact has one line. An item of a question without a full answer that names no
+ * finding states the line of the coverage. An item whose claims are all contested states the line of that claim.
+ */
 export function caveatsFromDossier(dossier: ResearchDossier): string[] {
   const caveats: string[] = [];
   const questionText = new Map(dossier.plan.requiredQuestions.map((question) => [question.id, question.text]));
+  const open = new Set(dossier.coverage.filter((item) => item.state !== 'covered').map((item) => item.requiredQuestionId));
+  const contested = new Set(dossier.claims.filter((claim) => claim.status === 'contested').map((claim) => claim.id));
   for (const item of dossier.coverage) {
     if (item.state === 'covered') continue;
     const question = questionText.get(item.requiredQuestionId);
     const subject = question === undefined ? 'a required question' : `the required question "${question}"`;
     caveats.push(`${item.state === 'missing' ? 'No captured evidence answers' : 'The evidence partly answers'} ${subject}.`);
   }
-  for (const item of dossier.unresolved) caveats.push(`The research left this item unresolved: ${item.description}`);
+  for (const item of dossier.unresolved) {
+    const named = item.claimIds ?? [];
+    if (item.questionId !== undefined && named.length === 0 && open.has(item.questionId)) continue;
+    if (named.length > 0 && named.every((id) => contested.has(id))) continue;
+    caveats.push(item.description);
+  }
   for (const claim of dossier.claims) {
     if (claim.status === 'contested') caveats.push(`The evidence disagrees on this claim: "${claim.text}".`);
   }

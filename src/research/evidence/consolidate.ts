@@ -326,8 +326,8 @@ function unresolvedItems(
         questionId: entry.requiredQuestionId,
         description:
           entry.state === 'missing'
-            ? `No supported claim answers the required question: ${question}`
-            : `The claims that answer the required question conflict, or no claim is supported: ${question}`,
+            ? `No supported finding answers this required question: "${question}"`
+            : `A finding that answers this required question is contested or refuted, so its answer is not sure: "${question}"`,
         importance: importance(entry.requiredQuestionId),
       }),
     );
@@ -340,10 +340,11 @@ function unresolvedItems(
         if (verdictOf.get(member.claimId)?.get(passageId)?.uncertain === true) uncertain += 1;
       }
     }
-    const suffix = uncertain === 0 ? '' : ` ${uncertain} of these verdicts ${uncertain === 1 ? 'is' : 'are'} uncertain at the threshold.`;
+    const suffix = uncertain === 0 ? '' : ` The checks of the evidence were not sure in ${uncertain} ${uncertain === 1 ? 'case' : 'cases'}.`;
     items.push(
       deepFreeze({
-        description: `Contradiction between ${group.claimIds.length} claims: ${quotedClaims.join(' and ')}${suffix}`,
+        claimIds: group.claimIds,
+        description: `The evidence disagrees between ${group.claimIds.length} findings, and the research did not settle which is correct: ${quotedClaims.join(' and ')}${suffix}`,
         importance: Math.max(0, ...group.claimIds.map(importanceOf)),
       }),
     );
@@ -357,7 +358,8 @@ function unresolvedItems(
     listed.add(link.claimId);
     items.push(
       deepFreeze({
-        description: `A verdict contradicts a claim, and it is uncertain at the threshold: ${quoted(text.get(link.claimId) ?? link.claimId)}`,
+        claimIds: [link.claimId],
+        description: `The evidence may contradict this finding, because the checks of one source were not sure: ${quoted(text.get(link.claimId) ?? link.claimId)}`,
         importance: importanceOf(link.claimId),
       }),
     );
@@ -375,16 +377,17 @@ function unresolvedItems(
       const importance = importanceOf(claim.id);
       const description =
         verdict.relevance.label === 'no'
-          ? `A pivotal claim does not address its required question: ${questions.get(questionId)?.text ?? questionId}`
+          ? `The main finding of this required question does not answer it: "${questions.get(questionId)?.text ?? questionId}". The finding is: ${quoted(claim.text)}`
           : verdict.correctness.label === 'no'
-            ? `The evidence does not establish that a pivotal claim is correct: ${quoted(claim.text)}`
+            ? `The evidence does not prove a main finding: ${quoted(claim.text)}`
             : verdict.escalation === 'research_model' || verdict.escalation === 'both'
-              ? `The screening escalated a pivotal claim, and the escalation is still open: ${quoted(claim.text)}`
+              ? `The checks of a main finding did not end: ${quoted(claim.text)}`
               : verdict.relevance.uncertain === true || verdict.correctness.uncertain === true
-                ? `A pivotal claim stays uncertain at the threshold: ${quoted(claim.text)}`
+                ? `The checks were not sure of a main finding: ${quoted(claim.text)}`
                 : undefined;
       if (description === undefined) continue;
-      items.push(deepFreeze(verdict.relevance.label === 'no' ? { questionId, description, importance } : { description, importance }));
+      const claimIds = [claim.id];
+      items.push(deepFreeze(verdict.relevance.label === 'no' ? { questionId, claimIds, description, importance } : { claimIds, description, importance }));
     }
   }
   return items.length === 0 ? NOTHING : Object.freeze(items.slice(0, MAX_UNRESOLVED_ITEMS));

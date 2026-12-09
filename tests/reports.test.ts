@@ -1056,7 +1056,7 @@ describe('fallback reports: acceptance 4', () => {
         DEGRADED_CAVEAT,
         `- The evidence partly answers the required question "${LIMITS}".`,
         `- No captured evidence answers the required question "${REGION}".`,
-        '- The research left this item unresolved: The 2027 price list is not public.',
+        '- The 2027 price list is not public.',
         '- The evidence disagrees on this claim: "Provider B changed its price twice.".',
         '',
         '## Coverage limitation',
@@ -1107,17 +1107,17 @@ describe('fallback reports: acceptance 4', () => {
     expect(built.value.markdown).not.toContain('Limited coverage');
   });
 
-  test('the caveats of a dossier name the questions without a full answer, the unresolved items and the contested claims', () => {
+  test('the caveats of a dossier state each open part of the research once, in the words of the item', () => {
     expect(caveatsFromDossier(dossier())).toEqual([
       `The evidence partly answers the required question "${LIMITS}".`,
       `No captured evidence answers the required question "${REGION}".`,
-      'The research left this item unresolved: The 2027 price list is not public.',
+      'The 2027 price list is not public.',
       'The evidence disagrees on this claim: "Provider B changed its price twice.".',
     ]);
     // A coverage item of a question that the plan does not list.
     expect(caveatsFromDossier(dossier({ coverage: [{ requiredQuestionId: 'q_unknown', state: 'missing' }] }))).toEqual([
       'No captured evidence answers a required question.',
-      'The research left this item unresolved: The 2027 price list is not public.',
+      'The 2027 price list is not public.',
       'The evidence disagrees on this claim: "Provider B changed its price twice.".',
     ]);
     expect(frameFromDossier(dossier())).toEqual({
@@ -1127,6 +1127,36 @@ describe('fallback reports: acceptance 4', () => {
       caveats: caveatsFromDossier(dossier()),
       stopReason: 'budget',
     });
+  });
+
+  test('the caveats leave out an unresolved item that states a fact that the line of the coverage or of a contested claim states', () => {
+    const agreement = 'The evidence disagrees between 2 findings, and the research did not settle which is correct: "Provider B changed its price twice." and "Provider B costs $0.08 per 1M tokens."';
+    const offQuestion = `The main finding of this required question does not answer it: "${REGION}". The finding is: "Provider D costs $0.20 per 1M tokens."`;
+    expect(
+      caveatsFromDossier(
+        dossier({
+          unresolved: [
+            // The question has no full answer, so the line of the coverage states the item.
+            { questionId: 'q_limits', description: `A finding that answers this required question is contested or refuted, so its answer is not sure: "${LIMITS}".`, importance: 1 },
+            // The only claim of the item is contested, so the line of that claim states the item.
+            { claimIds: ['c_contested'], description: 'The checks were not sure of a main finding: "Provider B changed its price twice."', importance: 1 },
+            // A question without a full answer keeps the item that names its finding.
+            { questionId: 'q_region', claimIds: ['c_dangling'], description: offQuestion, importance: 1 },
+            // A claim of the item is not contested, so the item states more than the line of the contested claim.
+            { claimIds: ['c_contested', 'c_b'], description: agreement, importance: 1 },
+            // An item of a dossier that an older build froze names no claim. Its line stays.
+            { description: 'The 2027 price list is not public.', importance: 1 },
+          ],
+        }),
+      ),
+    ).toEqual([
+      `The evidence partly answers the required question "${LIMITS}".`,
+      `No captured evidence answers the required question "${REGION}".`,
+      offQuestion,
+      agreement,
+      'The 2027 price list is not public.',
+      'The evidence disagrees on this claim: "Provider B changed its price twice.".',
+    ]);
   });
 
   test('a page is a primary source of a report when a link that supports a claim states that its passage comes from a primary source', () => {

@@ -4624,7 +4624,7 @@ describe('the adapter of the service port', () => {
     const consolidated = await loadedLedger(id);
     expect(sameContent(consolidated, expected)).toBe(true);
     expect(consolidated.claims.find((claim) => claim.id === 'claim-2')?.status).not.toBe('supported');
-    expect(consolidated.unresolved.map(({ description }) => description)).toEqual([`The evidence does not establish that a pivotal claim is correct: "${TOLL}"`]);
+    expect(consolidated.unresolved.map(({ description }) => description)).toEqual([`The evidence does not prove a main finding: "${TOLL}"`]);
 
     // The frozen dossier keeps the verdicts, and the store refuses a batch after the freeze.
     await service.stopResearch(id, { reason: 'sufficient' });

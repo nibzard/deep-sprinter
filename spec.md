@@ -465,7 +465,7 @@ interface ResearchDossier {
   citations: Citation[];
   structuredTables?: StructuredTable[];
   derivedCalculations?: DerivedCalculation[];
-  unresolved: { questionId?: Id; description: string; importance: number }[];
+  unresolved: { questionId?: Id; claimIds?: Id[]; description: string; importance: number }[];
   coverage: { requiredQuestionId: Id; state: 'covered' | 'partial' | 'missing' }[];
   stopReason: 'sufficient' | 'deadline' | 'budget' | 'user_finalize' | 'degraded';
 }

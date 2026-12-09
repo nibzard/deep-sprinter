@@ -1114,8 +1114,12 @@ describe('the verdicts of the evidence ledger (spec.md §4.5)', () => {
       [LOWER_TOLL, 'supported'],
     ]);
     expect(ledger.ledger.unresolved).toEqual([
-      { questionId: 'q_toll', description: `The claims that answer the required question conflict, or no claim is supported: ${Q_TOLL[1]}`, importance: 1 },
-      { description: `Contradiction between 2 claims: "${TOLL}" and "${LOWER_TOLL}"`, importance: 1 },
+      { questionId: 'q_toll', description: `A finding that answers this required question is contested or refuted, so its answer is not sure: "${Q_TOLL[1]}"`, importance: 1 },
+      {
+        claimIds: ['claim-1', 'claim-2'],
+        description: `The evidence disagrees between 2 findings, and the research did not settle which is correct: "${TOLL}" and "${LOWER_TOLL}"`,
+        importance: 1,
+      },
     ]);
 
     // A verdict on the contradicting relation: the group keeps its identifier and states the count of its verdicts.
@@ -1132,8 +1136,8 @@ describe('the verdicts of the evidence ledger (spec.md §4.5)', () => {
       justification: `S2 supports "${LOWER_TOLL}" and contradicts "${TOLL}". 1 of 2 relations has a verdict, and 1 of them is uncertain at the threshold. The claims stay apart: the ledger computes no average.`,
     });
     expect(ledger.ledger.unresolved.map(({ description }) => description)).toEqual([
-      `The claims that answer the required question conflict, or no claim is supported: ${Q_TOLL[1]}`,
-      `Contradiction between 2 claims: "${TOLL}" and "${LOWER_TOLL}" 1 of these verdicts is uncertain at the threshold.`,
+      `A finding that answers this required question is contested or refuted, so its answer is not sure: "${Q_TOLL[1]}"`,
+      `The evidence disagrees between 2 findings, and the research did not settle which is correct: "${TOLL}" and "${LOWER_TOLL}" The checks of the evidence were not sure in 1 case.`,
     ]);
 
     // The group grows: a third claim cites the same passage against itself. The identifier stays the same, and no claim changes its text.
@@ -1571,8 +1575,12 @@ describe('the verification task (spec.md §4.5)', () => {
       [LOWER_TOLL, 'supported'],
     ]);
     expect(agreed.ledger.unresolved).toEqual([
-      { questionId: 'q_toll', description: `The claims that answer the required question conflict, or no claim is supported: ${Q_TOLL[1]}`, importance: 1 },
-      { description: `Contradiction between 2 claims: "${TOLL}" and "${LOWER_TOLL}"`, importance: 1 },
+      { questionId: 'q_toll', description: `A finding that answers this required question is contested or refuted, so its answer is not sure: "${Q_TOLL[1]}"`, importance: 1 },
+      {
+        claimIds: ['claim-1', 'claim-2'],
+        description: `The evidence disagrees between 2 findings, and the research did not settle which is correct: "${TOLL}" and "${LOWER_TOLL}"`,
+        importance: 1,
+      },
     ]);
 
     // The two judges disagree: the verdict keeps the contradiction that the decision provider stated, and it is uncertain.
@@ -1591,8 +1599,8 @@ describe('the verification task (spec.md §4.5)', () => {
       `S2 supports "${LOWER_TOLL}" and contradicts "${TOLL}". 2 of 2 relations have a verdict, and 1 of them is uncertain at the threshold. The claims stay apart: the ledger computes no average.`,
     );
     expect(disagreed.ledger.unresolved.map(({ description }) => description)).toEqual([
-      `The claims that answer the required question conflict, or no claim is supported: ${Q_TOLL[1]}`,
-      `Contradiction between 2 claims: "${TOLL}" and "${LOWER_TOLL}" 1 of these verdicts is uncertain at the threshold.`,
+      `A finding that answers this required question is contested or refuted, so its answer is not sure: "${Q_TOLL[1]}"`,
+      `The evidence disagrees between 2 findings, and the research did not settle which is correct: "${TOLL}" and "${LOWER_TOLL}" The checks of the evidence were not sure in 1 case.`,
     ]);
     expect(disagreed.ledger.claims.map(({ status }) => status)).toEqual(['contested', 'supported']);
 
@@ -1649,7 +1657,7 @@ describe('the verification task (spec.md §4.5)', () => {
         },
       },
     ]);
-    expect(wrong.ledger.unresolved).toEqual([{ description: `The evidence does not establish that a pivotal claim is correct: "${TOLL}"`, importance: 1 }]);
+    expect(wrong.ledger.unresolved).toEqual([{ claimIds: ['claim-1'], description: `The evidence does not prove a main finding: "${TOLL}"`, importance: 1 }]);
     // A screening is no verdict on the relation of a passage: the claim keeps its support.
     expect(wrong.ledger.claims.map(({ status }) => status)).toEqual(['supported']);
     // The screening states the claim. A next verification has no pivotal claim to screen again.
@@ -1674,13 +1682,13 @@ describe('the verification task (spec.md §4.5)', () => {
         reason: 'The screening escalated the claim. The research model states that the evidence establishes it.',
       },
     });
-    expect(uncertain.ledger.unresolved).toEqual([{ description: `A pivotal claim stays uncertain at the threshold: "${TOLL}"`, importance: 1 }]);
+    expect(uncertain.ledger.unresolved).toEqual([{ claimIds: ['claim-1'], description: `The checks were not sure of a main finding: "${TOLL}"`, importance: 1 }]);
 
     // The screening asks for the research model and for more retrieval, and the research model gives no usable answer: the escalation stays open.
     const open = await screened({ relevance: binary('yes', 0.6, true), correctness: binary('no', 0.91) }, 'fails');
     expect(open.result).toMatchObject({ screened: 1, escalated: 1, deferred: 0, investigations: [investigation([TOLL])], accepted: 1 });
     expect(escalations(open.ledger)).toEqual(['both']);
-    expect(open.ledger.unresolved.map(({ description }) => description)).toEqual([`The evidence does not establish that a pivotal claim is correct: "${TOLL}"`]);
+    expect(open.ledger.unresolved.map(({ description }) => description)).toEqual([`The evidence does not prove a main finding: "${TOLL}"`]);
 
     // The research model states that the evidence does not establish the claim: the code asks for more retrieval.
     const refuted = await screened({ relevance: binary('yes', 0.6, true), correctness: binary('no', 0.91) }, () => ({ correct: false, confidence: 0.8 }));
@@ -1691,11 +1699,18 @@ describe('the verification task (spec.md §4.5)', () => {
     });
     expect(refuted.result.investigations).toEqual([investigation([TOLL])]);
 
-    // The claim addresses another question: the code escalates nothing, and the unresolved list names the question.
+    // The claim addresses another question: the code escalates nothing, and the unresolved list names the question and the finding.
     const aside = await screened({ relevance: binary('no', 0.93), correctness: binary('yes', 0.9) });
     expect(aside.result).toMatchObject({ screened: 1, escalated: 0, investigations: [], accepted: 1 });
     expect(escalations(aside.ledger)).toEqual(['none']);
-    expect(aside.ledger.unresolved).toEqual([{ questionId: 'q_toll', description: `A pivotal claim does not address its required question: ${Q_TOLL[1]}`, importance: 1 }]);
+    expect(aside.ledger.unresolved).toEqual([
+      {
+        questionId: 'q_toll',
+        claimIds: ['claim-1'],
+        description: `The main finding of this required question does not answer it: "${Q_TOLL[1]}". The finding is: "${TOLL}"`,
+        importance: 1,
+      },
+    ]);
   });
 
   test('a task screens at most three pivotal claims, and the claims of the questions that are material to the answer come first', async () => {
@@ -2459,13 +2474,13 @@ describe('the step of the loop for the verification and the investigations (spec
       };
       return { h, run, slow, first, stored, resume };
     };
-    const open = `The screening escalated a pivotal claim, and the escalation is still open: "${TOLL}"`;
+    const open = `The checks of a main finding did not end: "${TOLL}"`;
 
     // The call ends at its deadline. The screening states its escalation, and the task states that it did not end the check.
     const cut = await setup();
     expect(cut.first).toMatchObject({ pairs: 0, screened: 1, escalated: 1, deferred: 1, investigations: [], accepted: 1 });
     const afterCut = await cut.h.ledgerOf(cut.run.id);
-    expect(afterCut.unresolved).toEqual([{ description: open, importance: 1 }]);
+    expect(afterCut.unresolved).toEqual([{ claimIds: ['claim-1'], description: open, importance: 1 }]);
     expect(verificationWorkOf(afterCut).escalations.map(({ claim, questionId, verdict }) => [claim.text, questionId, verdict.escalation])).toEqual([[TOLL, 'q_toll', 'research_model']]);
     const { intents, intent } = await cut.resume();
     expect(intents).toHaveLength(1);
@@ -2477,7 +2492,7 @@ describe('the step of the loop for the verification and the investigations (spec
     expect(quick.requests.map(({ schemaName }) => schemaName)).toEqual(['decision_answer_correctness']);
     const settled = await cut.h.ledgerOf(cut.run.id);
     expect(settled.verdicts.filter((verdict) => verdict.kind === 'answer').map((verdict) => verdict.kind === 'answer' && [verdict.escalation, verdict.judgment.source])).toEqual([['research_model', 'decision_provider'], ['none', 'research_model']]);
-    expect(settled.unresolved).toEqual([{ description: `A pivotal claim stays uncertain at the threshold: "${TOLL}"`, importance: 1 }]);
+    expect(settled.unresolved).toEqual([{ claimIds: ['claim-1'], description: `The checks were not sure of a main finding: "${TOLL}"`, importance: 1 }]);
     expect(hasVerificationWork(settled)).toBe(false);
 
     // The check states that the evidence does not establish the claim: the code asks for more retrieval in that verification.
@@ -2727,7 +2742,7 @@ describe('the research loop with the verification (spec.md §4.3, §4.5)', () =>
     // The investigation found a second independent source for the claim. Its passage supports the claim, so the claim has two independent sources.
     expect(ledger?.claims.map(({ text, status, evidenceIds, independentCorroboration }) => [text, status, evidenceIds.length, independentCorroboration])).toEqual([[TOLL, 'supported', 2, 2]]);
     // No new screening states the claim, so the unresolved list keeps the verdict of the screening.
-    expect(ledger?.unresolved).toEqual([{ description: `The evidence does not establish that a pivotal claim is correct: "${TOLL}"`, importance: 1 }]);
+    expect(ledger?.unresolved.map(({ description }) => description)).toEqual([`The evidence does not prove a main finding: "${TOLL}"`]);
     expect(scripted.calls.claims).toEqual([1]);
     expect(scripted.calls.answers).toEqual([{ question: Q_TOLL[1], answer: TOLL, evidence: TOLL }]);
     expect(scripted.calls.sources.length).toBeGreaterThan(0);

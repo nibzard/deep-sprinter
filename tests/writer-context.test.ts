@@ -499,11 +499,12 @@ describe('the frozen dossier and the context of the writer: acceptance 1', () =>
     expect(dossier.unresolved).toEqual([
       {
         questionId: 'q_history',
-        description: 'The claims that answer the required question conflict, or no claim is supported: How did the toll change?',
+        description: 'A finding that answers this required question is contested or refuted, so its answer is not sure: "How did the toll change?"',
         importance: 2,
       },
       {
-        description: 'Contradiction between 2 claims: "The toll rose from $7 in 2019." and "A two-axle vehicle paid $6 to cross the bridge in 2019."',
+        claimIds: ['claim-4', 'claim-5'],
+        description: 'The evidence disagrees between 2 findings, and the research did not settle which is correct: "The toll rose from $7 in 2019." and "A two-axle vehicle paid $6 to cross the bridge in 2019."',
         importance: 2,
       },
     ]);
@@ -1211,8 +1212,8 @@ describe('the decisive evidence and the uncertainty: acceptance 5', () => {
       );
       expect(blockOf(context, UNRESOLVED)).toBe(
         [
-          '- The claims that answer the required question conflict, or no claim is supported: How did the toll change?',
-          '- Contradiction between 2 claims: "The toll rose from $7 in 2019." and "A two-axle vehicle paid $6 to cross the bridge in 2019."',
+          '- A finding that answers this required question is contested or refuted, so its answer is not sure: "How did the toll change?"',
+          '- The evidence disagrees between 2 findings, and the research did not settle which is correct: "The toll rose from $7 in 2019." and "A two-axle vehicle paid $6 to cross the bridge in 2019."',
         ].join('\n'),
       );
       expect(blockOf(context, 'research plan')).toContain('- Q3 (importance 2; partly covered): How did the toll change?');

@@ -2184,10 +2184,14 @@ describe('contradictions: acceptance 4', () => {
     expect(ledger.unresolved).toEqual([
       {
         questionId: 'q_toll',
-        description: 'The claims that answer the required question conflict, or no claim is supported: What is the toll?',
+        description: 'A finding that answers this required question is contested or refuted, so its answer is not sure: "What is the toll?"',
         importance: 3,
       },
-      { description: `Contradiction between 2 claims: "${TOLL_CLAIM}" and "${LOW_TOLL_CLAIM}"`, importance: 3 },
+      {
+        claimIds: ['claim-1', 'claim-2'],
+        description: `The evidence disagrees between 2 findings, and the research did not settle which is correct: "${TOLL_CLAIM}" and "${LOW_TOLL_CLAIM}"`,
+        importance: 3,
+      },
     ]);
   });
 
@@ -2234,8 +2238,8 @@ describe('contradictions: acceptance 4', () => {
       ['q_history', 'missing'],
     ]);
     expect(ledger.unresolved).toEqual([
-      { questionId: 'q_revenue', description: 'No supported claim answers the required question: How much revenue does the toll collect?', importance: 1 },
-      { questionId: 'q_history', description: 'No supported claim answers the required question: How did the toll change?', importance: 2 },
+      { questionId: 'q_revenue', description: 'No supported finding answers this required question: "How much revenue does the toll collect?"', importance: 1 },
+      { questionId: 'q_history', description: 'No supported finding answers this required question: "How did the toll change?"', importance: 2 },
     ]);
   });
 });
