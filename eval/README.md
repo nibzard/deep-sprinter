@@ -303,6 +303,10 @@ a page that the patterns do not name can appear. The check reads the links of ea
 report, so it sees the pages that a report cites and not the pages that a run only examined.
 A batch with a count above zero is not a measurement of the research alone.
 
+`reports/report-evidence-2026-12-09.md` states the batch of 2026-12-09 that ran with the
+refusal and the four batches before it: the scores, the cost and the count of the snapshots of
+these pages in each batch. The records are in `reports/data/report-evidence-2026-12-09.json`.
+
 ### The research stage
 
 The runner makes one run for each task. The body of the create request holds the prompt of
@@ -589,7 +593,8 @@ upstream checkout and without a paid call.
 ## The results of a benchmark
 
 Four commands read the reports and the verdicts of a batch. They make no research run. Three
-of them make no model call: `score`, `report` and `agreement`.
+of them make no model call: `score`, `report` and `agreement`. `reports/report-evidence-2026-12-09.md`
+shows the output of `score` and `report` for five batches, with the noise of the measurement.
 
 ### `judge`
 

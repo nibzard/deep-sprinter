@@ -1,0 +1,7272 @@
+{
+ "schemaVersion": 1,
+ "createdAt": "2026-12-09T09:24:33+00:00",
+ "title": "The evidence that a report uses: five batches of the benchmark and three live runs, 2026-12-08 and 2026-12-09",
+ "report": "eval/reports/report-evidence-2026-12-09.md",
+ "sources": [
+  "The directories eval/out/bench/<directory> of the batches. The directory is not in the repository.",
+  "The tables research_runs, provider_attempts, research_artifacts and source_snapshots of the two local databases deep_sprinter and deep_sprinter_ab of the machine that ran the batches."
+ ],
+ "costs": "A cost in USD. knownUsd is the sum of the charges of the kinds reported and estimated. uncertainUsd is the sum of the reservations of the calls that ended without a charge.",
+ "batches": {
+  "baseline": {
+   "directory": "eval/out/bench/baseline-fast-ffa9489",
+   "database": "deep_sprinter",
+   "batchId": "20261208T142217Z-2363",
+   "startedAt": "2026-12-08T14:22:17.845Z",
+   "build": {
+    "source": "tree",
+    "commit": "ffa94899ff46917648ef58335458ce03a5a36f39",
+    "dirty": false,
+    "changes": 0,
+    "changes_sha256": null
+   },
+   "researchMode": "fast",
+   "depth": "quick",
+   "conditions": {
+    "runs_at_a_time": "1"
+   },
+   "writerLabel": "qwen-3.8-27b",
+   "writerFamily": "qwen",
+   "pauseSeconds": null,
+   "budgetUsd": 2.5,
+   "judge": "jev-1.14",
+   "limits": {
+    "max_cost_usd": 0.35,
+    "max_wall_clock_ms": 60000
+   },
+   "summary": {
+    "version": 1,
+    "batch_id": "20261208T142217Z-2363",
+    "kind": "http",
+    "tasks": {
+     "total": 12,
+     "attempted": 12,
+     "resumed": 0,
+     "not_admitted": 0
+    },
+    "research": {
+     "completed": 1,
+     "partial": 7,
+     "failed": 4,
+     "cancelled": 0,
+     "timed_out": 0,
+     "not_admitted": 0,
+     "reports": 8,
+     "spend": {
+      "known_usd": 0.954222,
+      "unknown_usd": 0.536334,
+      "tasks_without_a_known_spend": 0,
+      "total_usd": 1.490556,
+      "tasks_without_a_result": 0
+     },
+     "latency_seconds": {
+      "count": 12,
+      "median": 14.7855,
+      "p90": 21.3153,
+      "min": 9.151,
+      "max": 23.47
+     },
+     "first_finding_seconds": {
+      "count": 12,
+      "median": 2.055,
+      "p90": 2.9534,
+      "min": 2.043,
+      "max": 3.053
+     }
+    },
+    "grading": {
+     "requested": true,
+     "graded": 8,
+     "incomplete": 0,
+     "incomplete_reasons": {},
+     "not_graded": 4,
+     "spend_usd": {
+      "known_usd": 0.062695,
+      "unknown_usd": 0.0
+     }
+    },
+    "budget": {
+     "version": 1,
+     "limit_usd": 2.5,
+     "known_usd": 1.016917,
+     "unknown_usd": 0.536334,
+     "reserved_usd": 0.0,
+     "spent_usd": 1.553251,
+     "available_usd": 0.946749
+    },
+    "unfinished": [
+     {
+      "task": "draco:0c2c668a-c3bf-41af-93c9-b5614ff63508",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:a78eed67-ebe3-425e-a467-d54ee8949c8b",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f6de7687-7cff-4f68-93ea-f632bf6266af",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:e1f2c310-d311-49da-b0e4-ee855603469d",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:c66a5c80-df51-4914-88dd-8b08aff7380c",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6054d0",
+      "stage": "research",
+      "status": "failed",
+      "reason": "deadline",
+      "detail": "The run ended with the status failed."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6054d0",
+      "stage": "grading",
+      "status": "not_graded",
+      "reason": "no_report",
+      "detail": "The research stage left no report to grade."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a60542a",
+      "stage": "research",
+      "status": "failed",
+      "reason": "deadline",
+      "detail": "The run ended with the status failed."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a60542a",
+      "stage": "grading",
+      "status": "not_graded",
+      "reason": "no_report",
+      "detail": "The research stage left no report to grade."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6053bb",
+      "stage": "research",
+      "status": "failed",
+      "reason": "sufficient",
+      "detail": "The run ended with the status failed."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6053bb",
+      "stage": "grading",
+      "status": "not_graded",
+      "reason": "no_report",
+      "detail": "The research stage left no report to grade."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "research",
+      "status": "failed",
+      "reason": "sufficient",
+      "detail": "The run ended with the status failed."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "grading",
+      "status": "not_graded",
+      "reason": "no_report",
+      "detail": "The research stage left no report to grade."
+     }
+    ],
+    "ok": false
+   },
+   "scores": {
+    "draco": {
+     "metric": "normalized",
+     "totals": {
+      "tasks": 8,
+      "score": 0.43778789204652074,
+      "pass_rate": 0.5080214731942235,
+      "sections": {
+       "breadth-and-depth-of-analysis": 0.36327967806841044,
+       "citation-quality": 0.34569876619271683,
+       "factual-accuracy": 0.42804143151376667,
+       "presentation-quality": 0.5791666666666666
+      }
+     },
+     "perTask": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 53,
+       "judged": 53,
+       "criteriaMet": 26,
+       "words": 2480,
+       "score": 0.456359102244389,
+       "passRate": 0.5094339622641509
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 38,
+       "judged": 38,
+       "criteriaMet": 20,
+       "words": 2355,
+       "score": 0.4563106796116505,
+       "passRate": 0.5526315789473685
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 45,
+       "judged": 45,
+       "criteriaMet": 18,
+       "words": 2427,
+       "score": 0.38676844783715014,
+       "passRate": 0.4444444444444444
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 49,
+       "judged": 49,
+       "criteriaMet": 30,
+       "words": 1626,
+       "score": 0.5591133004926109,
+       "passRate": 0.6122448979591837
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 23,
+       "judged": 23,
+       "criteriaMet": 9,
+       "words": 1942,
+       "score": 0.2743362831858407,
+       "passRate": 0.391304347826087
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 33,
+       "judged": 33,
+       "criteriaMet": 24,
+       "words": 1108,
+       "score": 0.7549407114624506,
+       "passRate": 0.7878787878787878
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 42,
+       "judged": 42,
+       "criteriaMet": 17,
+       "words": 2189,
+       "score": 0.2590529247910863,
+       "passRate": 0.35714285714285715
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 44,
+       "judged": 44,
+       "criteriaMet": 15,
+       "words": 1549,
+       "score": 0.35542168674698793,
+       "passRate": 0.4090909090909091
+      }
+     ]
+    },
+    "researchrubrics": {
+     "metric": "weighted_compliance",
+     "totals": {
+      "tasks": 0,
+      "score": 0.0,
+      "pass_rate": 0.0,
+      "sections": {}
+     },
+     "perTask": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "status": "failed",
+       "grading": "not_graded",
+       "criteria": 34,
+       "judged": 0,
+       "criteriaMet": 0,
+       "words": 0,
+       "score": null,
+       "passRate": null
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "status": "failed",
+       "grading": "not_graded",
+       "criteria": 27,
+       "judged": 0,
+       "criteriaMet": 0,
+       "words": 0,
+       "score": null,
+       "passRate": null
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "status": "failed",
+       "grading": "not_graded",
+       "criteria": 24,
+       "judged": 0,
+       "criteriaMet": 0,
+       "words": 0,
+       "score": null,
+       "passRate": null
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "status": "failed",
+       "grading": "not_graded",
+       "criteria": 24,
+       "judged": 0,
+       "criteriaMet": 0,
+       "words": 0,
+       "score": null,
+       "passRate": null
+      }
+     ]
+    }
+   },
+   "reportText": {
+    "recommendationSentences": 13,
+    "reportsWithRecommendation": 5,
+    "hedges": 14,
+    "reportsWithHedge": 6,
+    "words": 15676,
+    "reports": 8,
+    "meanWords": 1960
+   },
+   "caveats": {
+    "reports": 8,
+    "lines": 66,
+    "reportsWithAResearchLine": 8,
+    "mainFindingLines": 40,
+    "reportsWithAMainFindingLine": 8,
+    "reportsWithAWriterSection": 3,
+    "linesByKind": {
+     "checks": 13,
+     "research: finding does not address its question": 40,
+     "research: finding uncertain at the threshold": 4,
+     "coverage": 4,
+     "research: a question without a full answer (a second line of the coverage)": 4,
+     "research: a verdict contradicts a finding": 1
+    }
+   },
+   "quotedStatements": {
+    "linesThatQuoteAStatement": 7,
+    "thatAReaderCannotReadAsAStatement": []
+   },
+   "leakedLinks": {
+    "reportsThatCite": 2,
+    "links": 3
+   },
+   "leakedSnapshots": {
+    "captures": 99,
+    "pages": 35,
+    "runs": 9
+   },
+   "costByOperation": {
+    "analyze": {
+     "calls": 107,
+     "knownUsd": 0.18716,
+     "uncertainUsd": 0.09067,
+     "callsWithError": {
+      "none": 4,
+      "response.status": 14
+     }
+    },
+    "classify": {
+     "calls": 12,
+     "knownUsd": 0.000366,
+     "uncertainUsd": 0.0
+    },
+    "extract_claims": {
+     "calls": 70,
+     "knownUsd": 0.252093,
+     "uncertainUsd": 0.018337,
+     "callsWithError": {
+      "answer.finish_reason": 1,
+      "response.status": 3
+     }
+    },
+    "judge": {
+     "calls": 395,
+     "knownUsd": 0.03289,
+     "uncertainUsd": 3.4e-05,
+     "callsWithError": {
+      "none": 1
+     }
+    },
+    "plan": {
+     "calls": 14,
+     "knownUsd": 0.045393,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 2
+     }
+    },
+    "score": {
+     "calls": 2,
+     "knownUsd": 7e-05,
+     "uncertainUsd": 0.0
+    },
+    "search": {
+     "calls": 180,
+     "knownUsd": 0.181,
+     "uncertainUsd": 0.015,
+     "callsWithError": {
+      "none": 3
+     }
+    },
+    "synthesize": {
+     "calls": 26,
+     "knownUsd": 0.25525,
+     "uncertainUsd": 0.412293,
+     "callsWithError": {
+      "response.status": 12
+     }
+    }
+   },
+   "stopReasons": [
+    {
+     "status": "completed",
+     "stopReason": "deadline",
+     "runs": 1
+    },
+    {
+     "status": "failed",
+     "stopReason": "deadline",
+     "runs": 2
+    },
+    {
+     "status": "failed",
+     "stopReason": "sufficient",
+     "runs": 2
+    },
+    {
+     "status": "partial",
+     "stopReason": "deadline",
+     "runs": 4
+    },
+    {
+     "status": "partial",
+     "stopReason": "sufficient",
+     "runs": 3
+    }
+   ],
+   "decisionProvider": {
+    "calls": 409,
+    "callsThatFailed": 1,
+    "runsWithAFailedCall": 1
+   },
+   "reportSha256": {
+    "draco/0c2c668a-c3bf-41af-93c9-b5614ff63508.md": "b7f5c08dbf28c63b4968de92f088285fdd2eabcf969e30cf3c58c6b13ae20234",
+    "draco/3b5505fb-dab6-44cb-9a14-746b1cd82d25.md": "f5cd6a059808d5976182e45b1ad164413e84b6c39a2b96d00a504f044ae842f9",
+    "draco/a78eed67-ebe3-425e-a467-d54ee8949c8b.md": "2570c2bc5483630dbad0d466c2c7fd8401d26ba5ba46fa736c2f70429cde248b",
+    "draco/aca95495-b0fe-4330-90fc-d2fd1e2c709e.md": "3e034b622803977b4b576e1dd388cebc36714dcf44c5c0d68e6328e79d4eb5a3",
+    "draco/c66a5c80-df51-4914-88dd-8b08aff7380c.md": "fc033b5f4be7c86949126a9d2ed5657d294b91699a5c11547aaa05105be3a736",
+    "draco/e1f2c310-d311-49da-b0e4-ee855603469d.md": "f42b1e75262ad79f95d210dd6dca2394e8da26962eddfbb658e052cb3144bc3a",
+    "draco/f0bed5aa-f7c4-4013-8d0c-10ffebeaf300.md": "00225322e636e14e0a47c7e310b0a0cb478c1320da0c53bc78ad966d0005b35e",
+    "draco/f6de7687-7cff-4f68-93ea-f632bf6266af.md": "0626aca708d291be053f88975ca69fedf438368580913c996bf1289cb4653d34"
+   }
+  },
+  "after": {
+   "directory": "eval/out/bench/after-fast-acd884f",
+   "database": "deep_sprinter",
+   "batchId": "20261208T175601Z-03a9",
+   "startedAt": "2026-12-08T17:56:01.655Z",
+   "build": {
+    "source": "tree",
+    "commit": "acd884f7929e2ce24d045a2ce8391217cb31a992",
+    "dirty": false,
+    "changes": 0,
+    "changes_sha256": null
+   },
+   "researchMode": "fast",
+   "depth": "quick",
+   "conditions": {
+    "runs_at_a_time": "1"
+   },
+   "writerLabel": "qwen-3.8-27b",
+   "writerFamily": "qwen",
+   "pauseSeconds": 65.0,
+   "budgetUsd": 2.5,
+   "judge": "jev-1.14",
+   "limits": {
+    "max_cost_usd": 0.35,
+    "max_wall_clock_ms": 60000
+   },
+   "summary": {
+    "version": 1,
+    "batch_id": "20261208T175601Z-03a9",
+    "kind": "http",
+    "tasks": {
+     "total": 12,
+     "attempted": 12,
+     "resumed": 0,
+     "not_admitted": 0
+    },
+    "research": {
+     "completed": 5,
+     "partial": 7,
+     "failed": 0,
+     "cancelled": 0,
+     "timed_out": 0,
+     "not_admitted": 0,
+     "reports": 12,
+     "spend": {
+      "known_usd": 1.700472,
+      "unknown_usd": 0.075543,
+      "tasks_without_a_known_spend": 0,
+      "total_usd": 1.776015,
+      "tasks_without_a_result": 0
+     },
+     "latency_seconds": {
+      "count": 12,
+      "median": 16.2755,
+      "p90": 17.3378,
+      "min": 11.215,
+      "max": 17.341
+     },
+     "first_finding_seconds": {
+      "count": 12,
+      "median": 3.0845,
+      "p90": 3.0947,
+      "min": 2.088,
+      "max": 4.216
+     }
+    },
+    "grading": {
+     "requested": true,
+     "graded": 12,
+     "incomplete": 0,
+     "incomplete_reasons": {},
+     "not_graded": 0,
+     "spend_usd": {
+      "known_usd": 0.092906,
+      "unknown_usd": 0.0
+     }
+    },
+    "budget": {
+     "version": 1,
+     "limit_usd": 2.5,
+     "known_usd": 1.793378,
+     "unknown_usd": 0.075543,
+     "reserved_usd": 0.0,
+     "spent_usd": 1.868921,
+     "available_usd": 0.631079
+    },
+    "unfinished": [
+     {
+      "task": "draco:0c2c668a-c3bf-41af-93c9-b5614ff63508",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:a78eed67-ebe3-425e-a467-d54ee8949c8b",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f6de7687-7cff-4f68-93ea-f632bf6266af",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:e1f2c310-d311-49da-b0e4-ee855603469d",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:c66a5c80-df51-4914-88dd-8b08aff7380c",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     }
+    ],
+    "ok": false
+   },
+   "scores": {
+    "draco": {
+     "metric": "normalized",
+     "totals": {
+      "tasks": 8,
+      "score": 0.5951066567888349,
+      "pass_rate": 0.6312292735481424,
+      "sections": {
+       "breadth-and-depth-of-analysis": 0.52240057995029,
+       "citation-quality": 0.4600996487788941,
+       "factual-accuracy": 0.5429005191997913,
+       "presentation-quality": 0.6770833333333333
+      }
+     },
+     "perTask": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 53,
+       "judged": 53,
+       "criteriaMet": 24,
+       "words": 2198,
+       "score": 0.41895261845386533,
+       "passRate": 0.4716981132075472
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 38,
+       "judged": 38,
+       "criteriaMet": 22,
+       "words": 2593,
+       "score": 0.5275080906148867,
+       "passRate": 0.6052631578947368
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 45,
+       "judged": 45,
+       "criteriaMet": 32,
+       "words": 2283,
+       "score": 0.7404580152671756,
+       "passRate": 0.7555555555555555
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 49,
+       "judged": 49,
+       "criteriaMet": 30,
+       "words": 1542,
+       "score": 0.5443349753694581,
+       "passRate": 0.6122448979591837
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 23,
+       "judged": 23,
+       "criteriaMet": 10,
+       "words": 2130,
+       "score": 0.5752212389380531,
+       "passRate": 0.5217391304347826
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 33,
+       "judged": 33,
+       "criteriaMet": 27,
+       "words": 1495,
+       "score": 0.857707509881423,
+       "passRate": 0.8787878787878788
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 42,
+       "judged": 42,
+       "criteriaMet": 21,
+       "words": 2526,
+       "score": 0.403899721448468,
+       "passRate": 0.5
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 44,
+       "judged": 44,
+       "criteriaMet": 30,
+       "words": 1968,
+       "score": 0.6927710843373494,
+       "passRate": 0.7045454545454546
+      }
+     ]
+    },
+    "researchrubrics": {
+     "metric": "weighted_compliance",
+     "totals": {
+      "tasks": 4,
+      "score": 0.4009304547140297,
+      "pass_rate": 0.3643110021786492,
+      "sections": {}
+     },
+     "perTask": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 34,
+       "judged": 34,
+       "criteriaMet": 5,
+       "words": 2159,
+       "score": 0.21008403361344538,
+       "passRate": 0.14705882352941177
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 27,
+       "judged": 27,
+       "criteriaMet": 5,
+       "words": 1986,
+       "score": 0.21348314606741572,
+       "passRate": 0.18518518518518517
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 11,
+       "words": 2159,
+       "score": 0.5051546391752577,
+       "passRate": 0.4583333333333333
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 16,
+       "words": 2615,
+       "score": 0.675,
+       "passRate": 0.6666666666666666
+      }
+     ]
+    }
+   },
+   "reportText": {
+    "recommendationSentences": 15,
+    "reportsWithRecommendation": 5,
+    "hedges": 31,
+    "reportsWithHedge": 8,
+    "words": 25654,
+    "reports": 12,
+    "meanWords": 2138
+   },
+   "caveats": {
+    "reports": 12,
+    "lines": 46,
+    "reportsWithAResearchLine": 9,
+    "mainFindingLines": 9,
+    "reportsWithAMainFindingLine": 4,
+    "reportsWithAWriterSection": 6,
+    "linesByKind": {
+     "checks": 24,
+     "coverage": 3,
+     "research: a question without a full answer (a second line of the coverage)": 3,
+     "research: finding uncertain at the threshold": 3,
+     "research: evidence does not establish a finding": 2,
+     "research: finding does not address its question": 9,
+     "research: escalation open": 1,
+     "a line that states that there is no caveat": 1
+    }
+   },
+   "quotedStatements": {
+    "linesThatQuoteAStatement": 16,
+    "thatAReaderCannotReadAsAStatement": []
+   },
+   "leakedLinks": {
+    "reportsThatCite": 3,
+    "links": 9
+   },
+   "leakedSnapshots": {
+    "captures": 54,
+    "pages": 26,
+    "runs": 8
+   },
+   "costByOperation": {
+    "analyze": {
+     "calls": 126,
+     "knownUsd": 0.25713,
+     "uncertainUsd": 0.039397,
+     "callsWithError": {
+      "none": 8
+     }
+    },
+    "classify": {
+     "calls": 12,
+     "knownUsd": 0.000366,
+     "uncertainUsd": 0.0
+    },
+    "extract_claims": {
+     "calls": 70,
+     "knownUsd": 0.720277,
+     "uncertainUsd": 0.034627,
+     "callsWithError": {
+      "none": 3,
+      "answer.finish_reason": 3
+     }
+    },
+    "judge": {
+     "calls": 388,
+     "knownUsd": 0.09144,
+     "uncertainUsd": 0.001519,
+     "callsWithError": {
+      "none": 3
+     }
+    },
+    "plan": {
+     "calls": 15,
+     "knownUsd": 0.066181,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 3
+     }
+    },
+    "search": {
+     "calls": 155,
+     "knownUsd": 0.155,
+     "uncertainUsd": 0.0
+    },
+    "synthesize": {
+     "calls": 23,
+     "knownUsd": 0.410078,
+     "uncertainUsd": 0.0
+    }
+   },
+   "stopReasons": [
+    {
+     "status": "completed",
+     "stopReason": "deadline",
+     "runs": 5
+    },
+    {
+     "status": "partial",
+     "stopReason": "deadline",
+     "runs": 6
+    },
+    {
+     "status": "partial",
+     "stopReason": "sufficient",
+     "runs": 1
+    }
+   ],
+   "decisionProvider": {
+    "calls": 400,
+    "callsThatFailed": 3,
+    "runsWithAFailedCall": 3
+   },
+   "reportSha256": {
+    "draco/0c2c668a-c3bf-41af-93c9-b5614ff63508.md": "e88f4f3756c195bc93a5d7ac4190a9c69226d1d7090fcf4269f9c99d14e57c0a",
+    "draco/3b5505fb-dab6-44cb-9a14-746b1cd82d25.md": "12b051c43375da6260b0733a416f3c0842f57a5a29204ea634b1707497424823",
+    "draco/a78eed67-ebe3-425e-a467-d54ee8949c8b.md": "d1fab7d437d45ff723665f11e4929ad2cc3fd4a12ae1d6003d8a0cd9cd744a97",
+    "draco/aca95495-b0fe-4330-90fc-d2fd1e2c709e.md": "fb19bb59342c678c38fdd00459e0896ff137a30d5fdf2466d8c73d88eead3887",
+    "draco/c66a5c80-df51-4914-88dd-8b08aff7380c.md": "e3faf2e6fe1de19ae4383a25c12de1c43fa187c4ea9148665f913e58f08181ef",
+    "draco/e1f2c310-d311-49da-b0e4-ee855603469d.md": "b3e1216eef1a6e72b36ff2a5d335e933a6e3b1d79b4c0e4a20863446c11b4efe",
+    "draco/f0bed5aa-f7c4-4013-8d0c-10ffebeaf300.md": "85805aac8a4c6154dceec9f3d4ca9cf417144b4c40a9a6eb1b2bc10ffbd0f557",
+    "draco/f6de7687-7cff-4f68-93ea-f632bf6266af.md": "22607e0c187a5ee1a5eadfc060462419c98bc4c3150dca2e0776cc9274a82d46",
+    "researchrubrics/684397d188c1deceb49af31a.md": "625e712d4377a57327767a4838e53d69f08e8364f4886e71cc6fda461a8f94f2",
+    "researchrubrics/6847465956a0f6376a6053bb.md": "41f72a7b67b68a1049179c1e32c1994bb18935dccbee748ad141e7eec84380d2",
+    "researchrubrics/6847465956a0f6376a60542a.md": "d0401bfbd2422e0affd5c2685162b2db561588f22f053f91ba77d2d735efe1c4",
+    "researchrubrics/6847465956a0f6376a6054d0.md": "ff4a98b8e3aa2ee02795219f6e680f740dc015bfba15ba696e6a928142abe06e"
+   }
+  },
+  "armA": {
+   "directory": "eval/out/bench/ab-a-7067d64-ctx15000-claims10",
+   "database": "deep_sprinter_ab",
+   "batchId": "20261208T223058Z-e949",
+   "startedAt": "2026-12-08T22:30:58.367Z",
+   "build": {
+    "source": "tree",
+    "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+    "dirty": false,
+    "changes": 0,
+    "changes_sha256": null
+   },
+   "researchMode": "fast",
+   "depth": "quick",
+   "conditions": {
+    "runs_at_a_time": "1",
+    "writer_context_tokens": "15000",
+    "extraction_claims": "10",
+    "stack": "private-database"
+   },
+   "writerLabel": "qwen-3.8-27b",
+   "writerFamily": "qwen",
+   "pauseSeconds": 65.0,
+   "budgetUsd": 2.5,
+   "judge": "jev-1.14",
+   "limits": {
+    "max_cost_usd": 0.35,
+    "max_wall_clock_ms": 60000
+   },
+   "summary": {
+    "version": 1,
+    "batch_id": "20261208T223058Z-e949",
+    "kind": "http",
+    "tasks": {
+     "total": 12,
+     "attempted": 12,
+     "resumed": 0,
+     "not_admitted": 0
+    },
+    "research": {
+     "completed": 6,
+     "partial": 6,
+     "failed": 0,
+     "cancelled": 0,
+     "timed_out": 0,
+     "not_admitted": 0,
+     "reports": 12,
+     "spend": {
+      "known_usd": 1.755159,
+      "unknown_usd": 0.025363,
+      "tasks_without_a_known_spend": 0,
+      "total_usd": 1.780522,
+      "tasks_without_a_result": 0
+     },
+     "latency_seconds": {
+      "count": 12,
+      "median": 14.8025,
+      "p90": 17.3872,
+      "min": 12.275,
+      "max": 17.428
+     },
+     "first_finding_seconds": {
+      "count": 12,
+      "median": 3.088,
+      "p90": 3.0967,
+      "min": 2.078,
+      "max": 3.111
+     }
+    },
+    "grading": {
+     "requested": true,
+     "graded": 12,
+     "incomplete": 0,
+     "incomplete_reasons": {},
+     "not_graded": 0,
+     "spend_usd": {
+      "known_usd": 0.091579,
+      "unknown_usd": 0.0
+     }
+    },
+    "budget": {
+     "version": 1,
+     "limit_usd": 2.5,
+     "known_usd": 1.846738,
+     "unknown_usd": 0.025363,
+     "reserved_usd": 0.0,
+     "spent_usd": 1.872101,
+     "available_usd": 0.627899
+    },
+    "unfinished": [
+     {
+      "task": "draco:0c2c668a-c3bf-41af-93c9-b5614ff63508",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:a78eed67-ebe3-425e-a467-d54ee8949c8b",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f6de7687-7cff-4f68-93ea-f632bf6266af",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6054d0",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     }
+    ],
+    "ok": false
+   },
+   "scores": {
+    "draco": {
+     "metric": "normalized",
+     "totals": {
+      "tasks": 8,
+      "score": 0.6142675985258951,
+      "pass_rate": 0.660043037537841,
+      "sections": {
+       "breadth-and-depth-of-analysis": 0.5621064623032311,
+       "citation-quality": 0.4447850933310657,
+       "factual-accuracy": 0.6003701639148933,
+       "presentation-quality": 0.7708333333333334
+      }
+     },
+     "perTask": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 53,
+       "judged": 53,
+       "criteriaMet": 25,
+       "words": 2196,
+       "score": 0.5236907730673317,
+       "passRate": 0.5660377358490566
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 38,
+       "judged": 38,
+       "criteriaMet": 22,
+       "words": 2516,
+       "score": 0.5339805825242718,
+       "passRate": 0.6052631578947368
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 45,
+       "judged": 45,
+       "criteriaMet": 30,
+       "words": 2396,
+       "score": 0.6997455470737913,
+       "passRate": 0.7111111111111111
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 49,
+       "judged": 49,
+       "criteriaMet": 37,
+       "words": 1800,
+       "score": 0.7512315270935961,
+       "passRate": 0.7959183673469388
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 23,
+       "judged": 23,
+       "criteriaMet": 13,
+       "words": 2263,
+       "score": 0.504424778761062,
+       "passRate": 0.5652173913043478
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 33,
+       "judged": 33,
+       "criteriaMet": 27,
+       "words": 1258,
+       "score": 0.857707509881423,
+       "passRate": 0.8787878787878788
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 42,
+       "judged": 42,
+       "criteriaMet": 20,
+       "words": 2492,
+       "score": 0.39275766016713093,
+       "passRate": 0.47619047619047616
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 44,
+       "judged": 44,
+       "criteriaMet": 29,
+       "words": 1809,
+       "score": 0.6506024096385542,
+       "passRate": 0.6818181818181818
+      }
+     ]
+    },
+    "researchrubrics": {
+     "metric": "weighted_compliance",
+     "totals": {
+      "tasks": 4,
+      "score": 0.3954037638453968,
+      "pass_rate": 0.35818355119825707,
+      "sections": {}
+     },
+     "perTask": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 34,
+       "judged": 34,
+       "criteriaMet": 7,
+       "words": 2160,
+       "score": 0.2605042016806723,
+       "passRate": 0.20588235294117646
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 27,
+       "judged": 27,
+       "criteriaMet": 5,
+       "words": 2204,
+       "score": 0.2247191011235955,
+       "passRate": 0.18518518518518517
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 12,
+       "words": 2066,
+       "score": 0.5463917525773195,
+       "passRate": 0.5
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 13,
+       "words": 3011,
+       "score": 0.55,
+       "passRate": 0.5416666666666666
+      }
+     ]
+    }
+   },
+   "reportText": {
+    "recommendationSentences": 14,
+    "reportsWithRecommendation": 6,
+    "hedges": 13,
+    "reportsWithHedge": 7,
+    "words": 26171,
+    "reports": 12,
+    "meanWords": 2181
+   },
+   "caveats": {
+    "reports": 12,
+    "lines": 55,
+    "reportsWithAResearchLine": 11,
+    "mainFindingLines": 24,
+    "reportsWithAMainFindingLine": 10,
+    "reportsWithAWriterSection": 7,
+    "linesByKind": {
+     "checks": 15,
+     "research: finding does not address its question": 24,
+     "coverage": 3,
+     "research: a question without a full answer (a second line of the coverage)": 3,
+     "research: a verdict contradicts a finding": 3,
+     "contested claim": 3,
+     "research: evidence does not establish a finding": 1,
+     "research: escalation open": 1,
+     "research: finding uncertain at the threshold": 2
+    }
+   },
+   "quotedStatements": {
+    "linesThatQuoteAStatement": 8,
+    "thatAReaderCannotReadAsAStatement": []
+   },
+   "leakedLinks": {
+    "reportsThatCite": 5,
+    "links": 15
+   },
+   "leakedSnapshots": {
+    "captures": 66,
+    "pages": 27,
+    "runs": 9
+   },
+   "costByOperation": {
+    "analyze": {
+     "calls": 116,
+     "knownUsd": 0.282136,
+     "uncertainUsd": 0.021808,
+     "callsWithError": {
+      "none": 4,
+      "answer.finish_reason": 1
+     }
+    },
+    "classify": {
+     "calls": 12,
+     "knownUsd": 0.000366,
+     "uncertainUsd": 0.0
+    },
+    "extract_claims": {
+     "calls": 70,
+     "knownUsd": 0.759982,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 3
+     }
+    },
+    "judge": {
+     "calls": 415,
+     "knownUsd": 0.107237,
+     "uncertainUsd": 0.003555,
+     "callsWithError": {
+      "none": 5
+     }
+    },
+    "plan": {
+     "calls": 15,
+     "knownUsd": 0.067685,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 3
+     }
+    },
+    "search": {
+     "calls": 157,
+     "knownUsd": 0.157,
+     "uncertainUsd": 0.0
+    },
+    "synthesize": {
+     "calls": 21,
+     "knownUsd": 0.380753,
+     "uncertainUsd": 0.0
+    }
+   },
+   "stopReasons": [
+    {
+     "status": "completed",
+     "stopReason": "deadline",
+     "runs": 6
+    },
+    {
+     "status": "partial",
+     "stopReason": "deadline",
+     "runs": 6
+    }
+   ],
+   "decisionProvider": {
+    "calls": 427,
+    "callsThatFailed": 5,
+    "runsWithAFailedCall": 5
+   },
+   "reportSha256": {
+    "draco/0c2c668a-c3bf-41af-93c9-b5614ff63508.md": "63c62349f0f20768ca8be6c1bcf12b54937c41dbd1f6881b507d00f68bd9480f",
+    "draco/3b5505fb-dab6-44cb-9a14-746b1cd82d25.md": "76ea4e92bfa4f11560d91e05c0c516659e5497a41d75ea560a02a42b7fcceb3d",
+    "draco/a78eed67-ebe3-425e-a467-d54ee8949c8b.md": "75992110e2f274d6b4b513d1a85e621f387b774e87195d53b612610666569b4e",
+    "draco/aca95495-b0fe-4330-90fc-d2fd1e2c709e.md": "7d6d96d1101f0a0e79b58487a8ea08e1bc59571401a4bd0a2017039fe413c566",
+    "draco/c66a5c80-df51-4914-88dd-8b08aff7380c.md": "5e39485e118151eeb44930fd064eb465d278989de3d36ee9971836d8f9a00e08",
+    "draco/e1f2c310-d311-49da-b0e4-ee855603469d.md": "eede244acc8de11499ca82e6426a26fa1ecb7059255125e1c2fba2b42a3699cc",
+    "draco/f0bed5aa-f7c4-4013-8d0c-10ffebeaf300.md": "35063aa51f33aa3f12f5497c6148ff682103dde28d5e8f8777555c0d19ea4f56",
+    "draco/f6de7687-7cff-4f68-93ea-f632bf6266af.md": "eb0fb39d3cfd555097b6294aaf8ac01944593df8627ac51618e8e626205b463c",
+    "researchrubrics/684397d188c1deceb49af31a.md": "d865fcc5a3f52b3fe9cbb6f7f6ecf5756c628af221c5ee0da7da64f973ac5ec7",
+    "researchrubrics/6847465956a0f6376a6053bb.md": "cba98bb3ae0611e6c30de46e6f89c0e6dd0dfed91e7988e8ceda9cd9eacb7597",
+    "researchrubrics/6847465956a0f6376a60542a.md": "a819bc7f55cafb8c4cccdbdc070f2c4769c4e380fe42326b28bb3a1dc02218c5",
+    "researchrubrics/6847465956a0f6376a6054d0.md": "32e07f3d48f659ff0f488f901103ab87acfcdbc8b81fc574e48501ca58811905"
+   }
+  },
+  "armB": {
+   "directory": "eval/out/bench/ab-b-7067d64-ctx25000-claims15",
+   "database": "deep_sprinter_ab",
+   "batchId": "20261208T224703Z-d709",
+   "startedAt": "2026-12-08T22:47:03.450Z",
+   "build": {
+    "source": "tree",
+    "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+    "dirty": false,
+    "changes": 0,
+    "changes_sha256": null
+   },
+   "researchMode": "fast",
+   "depth": "quick",
+   "conditions": {
+    "runs_at_a_time": "1",
+    "writer_context_tokens": "25000",
+    "extraction_claims": "15",
+    "stack": "private-database"
+   },
+   "writerLabel": "qwen-3.8-27b",
+   "writerFamily": "qwen",
+   "pauseSeconds": 65.0,
+   "budgetUsd": 2.5,
+   "judge": "jev-1.14",
+   "limits": {
+    "max_cost_usd": 0.35,
+    "max_wall_clock_ms": 60000
+   },
+   "summary": {
+    "version": 1,
+    "batch_id": "20261208T224703Z-d709",
+    "kind": "http",
+    "tasks": {
+     "total": 12,
+     "attempted": 12,
+     "resumed": 0,
+     "not_admitted": 0
+    },
+    "research": {
+     "completed": 5,
+     "partial": 7,
+     "failed": 0,
+     "cancelled": 0,
+     "timed_out": 0,
+     "not_admitted": 0,
+     "reports": 12,
+     "spend": {
+      "known_usd": 2.13408,
+      "unknown_usd": 0.101586,
+      "tasks_without_a_known_spend": 0,
+      "total_usd": 2.235666,
+      "tasks_without_a_result": 0
+     },
+     "latency_seconds": {
+      "count": 12,
+      "median": 14.827,
+      "p90": 17.4194,
+      "min": 11.214,
+      "max": 18.456
+     },
+     "first_finding_seconds": {
+      "count": 12,
+      "median": 3.0845,
+      "p90": 3.0999,
+      "min": 2.081,
+      "max": 4.113
+     }
+    },
+    "grading": {
+     "requested": true,
+     "graded": 12,
+     "incomplete": 0,
+     "incomplete_reasons": {},
+     "not_graded": 0,
+     "spend_usd": {
+      "known_usd": 0.092897,
+      "unknown_usd": 0.0
+     }
+    },
+    "budget": {
+     "version": 1,
+     "limit_usd": 2.5,
+     "known_usd": 2.226977,
+     "unknown_usd": 0.101586,
+     "reserved_usd": 0.0,
+     "spent_usd": 2.328563,
+     "available_usd": 0.171437
+    },
+    "unfinished": [
+     {
+      "task": "draco:0c2c668a-c3bf-41af-93c9-b5614ff63508",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:a78eed67-ebe3-425e-a467-d54ee8949c8b",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f6de7687-7cff-4f68-93ea-f632bf6266af",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:e1f2c310-d311-49da-b0e4-ee855603469d",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6054d0",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     }
+    ],
+    "ok": false
+   },
+   "scores": {
+    "draco": {
+     "metric": "normalized",
+     "totals": {
+      "tasks": 8,
+      "score": 0.6097833437019768,
+      "pass_rate": 0.6435740696431389,
+      "sections": {
+       "breadth-and-depth-of-analysis": 0.4552698544206415,
+       "citation-quality": 0.49455898377014396,
+       "factual-accuracy": 0.5850300021952062,
+       "presentation-quality": 0.7083333333333333
+      }
+     },
+     "perTask": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 53,
+       "judged": 53,
+       "criteriaMet": 23,
+       "words": 2123,
+       "score": 0.38154613466334164,
+       "passRate": 0.4528301886792453
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 38,
+       "judged": 38,
+       "criteriaMet": 21,
+       "words": 2505,
+       "score": 0.5145631067961165,
+       "passRate": 0.5789473684210527
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 45,
+       "judged": 45,
+       "criteriaMet": 29,
+       "words": 2616,
+       "score": 0.6793893129770993,
+       "passRate": 0.6888888888888889
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 49,
+       "judged": 49,
+       "criteriaMet": 34,
+       "words": 1713,
+       "score": 0.6527093596059114,
+       "passRate": 0.6938775510204082
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 23,
+       "judged": 23,
+       "criteriaMet": 11,
+       "words": 2430,
+       "score": 0.5929203539823009,
+       "passRate": 0.5652173913043478
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 33,
+       "judged": 33,
+       "criteriaMet": 29,
+       "words": 1485,
+       "score": 0.9288537549407114,
+       "passRate": 0.9393939393939394
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 42,
+       "judged": 42,
+       "criteriaMet": 23,
+       "words": 2596,
+       "score": 0.4596100278551532,
+       "passRate": 0.5476190476190477
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 44,
+       "judged": 44,
+       "criteriaMet": 29,
+       "words": 1818,
+       "score": 0.6686746987951807,
+       "passRate": 0.6818181818181818
+      }
+     ]
+    },
+    "researchrubrics": {
+     "metric": "weighted_compliance",
+     "totals": {
+      "tasks": 4,
+      "score": 0.4427866778299412,
+      "pass_rate": 0.3889569716775599,
+      "sections": {}
+     },
+     "perTask": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 34,
+       "judged": 34,
+       "criteriaMet": 3,
+       "words": 1861,
+       "score": 0.11764705882352941,
+       "passRate": 0.08823529411764706
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 27,
+       "judged": 27,
+       "criteriaMet": 7,
+       "words": 2018,
+       "score": 0.30337078651685395,
+       "passRate": 0.25925925925925924
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 13,
+       "words": 1892,
+       "score": 0.5876288659793815,
+       "passRate": 0.5416666666666666
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 16,
+       "words": 2949,
+       "score": 0.7625,
+       "passRate": 0.6666666666666666
+      }
+     ]
+    }
+   },
+   "reportText": {
+    "recommendationSentences": 16,
+    "reportsWithRecommendation": 8,
+    "hedges": 18,
+    "reportsWithHedge": 8,
+    "words": 26006,
+    "reports": 12,
+    "meanWords": 2167
+   },
+   "caveats": {
+    "reports": 12,
+    "lines": 53,
+    "reportsWithAResearchLine": 10,
+    "mainFindingLines": 12,
+    "reportsWithAMainFindingLine": 6,
+    "reportsWithAWriterSection": 4,
+    "linesByKind": {
+     "checks": 19,
+     "coverage": 9,
+     "research: a question without a full answer (a second line of the coverage)": 9,
+     "research: finding does not address its question": 12,
+     "research: a verdict contradicts a finding": 2,
+     "contested claim": 2
+    }
+   },
+   "quotedStatements": {
+    "linesThatQuoteAStatement": 11,
+    "thatAReaderCannotReadAsAStatement": [
+     "\"19)\"."
+    ]
+   },
+   "leakedLinks": {
+    "reportsThatCite": 4,
+    "links": 9
+   },
+   "leakedSnapshots": {
+    "captures": 47,
+    "pages": 23,
+    "runs": 8
+   },
+   "costByOperation": {
+    "analyze": {
+     "calls": 101,
+     "knownUsd": 0.25123,
+     "uncertainUsd": 0.038519,
+     "callsWithError": {
+      "none": 8
+     }
+    },
+    "classify": {
+     "calls": 12,
+     "knownUsd": 0.000366,
+     "uncertainUsd": 0.0
+    },
+    "extract_claims": {
+     "calls": 103,
+     "knownUsd": 1.15309,
+     "uncertainUsd": 0.01404,
+     "callsWithError": {
+      "none": 1,
+      "answer.finish_reason": 39
+     }
+    },
+    "judge": {
+     "calls": 404,
+     "knownUsd": 0.100818,
+     "uncertainUsd": 0.001999,
+     "callsWithError": {
+      "none": 5
+     }
+    },
+    "plan": {
+     "calls": 15,
+     "knownUsd": 0.065597,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 3
+     }
+    },
+    "search": {
+     "calls": 160,
+     "knownUsd": 0.16,
+     "uncertainUsd": 0.0
+    },
+    "synthesize": {
+     "calls": 20,
+     "knownUsd": 0.402979,
+     "uncertainUsd": 0.047028,
+     "callsWithError": {
+      "response.status": 1
+     }
+    }
+   },
+   "stopReasons": [
+    {
+     "status": "completed",
+     "stopReason": "deadline",
+     "runs": 4
+    },
+    {
+     "status": "completed",
+     "stopReason": "low_expected_value",
+     "runs": 1
+    },
+    {
+     "status": "partial",
+     "stopReason": "deadline",
+     "runs": 7
+    }
+   ],
+   "decisionProvider": {
+    "calls": 416,
+    "callsThatFailed": 5,
+    "runsWithAFailedCall": 5
+   },
+   "reportSha256": {
+    "draco/0c2c668a-c3bf-41af-93c9-b5614ff63508.md": "57a7727f97da8ddf880137a846e0faf7c7442b08c861e8cf4f189e65d81d7bf0",
+    "draco/3b5505fb-dab6-44cb-9a14-746b1cd82d25.md": "2f209fcfc422f1605d3e0c5158f8cfe51761d233c756f3c84e9b35869d5357ae",
+    "draco/a78eed67-ebe3-425e-a467-d54ee8949c8b.md": "ca80bc27aa077c552dffe6bb677160c5cece48f07e9500650c48538cef6c3dca",
+    "draco/aca95495-b0fe-4330-90fc-d2fd1e2c709e.md": "1c444f42794fdca03fffdb577c8a75d18d5d24adf1deda53ba57e227f08ce268",
+    "draco/c66a5c80-df51-4914-88dd-8b08aff7380c.md": "6724e1793ceb64674a4cb5a639871616ebaf53ac81162bed3eaef09227d29cb2",
+    "draco/e1f2c310-d311-49da-b0e4-ee855603469d.md": "043524b36e226292c991c09c45c86b02e6d1fd1245428ab76677292960ff2b97",
+    "draco/f0bed5aa-f7c4-4013-8d0c-10ffebeaf300.md": "0bdb8ce90e29afe805e091f55346b8f316bf6b3aab0d4cabdad5193b4dc8ea97",
+    "draco/f6de7687-7cff-4f68-93ea-f632bf6266af.md": "7eb741e81bfc254ac164dfa9a2c15beb8bd184200146e306498bc7a1e86e7a3f",
+    "researchrubrics/684397d188c1deceb49af31a.md": "9ca4eefddbf586022741c7df6a18c7fb0272012683854d76cd2d42dd09112d40",
+    "researchrubrics/6847465956a0f6376a6053bb.md": "3a93b28c0b98d8331502e3ef36bddc51e20fc258c16bbc0d47b37ff0ded7598e",
+    "researchrubrics/6847465956a0f6376a60542a.md": "0f2be5f71e389b8d09e3200d73711035c56f88a94a20ed94aed135f53b7d5fab",
+    "researchrubrics/6847465956a0f6376a6054d0.md": "e2ae67a6f72bb90ed335dd7325723d5ebcad880b244e244460ce70ed93f69ec9"
+   }
+  },
+  "clean": {
+   "directory": "eval/out/bench/clean-c-99d6494-block",
+   "database": "deep_sprinter_ab",
+   "batchId": "20261209T065217Z-473c",
+   "startedAt": "2026-12-09T06:52:17.369Z",
+   "build": {
+    "source": "tree",
+    "commit": "99d64947ff8f515d0be9caed6e38d469b64f853a",
+    "dirty": false,
+    "changes": 0,
+    "changes_sha256": null
+   },
+   "researchMode": "fast",
+   "depth": "quick",
+   "conditions": {
+    "runs_at_a_time": "1",
+    "refused_link_patterns": "5"
+   },
+   "writerLabel": "qwen-3.8-27b",
+   "writerFamily": "qwen",
+   "pauseSeconds": 65.0,
+   "budgetUsd": 2.5,
+   "judge": "jev-1.14",
+   "limits": {
+    "max_cost_usd": 0.35,
+    "max_wall_clock_ms": 60000
+   },
+   "summary": {
+    "version": 1,
+    "batch_id": "20261209T065217Z-473c",
+    "kind": "http",
+    "leaked_links": {
+     "reports_checked": 12,
+     "cited": {}
+    },
+    "tasks": {
+     "total": 12,
+     "attempted": 12,
+     "resumed": 0,
+     "not_admitted": 0
+    },
+    "research": {
+     "completed": 5,
+     "partial": 7,
+     "failed": 0,
+     "cancelled": 0,
+     "timed_out": 0,
+     "not_admitted": 0,
+     "reports": 12,
+     "spend": {
+      "known_usd": 1.794543,
+      "unknown_usd": 0.038505,
+      "tasks_without_a_known_spend": 0,
+      "total_usd": 1.833048,
+      "tasks_without_a_result": 0
+     },
+     "latency_seconds": {
+      "count": 12,
+      "median": 15.788,
+      "p90": 18.1825,
+      "min": 10.182,
+      "max": 18.364
+     },
+     "first_finding_seconds": {
+      "count": 12,
+      "median": 3.074,
+      "p90": 3.0878,
+      "min": 2.06,
+      "max": 3.089
+     }
+    },
+    "grading": {
+     "requested": true,
+     "graded": 12,
+     "incomplete": 0,
+     "incomplete_reasons": {},
+     "not_graded": 0,
+     "spend_usd": {
+      "known_usd": 0.090384,
+      "unknown_usd": 0.0
+     }
+    },
+    "budget": {
+     "version": 1,
+     "limit_usd": 2.5,
+     "known_usd": 1.884927,
+     "unknown_usd": 0.038505,
+     "reserved_usd": 0.0,
+     "spent_usd": 1.923432,
+     "available_usd": 0.576568
+    },
+    "unfinished": [
+     {
+      "task": "draco:0c2c668a-c3bf-41af-93c9-b5614ff63508",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f6de7687-7cff-4f68-93ea-f632bf6266af",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+      "stage": "research",
+      "status": "partial",
+      "reason": "sufficient",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:e1f2c310-d311-49da-b0e4-ee855603469d",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "draco:c66a5c80-df51-4914-88dd-8b08aff7380c",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:6847465956a0f6376a6053bb",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     },
+     {
+      "task": "researchrubrics:684397d188c1deceb49af31a",
+      "stage": "research",
+      "status": "partial",
+      "reason": "deadline",
+      "detail": "The run ended with the status partial."
+     }
+    ],
+    "ok": false
+   },
+   "scores": {
+    "draco": {
+     "metric": "normalized",
+     "totals": {
+      "tasks": 8,
+      "score": 0.6306088829305638,
+      "pass_rate": 0.6717396804262733,
+      "sections": {
+       "breadth-and-depth-of-analysis": 0.5803660196472955,
+       "citation-quality": 0.5853755805569404,
+       "factual-accuracy": 0.605653809017606,
+       "presentation-quality": 0.7083333333333334
+      }
+     },
+     "perTask": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 53,
+       "judged": 53,
+       "criteriaMet": 32,
+       "words": 2162,
+       "score": 0.6234413965087282,
+       "passRate": 0.660377358490566
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 38,
+       "judged": 38,
+       "criteriaMet": 21,
+       "words": 2181,
+       "score": 0.6213592233009708,
+       "passRate": 0.631578947368421
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 45,
+       "judged": 45,
+       "criteriaMet": 29,
+       "words": 2659,
+       "score": 0.6641221374045801,
+       "passRate": 0.6888888888888889
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 49,
+       "judged": 49,
+       "criteriaMet": 40,
+       "words": 2246,
+       "score": 0.7660098522167488,
+       "passRate": 0.8163265306122449
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 23,
+       "judged": 23,
+       "criteriaMet": 11,
+       "words": 1976,
+       "score": 0.415929203539823,
+       "passRate": 0.4782608695652174
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 33,
+       "judged": 33,
+       "criteriaMet": 26,
+       "words": 1199,
+       "score": 0.8181818181818182,
+       "passRate": 0.8484848484848485
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 42,
+       "judged": 42,
+       "criteriaMet": 23,
+       "words": 2422,
+       "score": 0.403899721448468,
+       "passRate": 0.5
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 44,
+       "judged": 44,
+       "criteriaMet": 32,
+       "words": 1651,
+       "score": 0.7319277108433735,
+       "passRate": 0.75
+      }
+     ]
+    },
+    "researchrubrics": {
+     "metric": "weighted_compliance",
+     "totals": {
+      "tasks": 4,
+      "score": 0.43234026568463596,
+      "pass_rate": 0.3797657952069717,
+      "sections": {}
+     },
+     "perTask": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 34,
+       "judged": 34,
+       "criteriaMet": 6,
+       "words": 1902,
+       "score": 0.25210084033613445,
+       "passRate": 0.17647058823529413
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "status": "completed",
+       "grading": "graded",
+       "criteria": 27,
+       "judged": 27,
+       "criteriaMet": 7,
+       "words": 2042,
+       "score": 0.3258426966292135,
+       "passRate": 0.25925925925925924
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 10,
+       "words": 2114,
+       "score": 0.4639175257731959,
+       "passRate": 0.4166666666666667
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "status": "partial",
+       "grading": "graded",
+       "criteria": 24,
+       "judged": 24,
+       "criteriaMet": 16,
+       "words": 2968,
+       "score": 0.6875,
+       "passRate": 0.6666666666666666
+      }
+     ]
+    }
+   },
+   "reportText": {
+    "recommendationSentences": 9,
+    "reportsWithRecommendation": 5,
+    "hedges": 21,
+    "reportsWithHedge": 8,
+    "words": 25522,
+    "reports": 12,
+    "meanWords": 2127
+   },
+   "caveats": {
+    "reports": 12,
+    "lines": 50,
+    "reportsWithAResearchLine": 10,
+    "mainFindingLines": 25,
+    "reportsWithAMainFindingLine": 9,
+    "reportsWithAWriterSection": 6,
+    "linesByKind": {
+     "checks": 17,
+     "research: the checks were not sure of a main finding": 2,
+     "research: the main finding does not answer its question": 25,
+     "research: the evidence does not prove a main finding": 2,
+     "research: the checks of a main finding did not end": 2,
+     "the checks: a statement that no one judged": 1,
+     "a line that states that there is no caveat": 1
+    }
+   },
+   "quotedStatements": {
+    "linesThatQuoteAStatement": 10,
+    "thatAReaderCannotReadAsAStatement": [
+     "\"), and coolant strategy (cryogenic turning can reduce costs by up to 27%\"."
+    ]
+   },
+   "leakedLinks": {
+    "reportsThatCite": 0,
+    "links": 0
+   },
+   "leakedSnapshots": {
+    "captures": 0,
+    "pages": 0,
+    "runs": 0
+   },
+   "costByOperation": {
+    "analyze": {
+     "calls": 129,
+     "knownUsd": 0.312236,
+     "uncertainUsd": 0.038449,
+     "callsWithError": {
+      "none": 6
+     }
+    },
+    "classify": {
+     "calls": 12,
+     "knownUsd": 0.000366,
+     "uncertainUsd": 0.0
+    },
+    "extract_claims": {
+     "calls": 75,
+     "knownUsd": 0.780571,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 5
+     }
+    },
+    "judge": {
+     "calls": 414,
+     "knownUsd": 0.098633,
+     "uncertainUsd": 5.6e-05,
+     "callsWithError": {
+      "none": 2
+     }
+    },
+    "plan": {
+     "calls": 15,
+     "knownUsd": 0.065348,
+     "uncertainUsd": 0.0,
+     "callsWithError": {
+      "answer.finish_reason": 3
+     }
+    },
+    "search": {
+     "calls": 163,
+     "knownUsd": 0.163,
+     "uncertainUsd": 0.0
+    },
+    "synthesize": {
+     "calls": 20,
+     "knownUsd": 0.374389,
+     "uncertainUsd": 0.0
+    }
+   },
+   "stopReasons": [
+    {
+     "status": "completed",
+     "stopReason": "deadline",
+     "runs": 4
+    },
+    {
+     "status": "completed",
+     "stopReason": "sufficient",
+     "runs": 1
+    },
+    {
+     "status": "partial",
+     "stopReason": "deadline",
+     "runs": 5
+    },
+    {
+     "status": "partial",
+     "stopReason": "sufficient",
+     "runs": 2
+    }
+   ],
+   "decisionProvider": {
+    "calls": 426,
+    "callsThatFailed": 2,
+    "runsWithAFailedCall": 2
+   },
+   "reportSha256": {
+    "draco/0c2c668a-c3bf-41af-93c9-b5614ff63508.md": "34797169f9b9faa8741ca71b01b7c2f39dab9f1d05a71c9e83eecf7645afa253",
+    "draco/3b5505fb-dab6-44cb-9a14-746b1cd82d25.md": "2bff35d4bac15908517f2aa451401b11b9a6121640f1db56688429657e766abc",
+    "draco/a78eed67-ebe3-425e-a467-d54ee8949c8b.md": "7bc8466f9799b2125f4ddeb54617cf471f1fecdc8809e23a8546d1a8f8d8c075",
+    "draco/aca95495-b0fe-4330-90fc-d2fd1e2c709e.md": "16785c5492c627b88df3476ba0973720b172918bc038de2002cc494e97aba925",
+    "draco/c66a5c80-df51-4914-88dd-8b08aff7380c.md": "27bb19662da2dc925c2c90e354c71aaf7b1c3d986a003a6d65e0078dd53f7b5a",
+    "draco/e1f2c310-d311-49da-b0e4-ee855603469d.md": "07dfae90a5ddad3e0308df2d4d8eefb53bae5f6df5305bafdcb76ca3e4c310e1",
+    "draco/f0bed5aa-f7c4-4013-8d0c-10ffebeaf300.md": "16df95dab14d764204306f8d09b812b032226d43d85d140c9d4474637da6938a",
+    "draco/f6de7687-7cff-4f68-93ea-f632bf6266af.md": "6ae956dadabfa5722ae8acfa2d9fafc77060c550b0268ee49eaf24c738eabbbf",
+    "researchrubrics/684397d188c1deceb49af31a.md": "df3d6514f8ee7c6bc105f4f352395e6073f5e1e04c13f4b009808b41dfaedf6b",
+    "researchrubrics/6847465956a0f6376a6053bb.md": "6a9d82fb539f83f82b3c27e0f66df3ad5a5fd259b42292f11f5d98f196d23649",
+    "researchrubrics/6847465956a0f6376a60542a.md": "01a126a8c16147e7c088b8d001e96354eb7306749027735f1813d3ff6df17e5a",
+    "researchrubrics/6847465956a0f6376a6054d0.md": "98903a1146e8e43d9481900ccd2a4aa4968d0e337b2611078a983f9d87a26954"
+   }
+  }
+ },
+ "comparisons": {
+  "baselineToAfter": {
+   "version": 1,
+   "scoring_version": "scoring-1",
+   "batches": {
+    "baseline": "eval/out/bench/baseline-fast-ffa9489",
+    "candidate": "eval/out/bench/after-fast-acd884f"
+   },
+   "judge": {
+    "name": "jev-1.14",
+    "family": "typesafe-jev",
+    "model": "jev-1.14.0",
+    "judge_sha256": "f8e9d181cfd41d71e542f11b99744724764ec86759aa8045c47f454ab927f214"
+   },
+   "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+   },
+   "sides": {
+    "baseline": {
+     "kind": "http",
+     "batch_id": "20261208T142217Z-2363",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3001",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "ffa94899ff46917648ef58335458ce03a5a36f39",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1"
+     },
+     "writer_family": "qwen"
+    },
+    "candidate": {
+     "kind": "http",
+     "batch_id": "20261208T175601Z-03a9",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3001",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "acd884f7929e2ce24d045a2ce8391217cb31a992",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1"
+     },
+     "writer_family": "qwen"
+    }
+   },
+   "cross_family": {
+    "required": false,
+    "ok": true,
+    "judge_family": "typesafe-jev",
+    "sota_sides": [],
+    "sota_writer_families": {},
+    "same_family_allowed": false
+   },
+   "benchmarks": {
+    "draco": {
+     "benchmark": "draco",
+     "tasks": {
+      "baseline": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 1,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 2,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 8,
+      "change": {
+       "attempted": 0,
+       "completed": 1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "normalized",
+      "baseline": 0.43778789204652074,
+      "candidate": 0.5951066567888349,
+      "change": 0.157319,
+      "wins": 6,
+      "losses": 2,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.5080214731942235,
+       "candidate": 0.6312292735481424,
+       "change": 0.123208
+      },
+      "sections": {
+       "breadth-and-depth-of-analysis": {
+        "baseline": 0.36327967806841044,
+        "candidate": 0.52240057995029,
+        "change": 0.159121
+       },
+       "citation-quality": {
+        "baseline": 0.34569876619271683,
+        "candidate": 0.4600996487788941,
+        "change": 0.114401
+       },
+       "factual-accuracy": {
+        "baseline": 0.42804143151376667,
+        "candidate": 0.5429005191997913,
+        "change": 0.114859
+       },
+       "presentation-quality": {
+        "baseline": 0.5791666666666666,
+        "candidate": 0.6770833333333333,
+        "change": 0.097917
+       }
+      }
+     },
+     "length": {
+      "tasks": 8,
+      "baseline": {
+       "mean_words": 1959.5,
+       "median_words": 2065.5
+      },
+      "candidate": {
+       "mean_words": 2091.875,
+       "median_words": 2164.0
+      },
+      "mean_change_of_words": 132.375,
+      "classes": {
+       "longer": 5,
+       "shorter": 3,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 5,
+        "losses": 0,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 1,
+        "losses": 2,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.3109,
+      "change_at_equal_length": 0.131541,
+      "length_ratio": {
+       "min": 0.8863,
+       "max": 1.3493
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2480,
+        "score": 0.456359102244389,
+        "pass_rate": 0.5094339622641509,
+        "sections": {
+         "factual-accuracy": 0.4714285714285714,
+         "breadth-and-depth-of-analysis": 0.2857142857142857,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.42857142857142855
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2198,
+        "score": 0.41895261845386533,
+        "pass_rate": 0.4716981132075472,
+        "sections": {
+         "factual-accuracy": 0.40714285714285714,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.2857142857142857
+        }
+       },
+       "change": -0.037406,
+       "outcome": "loss"
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2355,
+        "score": 0.4563106796116505,
+        "pass_rate": 0.5526315789473685,
+        "sections": {
+         "factual-accuracy": 0.3780487804878049,
+         "breadth-and-depth-of-analysis": 0.5633802816901409,
+         "presentation-quality": 0.8,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2593,
+        "score": 0.5275080906148867,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5487804878048781,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.071197,
+       "outcome": "win"
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2427,
+        "score": 0.38676844783715014,
+        "pass_rate": 0.4444444444444444,
+        "sections": {
+         "factual-accuracy": 0.36,
+         "breadth-and-depth-of-analysis": 0.2857142857142857,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.5531914893617021
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2283,
+        "score": 0.7404580152671756,
+        "pass_rate": 0.7555555555555555,
+        "sections": {
+         "factual-accuracy": 0.8,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.5,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.35369,
+       "outcome": "win"
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1626,
+        "score": 0.5591133004926109,
+        "pass_rate": 0.6122448979591837,
+        "sections": {
+         "factual-accuracy": 0.6643356643356644,
+         "breadth-and-depth-of-analysis": 0.2857142857142857,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1542,
+        "score": 0.5443349753694581,
+        "pass_rate": 0.6122448979591837,
+        "sections": {
+         "factual-accuracy": 0.6153846153846154,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "change": -0.014778,
+       "outcome": "loss"
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1942,
+        "score": 0.2743362831858407,
+        "pass_rate": 0.391304347826087,
+        "sections": {
+         "factual-accuracy": 0.14285714285714285,
+         "breadth-and-depth-of-analysis": 0.2,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.3793103448275862
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2130,
+        "score": 0.5752212389380531,
+        "pass_rate": 0.5217391304347826,
+        "sections": {
+         "factual-accuracy": 0.0,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.300885,
+       "outcome": "win"
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1108,
+        "score": 0.7549407114624506,
+        "pass_rate": 0.7878787878787878,
+        "sections": {
+         "factual-accuracy": 0.8059701492537313,
+         "breadth-and-depth-of-analysis": 0.7142857142857143,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1495,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.9402985074626866,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "change": 0.102767,
+       "outcome": "win"
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2189,
+        "score": 0.2590529247910863,
+        "pass_rate": 0.35714285714285715,
+        "sections": {
+         "factual-accuracy": 0.19047619047619047,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 0.25,
+         "citation-quality": 0.20754716981132076
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2526,
+        "score": 0.403899721448468,
+        "pass_rate": 0.5,
+        "sections": {
+         "factual-accuracy": 0.19047619047619047,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.6981132075471698
+        }
+       },
+       "change": 0.144847,
+       "outcome": "win"
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1549,
+        "score": 0.35542168674698793,
+        "pass_rate": 0.4090909090909091,
+        "sections": {
+         "factual-accuracy": 0.411214953271028,
+         "breadth-and-depth-of-analysis": 0.0,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.5
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1968,
+        "score": 0.6927710843373494,
+        "pass_rate": 0.7045454545454546,
+        "sections": {
+         "factual-accuracy": 0.8411214953271028,
+         "breadth-and-depth-of-analysis": 0.4411764705882353,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.337349,
+       "outcome": "win"
+      }
+     ]
+    },
+    "researchrubrics": {
+     "benchmark": "researchrubrics",
+     "tasks": {
+      "baseline": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 0,
+       "graded": 0,
+       "incomplete": 0,
+       "not_graded": 4
+      },
+      "candidate": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 3,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 0,
+      "change": {
+       "attempted": 0,
+       "completed": 3,
+       "graded": 4
+      },
+      "not_graded_on_the_two_sides": [
+       {
+        "id": "6847465956a0f6376a6054d0",
+        "baseline": "not_graded",
+        "candidate": "graded"
+       },
+       {
+        "id": "6847465956a0f6376a60542a",
+        "baseline": "not_graded",
+        "candidate": "graded"
+       },
+       {
+        "id": "6847465956a0f6376a6053bb",
+        "baseline": "not_graded",
+        "candidate": "graded"
+       },
+       {
+        "id": "684397d188c1deceb49af31a",
+        "baseline": "not_graded",
+        "candidate": "graded"
+       }
+      ]
+     },
+     "scores": {
+      "metric": "weighted_compliance",
+      "baseline": 0.0,
+      "candidate": 0.0,
+      "change": 0.0,
+      "wins": 0,
+      "losses": 0,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.0,
+       "candidate": 0.0,
+       "change": 0.0
+      },
+      "sections": {}
+     },
+     "length": {
+      "tasks": 0
+     },
+     "per_task": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "baseline": {
+        "status": "failed",
+        "grading": "not_graded",
+        "words": 0
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.21008403361344538,
+        "pass_rate": 0.14705882352941177,
+        "sections": null
+       },
+       "change": null,
+       "outcome": null
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "baseline": {
+        "status": "failed",
+        "grading": "not_graded",
+        "words": 0
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1986,
+        "score": 0.21348314606741572,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "change": null,
+       "outcome": null
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "baseline": {
+        "status": "failed",
+        "grading": "not_graded",
+        "words": 0
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.5051546391752577,
+        "pass_rate": 0.4583333333333333,
+        "sections": null
+       },
+       "change": null,
+       "outcome": null
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "baseline": {
+        "status": "failed",
+        "grading": "not_graded",
+        "words": 0
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2615,
+        "score": 0.675,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "change": null,
+       "outcome": null
+      }
+     ]
+    }
+   }
+  },
+  "afterToArmA": {
+   "version": 1,
+   "scoring_version": "scoring-1",
+   "batches": {
+    "baseline": "eval/out/bench/after-fast-acd884f",
+    "candidate": "eval/out/bench/ab-a-7067d64-ctx15000-claims10"
+   },
+   "judge": {
+    "name": "jev-1.14",
+    "family": "typesafe-jev",
+    "model": "jev-1.14.0",
+    "judge_sha256": "f8e9d181cfd41d71e542f11b99744724764ec86759aa8045c47f454ab927f214"
+   },
+   "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+   },
+   "sides": {
+    "baseline": {
+     "kind": "http",
+     "batch_id": "20261208T175601Z-03a9",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3001",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "acd884f7929e2ce24d045a2ce8391217cb31a992",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1"
+     },
+     "writer_family": "qwen"
+    },
+    "candidate": {
+     "kind": "http",
+     "batch_id": "20261208T223058Z-e949",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "writer_context_tokens": "15000",
+      "extraction_claims": "10",
+      "stack": "private-database"
+     },
+     "writer_family": "qwen"
+    }
+   },
+   "cross_family": {
+    "required": false,
+    "ok": true,
+    "judge_family": "typesafe-jev",
+    "sota_sides": [],
+    "sota_writer_families": {},
+    "same_family_allowed": false
+   },
+   "benchmarks": {
+    "draco": {
+     "benchmark": "draco",
+     "tasks": {
+      "baseline": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 2,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 4,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 8,
+      "change": {
+       "attempted": 0,
+       "completed": 2,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "normalized",
+      "baseline": 0.5951066567888349,
+      "candidate": 0.6142675985258951,
+      "change": 0.019161,
+      "wins": 3,
+      "losses": 4,
+      "ties": 1,
+      "pass_rate": {
+       "baseline": 0.6312292735481424,
+       "candidate": 0.660043037537841,
+       "change": 0.028814
+      },
+      "sections": {
+       "breadth-and-depth-of-analysis": {
+        "baseline": 0.52240057995029,
+        "candidate": 0.5621064623032311,
+        "change": 0.039706
+       },
+       "citation-quality": {
+        "baseline": 0.4600996487788941,
+        "candidate": 0.4447850933310657,
+        "change": -0.015315
+       },
+       "factual-accuracy": {
+        "baseline": 0.5429005191997913,
+        "candidate": 0.6003701639148933,
+        "change": 0.05747
+       },
+       "presentation-quality": {
+        "baseline": 0.6770833333333333,
+        "candidate": 0.7708333333333334,
+        "change": 0.09375
+       }
+      }
+     },
+     "length": {
+      "tasks": 8,
+      "baseline": {
+       "mean_words": 2091.875,
+       "median_words": 2164.0
+      },
+      "candidate": {
+       "mean_words": 2091.25,
+       "median_words": 2229.5
+      },
+      "mean_change_of_words": -0.625,
+      "classes": {
+       "longer": 3,
+       "shorter": 5,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 1,
+        "losses": 2,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 2,
+        "losses": 2,
+        "ties": 1
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.471,
+      "change_at_equal_length": 0.02125,
+      "length_ratio": {
+       "min": 0.8415,
+       "max": 1.1673
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2198,
+        "score": 0.41895261845386533,
+        "pass_rate": 0.4716981132075472,
+        "sections": {
+         "factual-accuracy": 0.40714285714285714,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.2857142857142857
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2196,
+        "score": 0.5236907730673317,
+        "pass_rate": 0.5660377358490566,
+        "sections": {
+         "factual-accuracy": 0.5071428571428571,
+         "breadth-and-depth-of-analysis": 0.14285714285714285,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.8571428571428571
+        }
+       },
+       "change": 0.104738,
+       "outcome": "win"
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2593,
+        "score": 0.5275080906148867,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5487804878048781,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2516,
+        "score": 0.5339805825242718,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5609756097560976,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.006472,
+       "outcome": "win"
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2283,
+        "score": 0.7404580152671756,
+        "pass_rate": 0.7555555555555555,
+        "sections": {
+         "factual-accuracy": 0.8,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.5,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2396,
+        "score": 0.6997455470737913,
+        "pass_rate": 0.7111111111111111,
+        "sections": {
+         "factual-accuracy": 0.76,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.48936170212765956
+        }
+       },
+       "change": -0.040712,
+       "outcome": "loss"
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1542,
+        "score": 0.5443349753694581,
+        "pass_rate": 0.6122448979591837,
+        "sections": {
+         "factual-accuracy": 0.6153846153846154,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1800,
+        "score": 0.7512315270935961,
+        "pass_rate": 0.7959183673469388,
+        "sections": {
+         "factual-accuracy": 0.8461538461538461,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.206897,
+       "outcome": "win"
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2130,
+        "score": 0.5752212389380531,
+        "pass_rate": 0.5217391304347826,
+        "sections": {
+         "factual-accuracy": 0.0,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2263,
+        "score": 0.504424778761062,
+        "pass_rate": 0.5652173913043478,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.6,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.6551724137931034
+        }
+       },
+       "change": -0.070796,
+       "outcome": "loss"
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1495,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.9402985074626866,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1258,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.8656716417910447,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.0,
+       "outcome": "tie"
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2526,
+        "score": 0.403899721448468,
+        "pass_rate": 0.5,
+        "sections": {
+         "factual-accuracy": 0.19047619047619047,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.6981132075471698
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2492,
+        "score": 0.39275766016713093,
+        "pass_rate": 0.47619047619047616,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.05660377358490566
+        }
+       },
+       "change": -0.011142,
+       "outcome": "loss"
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1968,
+        "score": 0.6927710843373494,
+        "pass_rate": 0.7045454545454546,
+        "sections": {
+         "factual-accuracy": 0.8411214953271028,
+         "breadth-and-depth-of-analysis": 0.4411764705882353,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1809,
+        "score": 0.6506024096385542,
+        "pass_rate": 0.6818181818181818,
+        "sections": {
+         "factual-accuracy": 0.6915887850467289,
+         "breadth-and-depth-of-analysis": 0.5588235294117647,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.5
+        }
+       },
+       "change": -0.042169,
+       "outcome": "loss"
+      }
+     ]
+    },
+    "researchrubrics": {
+     "benchmark": "researchrubrics",
+     "tasks": {
+      "baseline": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 3,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 4,
+      "change": {
+       "attempted": 0,
+       "completed": -1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "weighted_compliance",
+      "baseline": 0.4009304547140297,
+      "candidate": 0.3954037638453968,
+      "change": -0.005527,
+      "wins": 3,
+      "losses": 1,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.3643110021786492,
+       "candidate": 0.35818355119825707,
+       "change": -0.006127
+      },
+      "sections": {}
+     },
+     "length": {
+      "tasks": 4,
+      "baseline": {
+       "mean_words": 2229.75,
+       "median_words": 2159.0
+      },
+      "candidate": {
+       "mean_words": 2360.25,
+       "median_words": 2182.0
+      },
+      "mean_change_of_words": 130.5,
+      "classes": {
+       "longer": 3,
+       "shorter": 1,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 2,
+        "losses": 1,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 1,
+        "losses": 0,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": -0.8101,
+      "change_at_equal_length": 0.032835,
+      "length_ratio": {
+       "min": 0.9569,
+       "max": 1.1514
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.21008403361344538,
+        "pass_rate": 0.14705882352941177,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2160,
+        "score": 0.2605042016806723,
+        "pass_rate": 0.20588235294117646,
+        "sections": null
+       },
+       "change": 0.05042,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1986,
+        "score": 0.21348314606741572,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2204,
+        "score": 0.2247191011235955,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "change": 0.011236,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.5051546391752577,
+        "pass_rate": 0.4583333333333333,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2066,
+        "score": 0.5463917525773195,
+        "pass_rate": 0.5,
+        "sections": null
+       },
+       "change": 0.041237,
+       "outcome": "win"
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2615,
+        "score": 0.675,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 3011,
+        "score": 0.55,
+        "pass_rate": 0.5416666666666666,
+        "sections": null
+       },
+       "change": -0.125,
+       "outcome": "loss"
+      }
+     ]
+    }
+   }
+  },
+  "armAToArmB": {
+   "version": 1,
+   "scoring_version": "scoring-1",
+   "batches": {
+    "baseline": "eval/out/bench/ab-a-7067d64-ctx15000-claims10",
+    "candidate": "eval/out/bench/ab-b-7067d64-ctx25000-claims15"
+   },
+   "judge": {
+    "name": "jev-1.14",
+    "family": "typesafe-jev",
+    "model": "jev-1.14.0",
+    "judge_sha256": "f8e9d181cfd41d71e542f11b99744724764ec86759aa8045c47f454ab927f214"
+   },
+   "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+   },
+   "sides": {
+    "baseline": {
+     "kind": "http",
+     "batch_id": "20261208T223058Z-e949",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "writer_context_tokens": "15000",
+      "extraction_claims": "10",
+      "stack": "private-database"
+     },
+     "writer_family": "qwen"
+    },
+    "candidate": {
+     "kind": "http",
+     "batch_id": "20261208T224703Z-d709",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "writer_context_tokens": "25000",
+      "extraction_claims": "15",
+      "stack": "private-database"
+     },
+     "writer_family": "qwen"
+    }
+   },
+   "cross_family": {
+    "required": false,
+    "ok": true,
+    "judge_family": "typesafe-jev",
+    "sota_sides": [],
+    "sota_writer_families": {},
+    "same_family_allowed": false
+   },
+   "benchmarks": {
+    "draco": {
+     "benchmark": "draco",
+     "tasks": {
+      "baseline": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 4,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 3,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 8,
+      "change": {
+       "attempted": 0,
+       "completed": -1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "normalized",
+      "baseline": 0.6142675985258951,
+      "candidate": 0.6097833437019768,
+      "change": -0.004484,
+      "wins": 4,
+      "losses": 4,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.660043037537841,
+       "candidate": 0.6435740696431389,
+       "change": -0.016469
+      },
+      "sections": {
+       "breadth-and-depth-of-analysis": {
+        "baseline": 0.5621064623032311,
+        "candidate": 0.4552698544206415,
+        "change": -0.106837
+       },
+       "citation-quality": {
+        "baseline": 0.4447850933310657,
+        "candidate": 0.49455898377014396,
+        "change": 0.049774
+       },
+       "factual-accuracy": {
+        "baseline": 0.6003701639148933,
+        "candidate": 0.5850300021952062,
+        "change": -0.01534
+       },
+       "presentation-quality": {
+        "baseline": 0.7708333333333334,
+        "candidate": 0.7083333333333333,
+        "change": -0.0625
+       }
+      }
+     },
+     "length": {
+      "tasks": 8,
+      "baseline": {
+       "mean_words": 2091.25,
+       "median_words": 2229.5
+      },
+      "candidate": {
+       "mean_words": 2160.75,
+       "median_words": 2276.5
+      },
+      "mean_change_of_words": 69.5,
+      "classes": {
+       "longer": 5,
+       "shorter": 3,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 4,
+        "losses": 1,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 0,
+        "losses": 3,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.7283,
+      "change_at_equal_length": -0.034475,
+      "length_ratio": {
+       "min": 0.9517,
+       "max": 1.1804
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2196,
+        "score": 0.5236907730673317,
+        "pass_rate": 0.5660377358490566,
+        "sections": {
+         "factual-accuracy": 0.5071428571428571,
+         "breadth-and-depth-of-analysis": 0.14285714285714285,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.8571428571428571
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2123,
+        "score": 0.38154613466334164,
+        "pass_rate": 0.4528301886792453,
+        "sections": {
+         "factual-accuracy": 0.36428571428571427,
+         "breadth-and-depth-of-analysis": 0.2857142857142857,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.42857142857142855
+        }
+       },
+       "change": -0.142145,
+       "outcome": "loss"
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2516,
+        "score": 0.5339805825242718,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5609756097560976,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2505,
+        "score": 0.5145631067961165,
+        "pass_rate": 0.5789473684210527,
+        "sections": {
+         "factual-accuracy": 0.573170731707317,
+         "breadth-and-depth-of-analysis": 0.22535211267605634,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "change": -0.019417,
+       "outcome": "loss"
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2396,
+        "score": 0.6997455470737913,
+        "pass_rate": 0.7111111111111111,
+        "sections": {
+         "factual-accuracy": 0.76,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.48936170212765956
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2616,
+        "score": 0.6793893129770993,
+        "pass_rate": 0.6888888888888889,
+        "sections": {
+         "factual-accuracy": 0.76,
+         "breadth-and-depth-of-analysis": 0.14285714285714285,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.8297872340425532
+        }
+       },
+       "change": -0.020356,
+       "outcome": "loss"
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1800,
+        "score": 0.7512315270935961,
+        "pass_rate": 0.7959183673469388,
+        "sections": {
+         "factual-accuracy": 0.8461538461538461,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1713,
+        "score": 0.6527093596059114,
+        "pass_rate": 0.6938775510204082,
+        "sections": {
+         "factual-accuracy": 0.7972027972027972,
+         "breadth-and-depth-of-analysis": 0.2857142857142857,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "change": -0.098522,
+       "outcome": "loss"
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2263,
+        "score": 0.504424778761062,
+        "pass_rate": 0.5652173913043478,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.6,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.6551724137931034
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2430,
+        "score": 0.5929203539823009,
+        "pass_rate": 0.5652173913043478,
+        "sections": {
+         "factual-accuracy": 0.14285714285714285,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.088496,
+       "outcome": "win"
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1258,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.8656716417910447,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1485,
+        "score": 0.9288537549407114,
+        "pass_rate": 0.9393939393939394,
+        "sections": {
+         "factual-accuracy": 1.0,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.071146,
+       "outcome": "win"
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2492,
+        "score": 0.39275766016713093,
+        "pass_rate": 0.47619047619047616,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.05660377358490566
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2596,
+        "score": 0.4596100278551532,
+        "pass_rate": 0.5476190476190477,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.6981132075471698
+        }
+       },
+       "change": 0.066852,
+       "outcome": "win"
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1809,
+        "score": 0.6506024096385542,
+        "pass_rate": 0.6818181818181818,
+        "sections": {
+         "factual-accuracy": 0.6915887850467289,
+         "breadth-and-depth-of-analysis": 0.5588235294117647,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.5
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1818,
+        "score": 0.6686746987951807,
+        "pass_rate": 0.6818181818181818,
+        "sections": {
+         "factual-accuracy": 0.7570093457943925,
+         "breadth-and-depth-of-analysis": 0.5882352941176471,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.018072,
+       "outcome": "win"
+      }
+     ]
+    },
+    "researchrubrics": {
+     "benchmark": "researchrubrics",
+     "tasks": {
+      "baseline": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 4,
+      "change": {
+       "attempted": 0,
+       "completed": 0,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "weighted_compliance",
+      "baseline": 0.3954037638453968,
+      "candidate": 0.4427866778299412,
+      "change": 0.047383,
+      "wins": 3,
+      "losses": 1,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.35818355119825707,
+       "candidate": 0.3889569716775599,
+       "change": 0.030773
+      },
+      "sections": {}
+     },
+     "length": {
+      "tasks": 4,
+      "baseline": {
+       "mean_words": 2360.25,
+       "median_words": 2182.0
+      },
+      "candidate": {
+       "mean_words": 2180.0,
+       "median_words": 1955.0
+      },
+      "mean_change_of_words": -180.25,
+      "classes": {
+       "longer": 0,
+       "shorter": 4,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 3,
+        "losses": 1,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.9854,
+      "change_at_equal_length": 0.285969,
+      "length_ratio": {
+       "min": 0.8616,
+       "max": 0.9794
+      },
+      "equal_length_in_sample": false
+     },
+     "per_task": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2160,
+        "score": 0.2605042016806723,
+        "pass_rate": 0.20588235294117646,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1861,
+        "score": 0.11764705882352941,
+        "pass_rate": 0.08823529411764706,
+        "sections": null
+       },
+       "change": -0.142857,
+       "outcome": "loss"
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2204,
+        "score": 0.2247191011235955,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2018,
+        "score": 0.30337078651685395,
+        "pass_rate": 0.25925925925925924,
+        "sections": null
+       },
+       "change": 0.078652,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2066,
+        "score": 0.5463917525773195,
+        "pass_rate": 0.5,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1892,
+        "score": 0.5876288659793815,
+        "pass_rate": 0.5416666666666666,
+        "sections": null
+       },
+       "change": 0.041237,
+       "outcome": "win"
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 3011,
+        "score": 0.55,
+        "pass_rate": 0.5416666666666666,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2949,
+        "score": 0.7625,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "change": 0.2125,
+       "outcome": "win"
+      }
+     ]
+    }
+   }
+  },
+  "armAToClean": {
+   "version": 1,
+   "scoring_version": "scoring-1",
+   "batches": {
+    "baseline": "eval/out/bench/ab-a-7067d64-ctx15000-claims10",
+    "candidate": "eval/out/bench/clean-c-99d6494-block"
+   },
+   "judge": {
+    "name": "jev-1.14",
+    "family": "typesafe-jev",
+    "model": "jev-1.14.0",
+    "judge_sha256": "f8e9d181cfd41d71e542f11b99744724764ec86759aa8045c47f454ab927f214"
+   },
+   "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+   },
+   "sides": {
+    "baseline": {
+     "kind": "http",
+     "batch_id": "20261208T223058Z-e949",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "7067d640d401c04aacecb764a6f3391924bc76bc",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "writer_context_tokens": "15000",
+      "extraction_claims": "10",
+      "stack": "private-database"
+     },
+     "writer_family": "qwen"
+    },
+    "candidate": {
+     "kind": "http",
+     "batch_id": "20261209T065217Z-473c",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "99d64947ff8f515d0be9caed6e38d469b64f853a",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "refused_link_patterns": "5"
+     },
+     "writer_family": "qwen"
+    }
+   },
+   "cross_family": {
+    "required": false,
+    "ok": true,
+    "judge_family": "typesafe-jev",
+    "sota_sides": [],
+    "sota_writer_families": {},
+    "same_family_allowed": false
+   },
+   "benchmarks": {
+    "draco": {
+     "benchmark": "draco",
+     "tasks": {
+      "baseline": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 4,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 3,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 8,
+      "change": {
+       "attempted": 0,
+       "completed": -1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "normalized",
+      "baseline": 0.6142675985258951,
+      "candidate": 0.6306088829305638,
+      "change": 0.016341,
+      "wins": 5,
+      "losses": 3,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.660043037537841,
+       "candidate": 0.6717396804262733,
+       "change": 0.011697
+      },
+      "sections": {
+       "breadth-and-depth-of-analysis": {
+        "baseline": 0.5621064623032311,
+        "candidate": 0.5803660196472955,
+        "change": 0.01826
+       },
+       "citation-quality": {
+        "baseline": 0.4447850933310657,
+        "candidate": 0.5853755805569404,
+        "change": 0.14059
+       },
+       "factual-accuracy": {
+        "baseline": 0.6003701639148933,
+        "candidate": 0.605653809017606,
+        "change": 0.005284
+       },
+       "presentation-quality": {
+        "baseline": 0.7708333333333334,
+        "candidate": 0.7083333333333334,
+        "change": -0.0625
+       }
+      }
+     },
+     "length": {
+      "tasks": 8,
+      "baseline": {
+       "mean_words": 2091.25,
+       "median_words": 2229.5
+      },
+      "candidate": {
+       "mean_words": 2062.0,
+       "median_words": 2171.5
+      },
+      "mean_change_of_words": -29.25,
+      "classes": {
+       "longer": 2,
+       "shorter": 6,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 1,
+        "losses": 1,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 4,
+        "losses": 2,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": -0.102,
+      "change_at_equal_length": 0.015378,
+      "length_ratio": {
+       "min": 0.8669,
+       "max": 1.2478
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2196,
+        "score": 0.5236907730673317,
+        "pass_rate": 0.5660377358490566,
+        "sections": {
+         "factual-accuracy": 0.5071428571428571,
+         "breadth-and-depth-of-analysis": 0.14285714285714285,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.8571428571428571
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2162,
+        "score": 0.6234413965087282,
+        "pass_rate": 0.660377358490566,
+        "sections": {
+         "factual-accuracy": 0.6285714285714286,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.5714285714285714
+        }
+       },
+       "change": 0.099751,
+       "outcome": "win"
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2516,
+        "score": 0.5339805825242718,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5609756097560976,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2181,
+        "score": 0.6213592233009708,
+        "pass_rate": 0.631578947368421,
+        "sections": {
+         "factual-accuracy": 0.6707317073170732,
+         "breadth-and-depth-of-analysis": 0.11267605633802817,
+         "presentation-quality": 1.0,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.087379,
+       "outcome": "win"
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2396,
+        "score": 0.6997455470737913,
+        "pass_rate": 0.7111111111111111,
+        "sections": {
+         "factual-accuracy": 0.76,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.48936170212765956
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2659,
+        "score": 0.6641221374045801,
+        "pass_rate": 0.6888888888888889,
+        "sections": {
+         "factual-accuracy": 0.64,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.75,
+         "citation-quality": 1.0
+        }
+       },
+       "change": -0.035623,
+       "outcome": "loss"
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1800,
+        "score": 0.7512315270935961,
+        "pass_rate": 0.7959183673469388,
+        "sections": {
+         "factual-accuracy": 0.8461538461538461,
+         "breadth-and-depth-of-analysis": 0.5714285714285714,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2246,
+        "score": 0.7660098522167488,
+        "pass_rate": 0.8163265306122449,
+        "sections": {
+         "factual-accuracy": 0.8181818181818182,
+         "breadth-and-depth-of-analysis": 1.0,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.014778,
+       "outcome": "win"
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2263,
+        "score": 0.504424778761062,
+        "pass_rate": 0.5652173913043478,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.6,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.6551724137931034
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1976,
+        "score": 0.415929203539823,
+        "pass_rate": 0.4782608695652174,
+        "sections": {
+         "factual-accuracy": 0.14285714285714285,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.6551724137931034
+        }
+       },
+       "change": -0.088496,
+       "outcome": "loss"
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1258,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.8656716417910447,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1199,
+        "score": 0.8181818181818182,
+        "pass_rate": 0.8484848484848485,
+        "sections": {
+         "factual-accuracy": 0.8656716417910447,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "change": -0.039526,
+       "outcome": "loss"
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2492,
+        "score": 0.39275766016713093,
+        "pass_rate": 0.47619047619047616,
+        "sections": {
+         "factual-accuracy": 0.2857142857142857,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.05660377358490566
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2422,
+        "score": 0.403899721448468,
+        "pass_rate": 0.5,
+        "sections": {
+         "factual-accuracy": 0.23809523809523808,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.5094339622641509
+        }
+       },
+       "change": 0.011142,
+       "outcome": "win"
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1809,
+        "score": 0.6506024096385542,
+        "pass_rate": 0.6818181818181818,
+        "sections": {
+         "factual-accuracy": 0.6915887850467289,
+         "breadth-and-depth-of-analysis": 0.5588235294117647,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.5
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1651,
+        "score": 0.7319277108433735,
+        "pass_rate": 0.75,
+        "sections": {
+         "factual-accuracy": 0.8411214953271028,
+         "breadth-and-depth-of-analysis": 0.5588235294117647,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.25
+        }
+       },
+       "change": 0.081325,
+       "outcome": "win"
+      }
+     ]
+    },
+    "researchrubrics": {
+     "benchmark": "researchrubrics",
+     "tasks": {
+      "baseline": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 4,
+      "change": {
+       "attempted": 0,
+       "completed": 0,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "weighted_compliance",
+      "baseline": 0.3954037638453968,
+      "candidate": 0.43234026568463596,
+      "change": 0.036937,
+      "wins": 2,
+      "losses": 2,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.35818355119825707,
+       "candidate": 0.3797657952069717,
+       "change": 0.021582
+      },
+      "sections": {}
+     },
+     "length": {
+      "tasks": 4,
+      "baseline": {
+       "mean_words": 2360.25,
+       "median_words": 2182.0
+      },
+      "candidate": {
+       "mean_words": 2256.5,
+       "median_words": 2078.0
+      },
+      "mean_change_of_words": -103.75,
+      "classes": {
+       "longer": 1,
+       "shorter": 3,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 0,
+        "losses": 1,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 2,
+        "losses": 1,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": -0.1652,
+      "change_at_equal_length": 0.024708,
+      "length_ratio": {
+       "min": 0.8806,
+       "max": 1.0232
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2160,
+        "score": 0.2605042016806723,
+        "pass_rate": 0.20588235294117646,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1902,
+        "score": 0.25210084033613445,
+        "pass_rate": 0.17647058823529413,
+        "sections": null
+       },
+       "change": -0.008403,
+       "outcome": "loss"
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2204,
+        "score": 0.2247191011235955,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2042,
+        "score": 0.3258426966292135,
+        "pass_rate": 0.25925925925925924,
+        "sections": null
+       },
+       "change": 0.101124,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2066,
+        "score": 0.5463917525773195,
+        "pass_rate": 0.5,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2114,
+        "score": 0.4639175257731959,
+        "pass_rate": 0.4166666666666667,
+        "sections": null
+       },
+       "change": -0.082474,
+       "outcome": "loss"
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 3011,
+        "score": 0.55,
+        "pass_rate": 0.5416666666666666,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2968,
+        "score": 0.6875,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "change": 0.1375,
+       "outcome": "win"
+      }
+     ]
+    }
+   }
+  },
+  "afterToClean": {
+   "version": 1,
+   "scoring_version": "scoring-1",
+   "batches": {
+    "baseline": "eval/out/bench/after-fast-acd884f",
+    "candidate": "eval/out/bench/clean-c-99d6494-block"
+   },
+   "judge": {
+    "name": "jev-1.14",
+    "family": "typesafe-jev",
+    "model": "jev-1.14.0",
+    "judge_sha256": "f8e9d181cfd41d71e542f11b99744724764ec86759aa8045c47f454ab927f214"
+   },
+   "human_check": {
+    "task": "T045",
+    "status": "pending",
+    "detail": "T043 chose the judge from pilot measurements. Its routine use waits for the check against the labels of T045."
+   },
+   "sides": {
+    "baseline": {
+     "kind": "http",
+     "batch_id": "20261208T175601Z-03a9",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3001",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "acd884f7929e2ce24d045a2ce8391217cb31a992",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1"
+     },
+     "writer_family": "qwen"
+    },
+    "candidate": {
+     "kind": "http",
+     "batch_id": "20261209T065217Z-473c",
+     "system": {
+      "name": "deep-sprinter",
+      "harness": "massively_parallel",
+      "path": "POST /v1/research-runs",
+      "api_origin": "http://127.0.0.1:3101",
+      "openapi_version": "1.0.0",
+      "openapi_sha256": "9ae9923b5af8a58f1ed76977edee358fe639de2023c72039870eaaebffcc61df"
+     },
+     "build": {
+      "source": "tree",
+      "commit": "99d64947ff8f515d0be9caed6e38d469b64f853a",
+      "dirty": false,
+      "changes": 0,
+      "changes_sha256": null
+     },
+     "writer_mode": "default",
+     "writer_label": "qwen-3.8-27b",
+     "depth": "quick",
+     "research_mode": "fast",
+     "optimize_for": "balanced",
+     "retrieval": {
+      "conditions": "Parallel search",
+      "cache": "The service keeps no browse cache across runs.",
+      "concurrency": 1
+     },
+     "conditions": {
+      "runs_at_a_time": "1",
+      "refused_link_patterns": "5"
+     },
+     "writer_family": "qwen"
+    }
+   },
+   "cross_family": {
+    "required": false,
+    "ok": true,
+    "judge_family": "typesafe-jev",
+    "sota_sides": [],
+    "sota_writer_families": {},
+    "same_family_allowed": false
+   },
+   "benchmarks": {
+    "draco": {
+     "benchmark": "draco",
+     "tasks": {
+      "baseline": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 2,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 8,
+       "attempted": 8,
+       "completed": 3,
+       "graded": 8,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 8,
+      "change": {
+       "attempted": 0,
+       "completed": 1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "normalized",
+      "baseline": 0.5951066567888349,
+      "candidate": 0.6306088829305638,
+      "change": 0.035502,
+      "wins": 4,
+      "losses": 3,
+      "ties": 1,
+      "pass_rate": {
+       "baseline": 0.6312292735481424,
+       "candidate": 0.6717396804262733,
+       "change": 0.04051
+      },
+      "sections": {
+       "breadth-and-depth-of-analysis": {
+        "baseline": 0.52240057995029,
+        "candidate": 0.5803660196472955,
+        "change": 0.057965
+       },
+       "citation-quality": {
+        "baseline": 0.4600996487788941,
+        "candidate": 0.5853755805569404,
+        "change": 0.125276
+       },
+       "factual-accuracy": {
+        "baseline": 0.5429005191997913,
+        "candidate": 0.605653809017606,
+        "change": 0.062753
+       },
+       "presentation-quality": {
+        "baseline": 0.6770833333333333,
+        "candidate": 0.7083333333333334,
+        "change": 0.03125
+       }
+      }
+     },
+     "length": {
+      "tasks": 8,
+      "baseline": {
+       "mean_words": 2091.875,
+       "median_words": 2164.0
+      },
+      "candidate": {
+       "mean_words": 2062.0,
+       "median_words": 2171.5
+      },
+      "mean_change_of_words": -29.875,
+      "classes": {
+       "longer": 2,
+       "shorter": 6,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 1,
+        "losses": 1,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 3,
+        "losses": 2,
+        "ties": 1
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.3884,
+      "change_at_equal_length": 0.041155,
+      "length_ratio": {
+       "min": 0.802,
+       "max": 1.4565
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "0c2c668a-c3bf-41af-93c9-b5614ff63508",
+       "row": 0,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2198,
+        "score": 0.41895261845386533,
+        "pass_rate": 0.4716981132075472,
+        "sections": {
+         "factual-accuracy": 0.40714285714285714,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.2857142857142857
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2162,
+        "score": 0.6234413965087282,
+        "pass_rate": 0.660377358490566,
+        "sections": {
+         "factual-accuracy": 0.6285714285714286,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.5714285714285714
+        }
+       },
+       "change": 0.204489,
+       "outcome": "win"
+      },
+      {
+       "id": "a78eed67-ebe3-425e-a467-d54ee8949c8b",
+       "row": 1,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2593,
+        "score": 0.5275080906148867,
+        "pass_rate": 0.6052631578947368,
+        "sections": {
+         "factual-accuracy": 0.5487804878048781,
+         "breadth-and-depth-of-analysis": 0.3380281690140845,
+         "presentation-quality": 1.0,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2181,
+        "score": 0.6213592233009708,
+        "pass_rate": 0.631578947368421,
+        "sections": {
+         "factual-accuracy": 0.6707317073170732,
+         "breadth-and-depth-of-analysis": 0.11267605633802817,
+         "presentation-quality": 1.0,
+         "citation-quality": 1.0
+        }
+       },
+       "change": 0.093851,
+       "outcome": "win"
+      },
+      {
+       "id": "f6de7687-7cff-4f68-93ea-f632bf6266af",
+       "row": 2,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2283,
+        "score": 0.7404580152671756,
+        "pass_rate": 0.7555555555555555,
+        "sections": {
+         "factual-accuracy": 0.8,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.5,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2659,
+        "score": 0.6641221374045801,
+        "pass_rate": 0.6888888888888889,
+        "sections": {
+         "factual-accuracy": 0.64,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.75,
+         "citation-quality": 1.0
+        }
+       },
+       "change": -0.076336,
+       "outcome": "loss"
+      },
+      {
+       "id": "f0bed5aa-f7c4-4013-8d0c-10ffebeaf300",
+       "row": 3,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1542,
+        "score": 0.5443349753694581,
+        "pass_rate": 0.6122448979591837,
+        "sections": {
+         "factual-accuracy": 0.6153846153846154,
+         "breadth-and-depth-of-analysis": 0.42857142857142855,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2246,
+        "score": 0.7660098522167488,
+        "pass_rate": 0.8163265306122449,
+        "sections": {
+         "factual-accuracy": 0.8181818181818182,
+         "breadth-and-depth-of-analysis": 1.0,
+         "presentation-quality": 0.75,
+         "citation-quality": 0.0
+        }
+       },
+       "change": 0.221675,
+       "outcome": "win"
+      },
+      {
+       "id": "e1f2c310-d311-49da-b0e4-ee855603469d",
+       "row": 4,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2130,
+        "score": 0.5752212389380531,
+        "pass_rate": 0.5217391304347826,
+        "sections": {
+         "factual-accuracy": 0.0,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 1.0
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1976,
+        "score": 0.415929203539823,
+        "pass_rate": 0.4782608695652174,
+        "sections": {
+         "factual-accuracy": 0.14285714285714285,
+         "breadth-and-depth-of-analysis": 0.4,
+         "presentation-quality": 0.3333333333333333,
+         "citation-quality": 0.6551724137931034
+        }
+       },
+       "change": -0.159292,
+       "outcome": "loss"
+      },
+      {
+       "id": "c66a5c80-df51-4914-88dd-8b08aff7380c",
+       "row": 16,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1495,
+        "score": 0.857707509881423,
+        "pass_rate": 0.8787878787878788,
+        "sections": {
+         "factual-accuracy": 0.9402985074626866,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 1199,
+        "score": 0.8181818181818182,
+        "pass_rate": 0.8484848484848485,
+        "sections": {
+         "factual-accuracy": 0.8656716417910447,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.696969696969697
+        }
+       },
+       "change": -0.039526,
+       "outcome": "loss"
+      },
+      {
+       "id": "aca95495-b0fe-4330-90fc-d2fd1e2c709e",
+       "row": 17,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2526,
+        "score": 0.403899721448468,
+        "pass_rate": 0.5,
+        "sections": {
+         "factual-accuracy": 0.19047619047619047,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.6981132075471698
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2422,
+        "score": 0.403899721448468,
+        "pass_rate": 0.5,
+        "sections": {
+         "factual-accuracy": 0.23809523809523808,
+         "breadth-and-depth-of-analysis": 0.8571428571428571,
+         "presentation-quality": 0.5,
+         "citation-quality": 0.5094339622641509
+        }
+       },
+       "change": 0.0,
+       "outcome": "tie"
+      },
+      {
+       "id": "3b5505fb-dab6-44cb-9a14-746b1cd82d25",
+       "row": 38,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1968,
+        "score": 0.6927710843373494,
+        "pass_rate": 0.7045454545454546,
+        "sections": {
+         "factual-accuracy": 0.8411214953271028,
+         "breadth-and-depth-of-analysis": 0.4411764705882353,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.0
+        }
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1651,
+        "score": 0.7319277108433735,
+        "pass_rate": 0.75,
+        "sections": {
+         "factual-accuracy": 0.8411214953271028,
+         "breadth-and-depth-of-analysis": 0.5588235294117647,
+         "presentation-quality": 0.6666666666666666,
+         "citation-quality": 0.25
+        }
+       },
+       "change": 0.039157,
+       "outcome": "win"
+      }
+     ]
+    },
+    "researchrubrics": {
+     "benchmark": "researchrubrics",
+     "tasks": {
+      "baseline": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 3,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "candidate": {
+       "total": 4,
+       "attempted": 4,
+       "completed": 2,
+       "graded": 4,
+       "incomplete": 0,
+       "not_graded": 0
+      },
+      "both_graded": 4,
+      "change": {
+       "attempted": 0,
+       "completed": -1,
+       "graded": 0
+      },
+      "not_graded_on_the_two_sides": []
+     },
+     "scores": {
+      "metric": "weighted_compliance",
+      "baseline": 0.4009304547140297,
+      "candidate": 0.43234026568463596,
+      "change": 0.03141,
+      "wins": 3,
+      "losses": 1,
+      "ties": 0,
+      "pass_rate": {
+       "baseline": 0.3643110021786492,
+       "candidate": 0.3797657952069717,
+       "change": 0.015455
+      },
+      "sections": {}
+     },
+     "length": {
+      "tasks": 4,
+      "baseline": {
+       "mean_words": 2229.75,
+       "median_words": 2159.0
+      },
+      "candidate": {
+       "mean_words": 2256.5,
+       "median_words": 2078.0
+      },
+      "mean_change_of_words": 26.75,
+      "classes": {
+       "longer": 2,
+       "shorter": 2,
+       "equal": 0
+      },
+      "outcomes_by_class": {
+       "longer": {
+        "wins": 2,
+        "losses": 0,
+        "ties": 0
+       },
+       "shorter": {
+        "wins": 1,
+        "losses": 1,
+        "ties": 0
+       },
+       "equal": {
+        "wins": 0,
+        "losses": 0,
+        "ties": 0
+       }
+      },
+      "pearson_ln_length_ratio_change": 0.0021,
+      "change_at_equal_length": 0.031408,
+      "length_ratio": {
+       "min": 0.881,
+       "max": 1.135
+      },
+      "equal_length_in_sample": true
+     },
+     "per_task": [
+      {
+       "id": "6847465956a0f6376a6054d0",
+       "row": 3,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.21008403361344538,
+        "pass_rate": 0.14705882352941177,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1902,
+        "score": 0.25210084033613445,
+        "pass_rate": 0.17647058823529413,
+        "sections": null
+       },
+       "change": 0.042017,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a60542a",
+       "row": 4,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 1986,
+        "score": 0.21348314606741572,
+        "pass_rate": 0.18518518518518517,
+        "sections": null
+       },
+       "candidate": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2042,
+        "score": 0.3258426966292135,
+        "pass_rate": 0.25925925925925924,
+        "sections": null
+       },
+       "change": 0.11236,
+       "outcome": "win"
+      },
+      {
+       "id": "6847465956a0f6376a6053bb",
+       "row": 14,
+       "baseline": {
+        "status": "completed",
+        "grading": "graded",
+        "words": 2159,
+        "score": 0.5051546391752577,
+        "pass_rate": 0.4583333333333333,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2114,
+        "score": 0.4639175257731959,
+        "pass_rate": 0.4166666666666667,
+        "sections": null
+       },
+       "change": -0.041237,
+       "outcome": "loss"
+      },
+      {
+       "id": "684397d188c1deceb49af31a",
+       "row": 30,
+       "baseline": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2615,
+        "score": 0.675,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "candidate": {
+        "status": "partial",
+        "grading": "graded",
+        "words": 2968,
+        "score": 0.6875,
+        "pass_rate": 0.6666666666666666,
+        "sections": null
+       },
+       "change": 0.0125,
+       "outcome": "win"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "liveRuns": [
+  {
+   "id": "run_81a3671d-3c42-40a1-b0ce-085456dab247",
+   "mode": "deep",
+   "pages": 84,
+   "status": "partial",
+   "tuning": {
+    "planMaxBranches": 5,
+    "extractionClaims": 10,
+    "extractionPassages": 50,
+    "followUpCostWeight": 35000,
+    "planEvidenceWaitMs": 3000,
+    "writerContextBudget": 50000,
+    "writerCompletionBudget": 12288,
+    "synthesisVerificationMs": 40000,
+    "followUpMinBenefitPercent": 20
+   },
+   "seconds": 24,
+   "captures": 90,
+   "createdAt": "2026-12-08T22:26:27.663+00:00",
+   "stopReason": "sufficient",
+   "claims": 73,
+   "claimsByStatus": {
+    "supported": 70,
+    "open": 3
+   },
+   "claimsByKind": {
+    "fact": 73
+   },
+   "dossierSources": 90,
+   "coverage": {
+    "covered": 6
+   },
+   "requiredQuestions": 6,
+   "unresolved": 7,
+   "unresolvedByShape": {
+    "screening": 3,
+    "question": 4
+   },
+   "drafts": [
+    "1 writer pending",
+    "2 writer finished",
+    ""
+   ],
+   "secondPassStatus": "finished",
+   "draftOrigin": "writer",
+   "verificationStatus": "finished",
+   "draftHasText": true,
+   "judged": 16,
+   "judgedByKind": {
+    "synthesis": 6,
+    "single": 10
+   },
+   "judgedBySource": {
+    "research_model": 8,
+    "decision_provider": 8
+   },
+   "verdicts": {
+    "unsupported": 3,
+    "supported": 13
+   },
+   "verdictsBySource": {
+    "decision_provider": {
+     "supported": 8
+    },
+    "research_model": {
+     "unsupported": 3,
+     "supported": 5
+    }
+   },
+   "verdictsByKind": {
+    "single": {
+     "supported": 8,
+     "unsupported": 2
+    },
+    "synthesis": {
+     "unsupported": 1,
+     "supported": 5
+    }
+   },
+   "draftWords": 3594,
+   "draftCitedPages": 48,
+   "draftHedges": 3,
+   "reportWords": 4823,
+   "reportCitedPages": 48,
+   "reportHedges": 3,
+   "reportRecommendationSentences": 4,
+   "caveatLines": 9,
+   "attempts": 77,
+   "attemptsByOperation": {
+    "classify": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 26,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 614,
+     "outputTokens": 129,
+     "cacheReadTokens": 0
+    },
+    "search": {
+     "calls": 9,
+     "succeeded": 9,
+     "knownMicroUsd": 9000,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 0,
+     "outputTokens": 0,
+     "cacheReadTokens": 0
+    },
+    "judge": {
+     "calls": 33,
+     "succeeded": 33,
+     "knownMicroUsd": 6348,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 150744,
+     "outputTokens": 16361,
+     "cacheReadTokens": 0
+    },
+    "extract_claims": {
+     "calls": 9,
+     "succeeded": 9,
+     "knownMicroUsd": 48760,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 34837,
+     "outputTokens": 9572,
+     "cacheReadTokens": 0
+    },
+    "plan": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 4690,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 2030,
+     "outputTokens": 1798,
+     "cacheReadTokens": 0
+    },
+    "analyze": {
+     "calls": 22,
+     "succeeded": 22,
+     "knownMicroUsd": 42307,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 20558,
+     "outputTokens": 14719,
+     "cacheReadTokens": 0
+    },
+    "synthesize": {
+     "calls": 2,
+     "succeeded": 2,
+     "knownMicroUsd": 56505,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 39022,
+     "outputTokens": 11994,
+     "cacheReadTokens": 18432
+    }
+   },
+   "knownUsd": 0.167636,
+   "uncertainUsd": 0.0,
+   "researchModelCalls": 32,
+   "researchModelInputTokens": 57425,
+   "researchModelOutputTokens": 26089
+  },
+  {
+   "id": "run_a63fea54-83a6-4a8a-8444-b9d9e6d7447f",
+   "mode": "deep",
+   "pages": 167,
+   "status": "partial",
+   "tuning": {
+    "planMaxBranches": 5,
+    "extractionClaims": 10,
+    "extractionPassages": 50,
+    "followUpCostWeight": 35000,
+    "planEvidenceWaitMs": 3000,
+    "writerContextBudget": 50000,
+    "writerCompletionBudget": 12288,
+    "synthesisVerificationMs": 40000,
+    "followUpMinBenefitPercent": 20
+   },
+   "seconds": 23,
+   "captures": 190,
+   "createdAt": "2026-12-09T05:54:00.922+00:00",
+   "stopReason": "deadline",
+   "claims": 141,
+   "claimsByStatus": {
+    "supported": 135,
+    "open": 5,
+    "contested": 1
+   },
+   "claimsByKind": {
+    "fact": 141
+   },
+   "dossierSources": 190,
+   "coverage": {
+    "covered": 5,
+    "partial": 1
+   },
+   "requiredQuestions": 6,
+   "unresolved": 11,
+   "unresolvedByShape": {
+    "question": 5,
+    "screening": 6
+   },
+   "drafts": [
+    "2 fallback finished",
+    ""
+   ],
+   "secondPassStatus": "finished",
+   "draftOrigin": "fallback",
+   "verificationStatus": "finished",
+   "draftHasText": true,
+   "judged": 135,
+   "judgedByKind": {
+    "single": 132,
+    "synthesis": 3
+   },
+   "judgedBySource": {
+    "decision_provider": 77,
+    "research_model": 8,
+    "skipped": 50
+   },
+   "verdicts": {
+    "supported": 82,
+    "unsupported": 3,
+    "unsettled": 50
+   },
+   "verdictsBySource": {
+    "decision_provider": {
+     "supported": 77
+    },
+    "research_model": {
+     "supported": 5,
+     "unsupported": 3
+    },
+    "skipped": {
+     "unsettled": 50
+    }
+   },
+   "verdictsByKind": {
+    "single": {
+     "supported": 81,
+     "unsupported": 3,
+     "unsettled": 48
+    },
+    "synthesis": {
+     "supported": 1,
+     "unsettled": 2
+    }
+   },
+   "draftWords": 4697,
+   "draftCitedPages": 109,
+   "draftHedges": 3,
+   "reportWords": 8796,
+   "reportCitedPages": 111,
+   "reportHedges": 3,
+   "reportRecommendationSentences": 0,
+   "caveatLines": 65,
+   "attempts": 131,
+   "attemptsByOperation": {
+    "classify": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 26,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 614,
+     "outputTokens": 129,
+     "cacheReadTokens": 0
+    },
+    "search": {
+     "calls": 19,
+     "succeeded": 19,
+     "knownMicroUsd": 19000,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 0,
+     "outputTokens": 0,
+     "cacheReadTokens": 0
+    },
+    "judge": {
+     "calls": 58,
+     "succeeded": 58,
+     "knownMicroUsd": 13207,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 313692,
+     "outputTokens": 32677,
+     "cacheReadTokens": 0
+    },
+    "plan": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 4509,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 2039,
+     "outputTokens": 1671,
+     "cacheReadTokens": 0
+    },
+    "extract_claims": {
+     "calls": 21,
+     "succeeded": 18,
+     "knownMicroUsd": 121264,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 87765,
+     "outputTokens": 23058,
+     "cacheReadTokens": 8192,
+     "failed": 3,
+     "error:invalid_response:answer.finish_reason": 3
+    },
+    "analyze": {
+     "calls": 30,
+     "succeeded": 30,
+     "knownMicroUsd": 61728,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 29720,
+     "outputTokens": 21663,
+     "cacheReadTokens": 0
+    },
+    "synthesize": {
+     "calls": 1,
+     "failed": 1,
+     "knownMicroUsd": 0,
+     "uncertainMicroUsd": 72915,
+     "inputTokens": 0,
+     "outputTokens": 0,
+     "cacheReadTokens": 0,
+     "error:rate_limited:response.status": 1
+    }
+   },
+   "knownUsd": 0.219734,
+   "uncertainUsd": 0.072915,
+   "researchModelCalls": 52,
+   "researchModelInputTokens": 119524,
+   "researchModelOutputTokens": 46392
+  },
+  {
+   "id": "run_fa3a292d-1f35-49c0-9e6c-4b6f1ebd80ff",
+   "mode": "fast",
+   "pages": 137,
+   "status": "partial",
+   "tuning": {
+    "planMaxBranches": 5,
+    "extractionClaims": 10,
+    "extractionPassages": 50,
+    "followUpCostWeight": 35000,
+    "planEvidenceWaitMs": 1500,
+    "writerContextBudget": 15000,
+    "writerCompletionBudget": 12288,
+    "synthesisVerificationMs": 17000,
+    "followUpMinBenefitPercent": 20
+   },
+   "seconds": 15,
+   "captures": 159,
+   "createdAt": "2026-12-08T20:54:35.838+00:00",
+   "stopReason": "deadline",
+   "claims": 54,
+   "claimsByStatus": {
+    "supported": 54
+   },
+   "claimsByKind": {
+    "fact": 54
+   },
+   "dossierSources": 159,
+   "coverage": {
+    "covered": 5
+   },
+   "requiredQuestions": 5,
+   "unresolved": 0,
+   "unresolvedByShape": {},
+   "drafts": [
+    "1 writer pending",
+    "2 writer finished",
+    ""
+   ],
+   "secondPassStatus": "finished",
+   "draftOrigin": "writer",
+   "verificationStatus": "finished",
+   "draftHasText": true,
+   "judged": 10,
+   "judgedByKind": {
+    "single": 9,
+    "synthesis": 1
+   },
+   "judgedBySource": {
+    "research_model": 1,
+    "decision_provider": 9
+   },
+   "verdicts": {
+    "unsupported": 2,
+    "supported": 8
+   },
+   "verdictsBySource": {
+    "decision_provider": {
+     "unsupported": 1,
+     "supported": 8
+    },
+    "research_model": {
+     "unsupported": 1
+    }
+   },
+   "verdictsByKind": {
+    "single": {
+     "unsupported": 2,
+     "supported": 7
+    },
+    "synthesis": {
+     "supported": 1
+    }
+   },
+   "draftWords": 1639,
+   "draftCitedPages": 36,
+   "draftHedges": 2,
+   "reportWords": 2358,
+   "reportCitedPages": 37,
+   "reportHedges": 2,
+   "reportRecommendationSentences": 0,
+   "caveatLines": 3,
+   "attempts": 68,
+   "attemptsByOperation": {
+    "classify": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 26,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 614,
+     "outputTokens": 129,
+     "cacheReadTokens": 0
+    },
+    "search": {
+     "calls": 16,
+     "succeeded": 16,
+     "knownMicroUsd": 16000,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 0,
+     "outputTokens": 0,
+     "cacheReadTokens": 0
+    },
+    "judge": {
+     "calls": 34,
+     "succeeded": 34,
+     "knownMicroUsd": 7938,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 188558,
+     "outputTokens": 20490,
+     "cacheReadTokens": 0
+    },
+    "plan": {
+     "calls": 1,
+     "succeeded": 1,
+     "knownMicroUsd": 4698,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 2076,
+     "outputTokens": 1773,
+     "cacheReadTokens": 0
+    },
+    "extract_claims": {
+     "calls": 6,
+     "succeeded": 6,
+     "knownMicroUsd": 67586,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 56919,
+     "outputTokens": 7536,
+     "cacheReadTokens": 0
+    },
+    "analyze": {
+     "calls": 8,
+     "succeeded": 7,
+     "knownMicroUsd": 16189,
+     "uncertainMicroUsd": 4996,
+     "inputTokens": 7220,
+     "outputTokens": 6064,
+     "cacheReadTokens": 0,
+     "failed": 1,
+     "error:timeout:None": 1
+    },
+    "synthesize": {
+     "calls": 2,
+     "succeeded": 2,
+     "knownMicroUsd": 36196,
+     "uncertainMicroUsd": 0,
+     "inputTokens": 24589,
+     "outputTokens": 7954,
+     "cacheReadTokens": 11264
+    }
+   },
+   "knownUsd": 0.148633,
+   "uncertainUsd": 0.004996,
+   "researchModelCalls": 15,
+   "researchModelInputTokens": 66215,
+   "researchModelOutputTokens": 15373
+  }
+ ],
+ "evidenceByBatch": {
+  "baseline-fast-ffa9489": {
+   "captures": 1251,
+   "claims": 408,
+   "findings": 374,
+   "findingsInContext": null,
+   "findingsOmitted": null,
+   "meanWords": 1306,
+   "pagesCited": 120,
+   "runs": 12,
+   "runsThatOmit": null,
+   "statementsHedgedOrRemoved": 13,
+   "statementsJudged": 86,
+   "words": 15676,
+   "writerContextBudget": "0K"
+  },
+  "after-fast-acd884f": {
+   "captures": 1188,
+   "claims": 524,
+   "findings": 516,
+   "findingsInContext": 414,
+   "findingsOmitted": 102,
+   "meanWords": 2138,
+   "pagesCited": 307,
+   "runs": 12,
+   "runsThatOmit": 8,
+   "statementsHedgedOrRemoved": 29,
+   "statementsJudged": 132,
+   "words": 25654,
+   "writerContextBudget": "15K"
+  },
+  "ab-a-7067d64-ctx15000-claims10": {
+   "captures": 1139,
+   "claims": 534,
+   "findings": 520,
+   "findingsInContext": 409,
+   "findingsOmitted": 111,
+   "meanWords": 2181,
+   "pagesCited": 283,
+   "runs": 12,
+   "runsThatOmit": 11,
+   "statementsHedgedOrRemoved": 13,
+   "statementsJudged": 98,
+   "words": 26171,
+   "writerContextBudget": "15K"
+  },
+  "ab-b-7067d64-ctx25000-claims15": {
+   "captures": 1163,
+   "claims": 600,
+   "findings": 593,
+   "findingsInContext": 540,
+   "findingsOmitted": 53,
+   "meanWords": 2167,
+   "pagesCited": 297,
+   "runs": 12,
+   "runsThatOmit": 5,
+   "statementsHedgedOrRemoved": 16,
+   "statementsJudged": 85,
+   "words": 26006,
+   "writerContextBudget": "25K"
+  },
+  "clean-c-99d6494-block": {
+   "captures": 1145,
+   "claims": 583,
+   "findings": 574,
+   "findingsInContext": 399,
+   "findingsOmitted": 175,
+   "meanWords": 2127,
+   "pagesCited": 284,
+   "runs": 12,
+   "runsThatOmit": 12,
+   "statementsHedgedOrRemoved": 22,
+   "statementsJudged": 113,
+   "words": 25522,
+   "writerContextBudget": "15K"
+  }
+ },
+ "evidenceTotals": {
+  "privateDatabase": {
+   "claims of the dossier": 1717,
+   "findings (supported, with a citation)": 1687,
+   "pages": 3447,
+   "findings in the context of the writer": 1348,
+   "findings omitted from the context": 339,
+   "that a budget of 15K would omit": 501,
+   "that a budget of 25K would omit": 61,
+   "pages cited in the report": 864,
+   "words of the report": 77699,
+   "statements judged": 296,
+   "statements hedged or removed": 51,
+   "in the executive summary": 28,
+   "extraction calls": 200,
+   "at the limit of the claims": 59,
+   "research spend in USD": 5.8492,
+   "input tokens of the writer calls": 838273
+  },
+  "liveDatabase": {
+   "claims of the dossier": 1531,
+   "findings (supported, with a citation)": 1463,
+   "pages": 4166,
+   "findings in the context of the writer": 641,
+   "findings omitted from the context": 822,
+   "that a budget of 15K would omit": 277,
+   "that a budget of 25K would omit": 86,
+   "pages cited in the report": 120,
+   "words of the report": 15676,
+   "statements judged": 438,
+   "statements hedged or removed": 117,
+   "in the executive summary": 35,
+   "extraction calls": 208,
+   "at the limit of the claims": 144,
+   "research spend in USD": 4.5979,
+   "input tokens of the writer calls": 661674
+  }
+ },
+ "noise": {
+  "draco": {
+   "source": "The change of the score of each task from the batch after to the arm A. The two batches have the same values.",
+   "changes": [
+    0.1047,
+    0.0065,
+    -0.0407,
+    0.2069,
+    -0.0708,
+    0.0,
+    -0.0111,
+    -0.0422
+   ],
+   "mean": 0.0192,
+   "standardDeviation": 0.0922,
+   "standardErrorOfTheMean": 0.0326
+  },
+  "researchrubrics": {
+   "source": "The change of the score of each task from the batch after to the arm A. The two batches have the same values.",
+   "changes": [
+    0.0504,
+    0.0112,
+    0.0412,
+    -0.125
+   ],
+   "mean": -0.0055,
+   "standardDeviation": 0.0814,
+   "standardErrorOfTheMean": 0.0407
+  }
+ },
+ "knownResearchSpendByRun": {
+  "baseline": 0.0795,
+  "after": 0.1417,
+  "armA": 0.1463,
+  "armB": 0.1778,
+  "clean": 0.1495
+ },
+ "rateLimit": {
+  "callsOfTheResearchModel": 1406,
+  "refusedForTokensAMinute": 31,
+  "message": "The provider answered 429 Too Many Requests: Tokens per minute limit exceeded - too many tokens processed.",
+  "bracket": [
+   "1406 calls of the research model; 31 refused for the rate of tokens; 1269 succeeded",
+   "",
+   "Refused calls (tokens of the minute before the call):",
+   "  live run cfe74e59 analyze        actual  180126 reserved  314031  +call in None",
+   "  live run cfe74e59 synthesize     actual  162020 reserved  289408  +call in None",
+   "  live run cfe74e59 synthesize     actual  162020 reserved  289408  +call in None",
+   "  live run cfe74e59 synthesize     actual  162020 reserved  289408  +call in None",
+   "  live run d53e952a analyze        actual  182847 reserved  313034  +call in None",
+   "  live run d53e952a analyze        actual  182847 reserved  313034  +call in None",
+   "  live run d53e952a analyze        actual  182847 reserved  313034  +call in None",
+   "  live run d53e952a analyze        actual  182847 reserved  313034  +call in None",
+   "  live run d53e952a synthesize     actual  179602 reserved  302044  +call in None",
+   "  live run d53e952a synthesize     actual  179602 reserved  302044  +call in None",
+   "  live run d53e952a synthesize     actual  179602 reserved  302044  +call in None",
+   "  live run a1fbb75c extract_claims actual  187059 reserved  302165  +call in None",
+   "  live run a1fbb75c analyze        actual  187059 reserved  302165  +call in None",
+   "  live run a1fbb75c analyze        actual  187059 reserved  302165  +call in None",
+   "  live run a1fbb75c analyze        actual  187059 reserved  302165  +call in None",
+   "  live run a1fbb75c extract_claims actual  183299 reserved  289779  +call in None",
+   "  live run a1fbb75c analyze        actual  183299 reserved  289779  +call in None",
+   "  live run a1fbb75c analyze        actual  188635 reserved  297075  +call in None",
+   "  live run a1fbb75c synthesize     actual  180411 reserved  278369  +call in None",
+   "  live run a1fbb75c synthesize     actual  180411 reserved  278369  +call in None",
+   "  live run a1fbb75c synthesize     actual  180411 reserved  278369  +call in None",
+   "  live run e240f397 extract_claims actual  191031 reserved  290355  +call in None",
+   "  live run e240f397 analyze        actual  191031 reserved  290355  +call in None",
+   "  live run e240f397 analyze        actual  191031 reserved  290355  +call in None",
+   "  live run e240f397 analyze        actual  191031 reserved  290355  +call in None",
+   "  live run e240f397 analyze        actual  191031 reserved  290355  +call in None",
+   "  live run e240f397 synthesize     actual  164335 reserved  252915  +call in None",
+   "  live run e240f397 synthesize     actual  164335 reserved  252915  +call in None",
+   "  live run e240f397 synthesize     actual  164335 reserved  252915  +call in None",
+   "  b    run dc701a4b synthesize     actual  128849 reserved  204515  +call in None",
+   "  live run a63fea54 synthesize     actual  139990 reserved  194059  +call in None",
+   "",
+   "Succeeded calls with the most tokens in the minute before:",
+   "  live run 04c819f6 analyze        actual  273434 reserved  383068  +call in 1077",
+   "  live run 04c819f6 analyze        actual  271201 reserved  379659  +call in 1361",
+   "  live run 04c819f6 analyze        actual  268510 reserved  376280  +call in 1331",
+   "  live run 04c819f6 analyze        actual  266136 reserved  376041  +call in 1471",
+   "  live run 04c819f6 extract_claims actual  263642 reserved  370892  +call in 3852",
+   "  live run 04c819f6 extract_claims actual  258870 reserved  365274  +call in 4082",
+   "  live run 04c819f6 analyze        actual  265830 reserved  361132  +call in 755",
+   "  live run 04c819f6 analyze        actual  265505 reserved  361126  +call in 850",
+   "  live run cc2c8ed6 plan           actual  263546 reserved  360877  +call in 1086",
+   "  live run 04c819f6 extract_claims actual  254466 reserved  360157  +call in 3581",
+   "  live run cc2c8ed6 extract_claims actual  260714 reserved  357297  +call in 2044",
+   "  live run 04c819f6 extract_claims actual  249479 reserved  354417  +call in 4204",
+   "  live run 04c819f6 plan           actual  246914 reserved  352491  +call in 1036",
+   "  live run 04c819f6 extract_claims actual  246788 reserved  352455  +call in 3333",
+   "",
+   "Tokens of the run before the first writer call, by run (actual / reserved), and the result of the writer:",
+   "  OK  run 37b66f2e actual    8112 reserved   18467 writer input 3009",
+   "  OK  run 7bca5499 actual   20503 reserved   31588 writer input 9095",
+   "  REF run 4df8e41c actual   24139 reserved   36774 writer input 14480",
+   "  OK  run bd581620 actual   28491 reserved   42567 writer input 13886",
+   "  OK  run 8bc9aef5 actual   30592 reserved   44566 writer input 11797",
+   "  OK  run 52db720b actual   15814 reserved   26494 writer input 9843",
+   "  OK  run ec6243aa actual   25308 reserved   39185 writer input 13626",
+   "  OK  run a11891e3 actual   32359 reserved   47073 writer input 13575",
+   "  OK  run 94c62f5b actual   90246 reserved  131827 writer input 8127",
+   "  OK  run 6c078c05 actual   39295 reserved   55058 writer input 10925",
+   "  OK  run ce9701d9 actual  108056 reserved  153234 writer input 17846",
+   "  OK  run 92886b30 actual  197197 reserved  273899 writer input 14087",
+   "  OK  run 04c819f6 actual  242840 reserved  340681 writer input 16714",
+   "  OK  run cc2c8ed6 actual  232400 reserved  322987 writer input 14082",
+   "  OK  run 8a913705 actual  209396 reserved  311723 writer input 3553",
+   "  OK  run 017330c4 actual  198943 reserved  310744 writer input 10390",
+   "  OK  run 3f226ccb actual  186167 reserved  317221 writer input 7858",
+   "  REF run cfe74e59 actual  162020 reserved  289408 writer input None",
+   "  REF run d53e952a actual  179602 reserved  302044 writer input None",
+   "  REF run a1fbb75c actual  180411 reserved  278369 writer input None",
+   "  REF run e240f397 actual  164335 reserved  252915 writer input None",
+   "  OK  run 0d125a42 actual   44451 reserved   66131 writer input 12648",
+   "  OK  run ca46166b actual   76158 reserved   84490 writer input 15803",
+   "  OK  run 9702be70 actual   87073 reserved   96703 writer input 15013",
+   "  OK  run c0a5c253 actual   26133 reserved   42358 writer input 7716",
+   "  OK  run 9faa44b4 actual   67416 reserved   95870 writer input 15251",
+   "  OK  run a5eb62fe actual   46225 reserved   55874 writer input 11992",
+   "  OK  run b8c3c224 actual   78837 reserved   87556 writer input 11583",
+   "  OK  run 13207f5f actual   54025 reserved   73749 writer input 11764",
+   "  OK  run 6b817d4a actual   81213 reserved   89497 writer input 12315",
+   "  OK  run e3c8bf0a actual   79703 reserved   92534 writer input 12008",
+   "  OK  run f8a4afc9 actual   88956 reserved   98269 writer input 12764",
+   "  OK  run c3b74124 actual   76059 reserved   87855 writer input 11090",
+   "  OK  run fa3a292d actual   77285 reserved   85629 writer input 12153",
+   "  OK  run 81a3671d actual   68806 reserved   87740 writer input 19427",
+   "  OK  run 95e3896a actual   82759 reserved  103604 writer input 11996",
+   "  OK  run ad55d3fe actual   74499 reserved   86968 writer input 14358",
+   "  OK  run 8d13ce02 actual   61778 reserved   75987 writer input 14493",
+   "  OK  run 64e7dee5 actual   61105 reserved   71171 writer input 14227",
+   "  OK  run 29f65ea2 actual   74577 reserved   86602 writer input 15752",
+   "  OK  run 6f3710b0 actual   66067 reserved   78781 writer input 11781",
+   "  OK  run 0c0c05a5 actual   76129 reserved   86595 writer input 10813",
+   "  OK  run 385cc9ae actual   62387 reserved   70595 writer input 11339",
+   "  OK  run 212cc49e actual   79156 reserved   87885 writer input 12339",
+   "  OK  run 281be69d actual   82864 reserved  105264 writer input 12586",
+   "  OK  run a09c592a actual   84609 reserved  107337 writer input 12593",
+   "  OK  run 0d4daf14 actual   49434 reserved   62773 writer input 10966",
+   "  OK  run d8f8705b actual   39041 reserved   98002 writer input 10133",
+   "  OK  run 159666f1 actual   96002 reserved  152957 writer input 17678",
+   "  OK  run dc701a4b actual   91508 reserved  155290 writer input 22388",
+   "  OK  run 7050ef1e actual   79216 reserved   96688 writer input 25483",
+   "  OK  run cc5ef8ba actual   64852 reserved  122211 writer input 14048",
+   "  OK  run 500b1638 actual   69795 reserved   91859 writer input 18759",
+   "  OK  run e59d6f8e actual   77562 reserved  108302 writer input 17209",
+   "  OK  run 99055471 actual   30882 reserved   62011 writer input 9665",
+   "  OK  run 3360d153 actual   47386 reserved  127932 writer input 8797",
+   "  OK  run 9fddb22b actual   70270 reserved  129183 writer input 19412",
+   "  OK  run b33e7249 actual   43253 reserved   85697 writer input 9034",
+   "  OK  run a062c892 actual   66985 reserved  122615 writer input 17486",
+   "  REF run a63fea54 actual  139990 reserved  194059 writer input None",
+   "  OK  run 434051c7 actual   47424 reserved   81211 writer input 11862",
+   "  OK  run c5c4c047 actual   70828 reserved   79605 writer input 14890",
+   "  OK  run 395283eb actual   72190 reserved   83038 writer input 14178",
+   "  OK  run 8edaae5a actual   75923 reserved   93629 writer input 16826",
+   "  OK  run a6a0739d actual   85779 reserved  100069 writer input 15204",
+   "  OK  run dfa1db26 actual   72952 reserved   83484 writer input 11649",
+   "  OK  run 98891622 actual   58712 reserved   74303 writer input 10649",
+   "  OK  run 0528fa37 actual   64173 reserved   75024 writer input 11560",
+   "  OK  run df259006 actual   79410 reserved   87994 writer input 12150",
+   "  OK  run 0e7baeb5 actual   78866 reserved   89078 writer input 11710",
+   "  OK  run 1b933915 actual   81207 reserved  103920 writer input 14234",
+   "  OK  run 1194e0de actual   76433 reserved   98698 writer input 11125",
+   ""
+  ],
+  "perRun": [
+   [
+    "12-02",
+    "13:28:26",
+    "37b66f2e",
+    "8",
+    "13024",
+    "13024",
+    "0"
+   ],
+   [
+    "12-02",
+    "13:29:51",
+    "7bca5499",
+    "11",
+    "32101",
+    "32101",
+    "0"
+   ],
+   [
+    "12-07",
+    "21:33:16",
+    "4df8e41c",
+    "13",
+    "42715",
+    "42715",
+    "0"
+   ],
+   [
+    "12-07",
+    "21:45:30",
+    "bd581620",
+    "21",
+    "73526",
+    "73526",
+    "0"
+   ],
+   [
+    "12-07",
+    "21:53:54",
+    "8bc9aef5",
+    "24",
+    "70419",
+    "70419",
+    "0"
+   ],
+   [
+    "12-07",
+    "21:57:24",
+    "52db720b",
+    "17",
+    "51497",
+    "51497",
+    "0"
+   ],
+   [
+    "12-07",
+    "21:58:56",
+    "ec6243aa",
+    "20",
+    "55063",
+    "55063",
+    "0"
+   ],
+   [
+    "12-08",
+    "12:03:32",
+    "a11891e3",
+    "21",
+    "62720",
+    "62720",
+    "0"
+   ],
+   [
+    "12-08",
+    "12:04:25",
+    "94c62f5b",
+    "14",
+    "41093",
+    "41093",
+    "0"
+   ],
+   [
+    "12-08",
+    "12:04:59",
+    "06423a41",
+    "2",
+    "1911",
+    "1911",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:22:18",
+    "6c078c05",
+    "22",
+    "72956",
+    "72956",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:22:35",
+    "ce9701d9",
+    "21",
+    "98721",
+    "98721",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:22:55",
+    "92886b30",
+    "23",
+    "81210",
+    "81210",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:23:17",
+    "04c819f6",
+    "15",
+    "86698",
+    "86698",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:23:35",
+    "cc2c8ed6",
+    "23",
+    "79729",
+    "79729",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:23:59",
+    "8a913705",
+    "13",
+    "33197",
+    "33197",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:24:12",
+    "017330c4",
+    "19",
+    "64457",
+    "64457",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:24:28",
+    "3f226ccb",
+    "13",
+    "27846",
+    "27846",
+    "0"
+   ],
+   [
+    "12-08",
+    "14:24:41",
+    "cfe74e59",
+    "18",
+    "31602",
+    "31602",
+    "4"
+   ],
+   [
+    "12-08",
+    "14:24:51",
+    "d53e952a",
+    "17",
+    "25493",
+    "25493",
+    "7"
+   ],
+   [
+    "12-08",
+    "14:25:01",
+    "a1fbb75c",
+    "19",
+    "29583",
+    "29583",
+    "10"
+   ],
+   [
+    "12-08",
+    "14:25:10",
+    "e240f397",
+    "14",
+    "16598",
+    "16598",
+    "8"
+   ],
+   [
+    "12-08",
+    "17:56:03",
+    "0d125a42",
+    "21",
+    "101872",
+    "101872",
+    "0"
+   ],
+   [
+    "12-08",
+    "17:57:24",
+    "ca46166b",
+    "19",
+    "128424",
+    "128424",
+    "0"
+   ],
+   [
+    "12-08",
+    "17:58:46",
+    "9702be70",
+    "24",
+    "141107",
+    "141107",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:00:08",
+    "c0a5c253",
+    "14",
+    "58068",
+    "58068",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:01:29",
+    "9faa44b4",
+    "19",
+    "132717",
+    "132717",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:02:51",
+    "a5eb62fe",
+    "22",
+    "90345",
+    "90345",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:04:12",
+    "b8c3c224",
+    "13",
+    "93338",
+    "93338",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:05:28",
+    "13207f5f",
+    "17",
+    "96930",
+    "96930",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:06:49",
+    "6b817d4a",
+    "22",
+    "126633",
+    "126633",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:08:10",
+    "e3c8bf0a",
+    "21",
+    "117088",
+    "117088",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:09:31",
+    "f8a4afc9",
+    "18",
+    "124628",
+    "124628",
+    "0"
+   ],
+   [
+    "12-08",
+    "18:10:50",
+    "c3b74124",
+    "24",
+    "120123",
+    "120123",
+    "0"
+   ],
+   [
+    "12-08",
+    "20:54:37",
+    "fa3a292d",
+    "17",
+    "114131",
+    "114131",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:26:28",
+    "81a3671d",
+    "34",
+    "134530",
+    "134530",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:30:59",
+    "95e3896a",
+    "25",
+    "143738",
+    "143738",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:32:19",
+    "ad55d3fe",
+    "21",
+    "139619",
+    "139619",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:33:42",
+    "8d13ce02",
+    "18",
+    "120018",
+    "120018",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:35:04",
+    "64e7dee5",
+    "14",
+    "85141",
+    "85141",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:36:22",
+    "29f65ea2",
+    "12",
+    "98802",
+    "98802",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:37:40",
+    "6f3710b0",
+    "22",
+    "112693",
+    "112693",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:39:01",
+    "0c0c05a5",
+    "19",
+    "109472",
+    "109472",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:40:21",
+    "385cc9ae",
+    "14",
+    "78467",
+    "78467",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:41:38",
+    "212cc49e",
+    "18",
+    "116522",
+    "116522",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:42:57",
+    "281be69d",
+    "19",
+    "130414",
+    "130414",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:44:17",
+    "a09c592a",
+    "18",
+    "136163",
+    "136163",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:45:37",
+    "0d4daf14",
+    "22",
+    "99830",
+    "99830",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:47:04",
+    "d8f8705b",
+    "21",
+    "127465",
+    "127465",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:48:25",
+    "159666f1",
+    "23",
+    "204328",
+    "204328",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:49:50",
+    "dc701a4b",
+    "24",
+    "180893",
+    "180893",
+    "1"
+   ],
+   [
+    "12-08",
+    "22:51:08",
+    "7050ef1e",
+    "21",
+    "164930",
+    "164930",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:52:31",
+    "cc5ef8ba",
+    "21",
+    "155148",
+    "155148",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:53:51",
+    "500b1638",
+    "17",
+    "131475",
+    "131475",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:55:09",
+    "e59d6f8e",
+    "22",
+    "150469",
+    "150469",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:56:30",
+    "99055471",
+    "13",
+    "78120",
+    "78120",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:57:47",
+    "3360d153",
+    "18",
+    "148616",
+    "148616",
+    "0"
+   ],
+   [
+    "12-08",
+    "22:59:07",
+    "9fddb22b",
+    "18",
+    "140803",
+    "140803",
+    "0"
+   ],
+   [
+    "12-08",
+    "23:00:25",
+    "b33e7249",
+    "13",
+    "90524",
+    "90524",
+    "0"
+   ],
+   [
+    "12-08",
+    "23:01:41",
+    "a062c892",
+    "28",
+    "169996",
+    "169996",
+    "0"
+   ],
+   [
+    "12-09",
+    "05:54:02",
+    "a63fea54",
+    "53",
+    "165916",
+    "165916",
+    "1"
+   ],
+   [
+    "12-09",
+    "06:52:18",
+    "434051c7",
+    "27",
+    "120096",
+    "120096",
+    "0"
+   ],
+   [
+    "12-09",
+    "06:53:39",
+    "c5c4c047",
+    "23",
+    "142101",
+    "142101",
+    "0"
+   ],
+   [
+    "12-09",
+    "06:55:03",
+    "395283eb",
+    "27",
+    "124686",
+    "124686",
+    "0"
+   ],
+   [
+    "12-09",
+    "06:56:26",
+    "8edaae5a",
+    "20",
+    "145276",
+    "145276",
+    "0"
+   ],
+   [
+    "12-09",
+    "06:57:47",
+    "a6a0739d",
+    "28",
+    "145282",
+    "145282",
+    "0"
+   ],
+   [
+    "12-09",
+    "06:59:09",
+    "dfa1db26",
+    "19",
+    "119868",
+    "119868",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:00:29",
+    "98891622",
+    "13",
+    "76181",
+    "76181",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:01:45",
+    "0528fa37",
+    "15",
+    "84737",
+    "84737",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:03:03",
+    "df259006",
+    "13",
+    "93815",
+    "93815",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:04:18",
+    "0e7baeb5",
+    "14",
+    "92944",
+    "92944",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:05:34",
+    "1b933915",
+    "19",
+    "133207",
+    "133207",
+    "0"
+   ],
+   [
+    "12-09",
+    "07:06:54",
+    "1194e0de",
+    "21",
+    "129476",
+    "129476",
+    "0"
+   ]
+  ],
+  "windowsAbove150K": [
+   [
+    "12-08",
+    "14:22:40",
+    "51743",
+    "5",
+    "0",
+    "165772"
+   ],
+   [
+    "12-08",
+    "14:22:50",
+    "37398",
+    "15",
+    "0",
+    "203170"
+   ],
+   [
+    "12-08",
+    "14:23:00",
+    "25071",
+    "5",
+    "0",
+    "228241"
+   ],
+   [
+    "12-08",
+    "14:23:10",
+    "50487",
+    "12",
+    "0",
+    "274483"
+   ],
+   [
+    "12-08",
+    "14:23:20",
+    "57258",
+    "7",
+    "0",
+    "273521"
+   ],
+   [
+    "12-08",
+    "14:23:30",
+    "30534",
+    "11",
+    "0",
+    "252491"
+   ],
+   [
+    "12-08",
+    "14:23:40",
+    "44883",
+    "7",
+    "0",
+    "245631"
+   ],
+   [
+    "12-08",
+    "14:23:50",
+    "10904",
+    "8",
+    "0",
+    "219137"
+   ],
+   [
+    "12-08",
+    "14:24:00",
+    "28774",
+    "11",
+    "0",
+    "222840"
+   ],
+   [
+    "12-08",
+    "14:24:10",
+    "32674",
+    "13",
+    "0",
+    "205027"
+   ],
+   [
+    "12-08",
+    "14:24:20",
+    "36976",
+    "9",
+    "0",
+    "184745"
+   ],
+   [
+    "12-08",
+    "14:24:30",
+    "24083",
+    "11",
+    "0",
+    "178294"
+   ],
+   [
+    "12-08",
+    "14:24:40",
+    "31602",
+    "18",
+    "4",
+    "165013",
+    "<--",
+    "refusal"
+   ],
+   [
+    "12-08",
+    "14:24:50",
+    "25493",
+    "16",
+    "6",
+    "179602",
+    "<--",
+    "refusal"
+   ],
+   [
+    "12-08",
+    "14:25:00",
+    "29583",
+    "20",
+    "11",
+    "180411",
+    "<--",
+    "refusal"
+   ],
+   [
+    "12-08",
+    "14:25:10",
+    "16598",
+    "14",
+    "8",
+    "164335",
+    "<--",
+    "refusal"
+   ],
+   [
+    "12-08",
+    "22:48:30",
+    "100464",
+    "13",
+    "0",
+    "202614"
+   ],
+   [
+    "12-08",
+    "22:48:40",
+    "1714",
+    "1",
+    "0",
+    "204328"
+   ],
+   [
+    "12-08",
+    "22:49:50",
+    "170979",
+    "19",
+    "0",
+    "170979"
+   ],
+   [
+    "12-08",
+    "22:50:00",
+    "9914",
+    "5",
+    "1",
+    "180893",
+    "<--",
+    "refusal"
+   ],
+   [
+    "12-08",
+    "22:51:20",
+    "37483",
+    "4",
+    "0",
+    "164930"
+   ],
+   [
+    "12-08",
+    "22:52:40",
+    "26753",
+    "6",
+    "0",
+    "155148"
+   ],
+   [
+    "12-08",
+    "22:55:20",
+    "24504",
+    "4",
+    "0",
+    "150469"
+   ],
+   [
+    "12-08",
+    "23:01:50",
+    "36662",
+    "10",
+    "0",
+    "169996"
+   ],
+   [
+    "12-09",
+    "05:54:10",
+    "16011",
+    "6",
+    "0",
+    "156386"
+   ],
+   [
+    "12-09",
+    "05:54:20",
+    "9530",
+    "9",
+    "1",
+    "165916",
+    "<--",
+    "refusal"
+   ]
+  ]
+ },
+ "checksOfStatements": {
+  "statements": 599,
+  "notSupported": 115,
+  "source": "The drafts of 36 runs of the three batches of the private database and of 31 stored runs of the live database.",
+  "features": {
+   "all": {
+    "with": {
+     "notSupported": 115,
+     "statements": 599
+    },
+    "without": {
+     "notSupported": 0,
+     "statements": 0
+    }
+   },
+   "a number": {
+    "with": {
+     "notSupported": 85,
+     "statements": 360
+    },
+    "without": {
+     "notSupported": 30,
+     "statements": 239
+    }
+   },
+   "a year": {
+    "with": {
+     "notSupported": 37,
+     "statements": 118
+    },
+    "without": {
+     "notSupported": 78,
+     "statements": 481
+    }
+   },
+   "a percentage": {
+    "with": {
+     "notSupported": 23,
+     "statements": 87
+    },
+    "without": {
+     "notSupported": 92,
+     "statements": 512
+    }
+   },
+   "an amount of money": {
+    "with": {
+     "notSupported": 10,
+     "statements": 65
+    },
+    "without": {
+     "notSupported": 105,
+     "statements": 534
+    }
+   },
+   "a ranking word": {
+    "with": {
+     "notSupported": 19,
+     "statements": 39
+    },
+    "without": {
+     "notSupported": 96,
+     "statements": 560
+    }
+   },
+   "a generalization word": {
+    "with": {
+     "notSupported": 18,
+     "statements": 86
+    },
+    "without": {
+     "notSupported": 97,
+     "statements": 513
+    }
+   },
+   "a comparative word": {
+    "with": {
+     "notSupported": 10,
+     "statements": 57
+    },
+    "without": {
+     "notSupported": 105,
+     "statements": 542
+    }
+   },
+   "single judged by decision_provider": {
+    "with": {
+     "notSupported": 25,
+     "statements": 340
+    },
+    "without": null
+   },
+   "single judged by research_model": {
+    "with": {
+     "notSupported": 54,
+     "statements": 90
+    },
+    "without": null
+   },
+   "synthesis judged by decision_provider": {
+    "with": {
+     "notSupported": 0,
+     "statements": 94
+    },
+    "without": null
+   },
+   "synthesis judged by research_model": {
+    "with": {
+     "notSupported": 36,
+     "statements": 75
+    },
+    "without": null
+   }
+  }
+ },
+ "offTopic": {
+  "answerVerdicts": 52,
+  "relevanceNo": 36,
+  "relevanceNoAndUncertain": 14,
+  "source": "The 24 runs of the two arms."
+ },
+ "answerPages": {
+  "patterns": [
+   "Multi-Turn-Evaluation-of-DRAs",
+   "steel-dev/atlas",
+   "odere-pro/software-design-atlas",
+   "datasets/MO-AXO/researchrubrics",
+   "/evals/reports/"
+  ],
+  "snapshotsByDatabaseAndPattern": {
+   "deep_sprinter": {
+    "MO-AXO/researchrubrics": {
+     "captures": 2,
+     "pages": 1,
+     "runs": 2
+    },
+    "Multi-Turn-Evaluation-of-DRAs": {
+     "captures": 92,
+     "pages": 22,
+     "runs": 9
+    },
+    "software-design-atlas": {
+     "captures": 1,
+     "pages": 1,
+     "runs": 1
+    },
+    "steel-dev/atlas": {
+     "captures": 58,
+     "pages": 12,
+     "runs": 12
+    }
+   },
+   "deep_sprinter_ab": {
+    "MO-AXO/researchrubrics": {
+     "captures": 2,
+     "pages": 1,
+     "runs": 2
+    },
+    "Multi-Turn-Evaluation-of-DRAs": {
+     "captures": 57,
+     "pages": 16,
+     "runs": 8
+    },
+    "software-design-atlas": {
+     "captures": 1,
+     "pages": 1,
+     "runs": 1
+    },
+    "steel-dev/atlas": {
+     "captures": 53,
+     "pages": 11,
+     "runs": 12
+    }
+   }
+  }
+ }
+}
