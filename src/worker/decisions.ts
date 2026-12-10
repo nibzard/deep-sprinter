@@ -36,7 +36,8 @@ export function intakeLabels(classification: IntentClassification): IntakeClassi
 /** The largest number of code points of a text that a rating reads: the question, a gap, or the supported claims. */
 const RATED_CHARS = 600;
 
-function compact(text: string): string {
+/** The start of a text of a rating, in the limit of `RATED_CHARS`. The calibration of a decider sends the same text. */
+export function compact(text: string): string {
   return [...text].slice(0, RATED_CHARS).join('');
 }
 

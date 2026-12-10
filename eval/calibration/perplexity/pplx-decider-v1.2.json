@@ -1,0 +1,11 @@
+{
+  "providerId": "perplexity",
+  "modelId": "pplx-decider-v1.2",
+  "version": "pplx-decider-v1.2",
+  "thresholds": {
+    "claim_relation": 0.89,
+    "duplicate_finding": 0.79,
+    "source_relevance": 0.84,
+    "primary_source_likelihood": 0.85
+  }
+}
