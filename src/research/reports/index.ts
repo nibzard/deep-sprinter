@@ -2,6 +2,7 @@ export { REPORT_HEADINGS, buildReportArtifact, coverageLimitationsFor } from './
 export {
   HEDGE_CONTRADICTED,
   HEDGE_UNSUPPORTED,
+  SCREENING_REQUEST_TOKENS,
   STATEMENTS_PER_REQUEST,
   afterEscalation,
   afterScreening,

@@ -232,8 +232,12 @@ const TOKENS_PER_DIGIT = 2;
 const TOKENS_PER_OTHER_CHARACTER = 2;
 const TOKENS_OF_REQUEST = 256;
 
-/** An estimate of the tokens of one text that stays above the count of the provider in each measured request. */
-function estimatedTokensOf(value: string): number {
+/**
+ * An estimate of the tokens of one text that stays above the count of the provider in each measured request. Each
+ * decision adapter refuses a request above the context of its model by this estimate. The worker builds its requests
+ * by the same estimate.
+ */
+export function estimatedTokensOf(value: string): number {
   let plain = 0;
   let digits = 0;
   let other = 0;

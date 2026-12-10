@@ -1,5 +1,6 @@
 import type { ResearchDossier } from '../research/evidence/index';
 import {
+  SCREENING_REQUEST_TOKENS,
   STATEMENTS_PER_REQUEST,
   afterEscalation,
   afterScreening,
@@ -24,6 +25,7 @@ import {
   citationByRule,
   contradictsByRule,
   entailmentRequestOf,
+  estimatedTokensOf,
   type CallContext,
   type CitationCheck,
   type GenerationModel,
@@ -35,7 +37,7 @@ import type { WorkerDecisions } from './decisions';
  * the providers. The report domain extracts the statements, judges each one by a rule, and patches the text.
  *
  * 1. The pass screens each statement of the material claims with the entailment screening of the decision provider.
- *    One request holds 50 statements with the passage that each cites.
+ *    One request holds 50 statements with the passage that each cites, in the limit of the context of the adapter.
  * 2. The research model reads a statement that the screening did not settle, and each synthesis and calculation that
  *    the screening did not entail with certainty. The calls start together.
  * 3. The pass patches the text: a hedge before a statement that the evidence does not support, and the removal of a
@@ -49,8 +51,6 @@ import type { WorkerDecisions } from './decisions';
  * eight calls to the research model in a run, and its kinds of judgment share them.
  */
 export const MAX_ESCALATIONS = 8;
-/** The most characters of passages that one request of the screening holds with its statements. */
-const SCREENING_REQUEST_CHARS = 100_000;
 
 /** What the pass needs to call the providers. */
 export interface ClaimPassWork {
@@ -84,19 +84,27 @@ interface Item {
   readonly passage: string;
 }
 
-/** Groups the statements in requests: at most `STATEMENTS_PER_REQUEST` statements, and passages of at most `SCREENING_REQUEST_CHARS` characters. */
+/**
+ * Groups the statements in requests: at most `STATEMENTS_PER_REQUEST` statements, and at most
+ * `SCREENING_REQUEST_TOKENS` tokens of statements and passages in the estimate of the decision adapters. A statement
+ * that is above that limit alone goes in a request of its own, and the adapter can refuse it.
+ *
+ * The estimate of the adapter is not a count of characters: it gives two tokens to a digit and to a character of
+ * another script. A count of characters let a request go above the context.
+ */
 function batchesOf(items: readonly Item[]): Item[][] {
   const groups: Item[][] = [];
   let group: Item[] = [];
-  let chars = 0;
+  let tokens = 0;
   for (const item of items) {
-    if (group.length > 0 && (group.length >= STATEMENTS_PER_REQUEST || chars + item.passage.length > SCREENING_REQUEST_CHARS)) {
+    const size = estimatedTokensOf(item.located.statement.text) + estimatedTokensOf(item.passage);
+    if (group.length > 0 && (group.length >= STATEMENTS_PER_REQUEST || tokens + size > SCREENING_REQUEST_TOKENS)) {
       groups.push(group);
       group = [];
-      chars = 0;
+      tokens = 0;
     }
     group.push(item);
-    chars += item.passage.length;
+    tokens += size;
   }
   if (group.length > 0) groups.push(group);
   return groups;

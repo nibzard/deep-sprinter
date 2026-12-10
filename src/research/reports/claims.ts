@@ -17,6 +17,14 @@ const STATEMENT_UNITS = 2_000;
 /** The largest number of statements of one request of the screening. */
 export const STATEMENTS_PER_REQUEST = 50;
 /**
+ * The most tokens of the statements and the passages that one request of the screening holds, in the estimate of the
+ * decision adapters (`estimatedTokensOf` of `src/providers`). The adapters admit 32,000 tokens for the state of a
+ * question, and they refuse a larger request. The estimate gives one token to three ASCII characters, and two tokens
+ * for a digit or for a character of another script, so a count of characters is not a limit. The room that is left is
+ * for the form of the request and for its questions.
+ */
+export const SCREENING_REQUEST_TOKENS = 24_000;
+/**
  * The largest number of UTF-16 units of the passage of one statement. It is the limit of a passage in the request of
  * the decision provider. A statement reads each passage of its sources until that limit.
  */

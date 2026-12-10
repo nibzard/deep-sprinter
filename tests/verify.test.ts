@@ -1349,6 +1349,49 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(outcome).toMatchObject({ ok: true, result: { version: 1, verificationStatus: 'verified', claims: { statements: 61, checked: 61 } } });
   });
 
+  /**
+   * The requests of the screening that the adapter receives for a draft of three statements, when `fill` precedes the
+   * text of the passage of each source, and the verdicts of the three statements.
+   */
+  async function screeningWith(fill: string): Promise<{ sent: number[]; sources: string[]; verdicts: string[] }> {
+    const base = dossierOf(RUN);
+    const dossier = dossierOf(RUN, { passages: base.passages.map((passage) => ({ ...passage, text: `${fill} ${passage.text}` })) });
+    const text = '## Executive summary\n\nA two-axle vehicle pays $9.75 [S1]. The news states the toll [S2]. A blog states the toll of 2019 [S4].';
+    const sent: number[] = [];
+    // A transport that answers each question as the recorded answer of the citation screening of Jev does.
+    const fetch = async (_endpoint: string, init: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init.body)) as { questions: Record<string, unknown> };
+      sent.push(Object.keys(body.questions).length);
+      return new Response(JSON.stringify({ model: 'jev-1.14.0', answers: Object.fromEntries(Object.keys(body.questions).map((key) => [key, { type: 'noul', noul: 0.97 }])), usage: { input_tokens: 410, output_tokens: 40 } }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    };
+    const decisions = createJevDecisionProvider({ apiKey: API_KEY, fetch });
+    const draft: ReportDraft = { runId: RUN, version: 1, origin: 'writer', completion: 'complete', text };
+    const checked = await checkClaims({ dossier, decisions, judge: undefined, call: () => contextOf(RUN), now: Date.now }, draft);
+    return { sent, sources: checked.pass.judgments.map(({ source }) => source), verdicts: checked.pass.judgments.map(({ verdict }) => verdict) };
+  }
+
+  test('each request of the screening stays in the context that the adapter admits for the state of a question', async () => {
+    // The passage of each source has 48,000 characters of prose. The adapter admits 32,000 tokens for the state of a
+    // question, and it estimates one token for three characters, so no two of the passages fit in one request.
+    const { sent, sources, verdicts } = await screeningWith('x'.repeat(48_000));
+    // The adapter received one request for each statement, and the decision provider judged each one.
+    expect(sent).toEqual([1, 1, 1]);
+    expect(sources).toEqual(Array.from({ length: 3 }, () => 'decision_provider'));
+    expect(verdicts).toEqual(Array.from({ length: 3 }, () => 'supported'));
+  });
+
+  test('a request of the screening counts the tokens of its passages as the adapter estimates them', async () => {
+    // The passage of each source has 7,000 digits, and the first statement cites two sources. The three passages have
+    // 28,000 characters in all, but the adapter estimates two tokens for a digit: 28,000, 14,000 and 14,000 tokens. The
+    // adapter admits each statement alone, and it refuses two of them in one request.
+    const { sent, sources, verdicts } = await screeningWith('5'.repeat(7_000));
+    expect(sent).toEqual([1, 1, 1]);
+    expect(sources).toEqual(Array.from({ length: 3 }, () => 'decision_provider'));
+    expect(verdicts).toEqual(Array.from({ length: 3 }, () => 'supported'));
+  });
+
   test('a statement that the evidence does not support gets a hedge in a new version of the report, and the events keep one text for each version', async () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
