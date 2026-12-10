@@ -3,9 +3,14 @@
   "modelId": "pplx-decider-v1.2",
   "version": "pplx-decider-v1.2",
   "thresholds": {
-    "claim_relation": 0.89,
-    "duplicate_finding": 0.79,
-    "source_relevance": 0.84,
-    "primary_source_likelihood": 0.85
+    "citation_entailment": 0.97,
+    "claim_relation": 0.7,
+    "duplicate_finding": 0.76,
+    "source_relevance": 0.68,
+    "primary_source_likelihood": 0.84,
+    "source_dependence": 0.98,
+    "answer_correctness": 0.77,
+    "gap_importance": 0.5,
+    "expected_novelty": 0.5
   }
 }

@@ -52,26 +52,47 @@ export const MEASURED_PERPLEXITY_CONFIGURATION: JevConfiguration = Object.freeze
 export const PERPLEXITY_RATE: Readonly<{ readonly limit: number; readonly windowMs: number }> = Object.freeze({ limit: 10, windowMs: 1_100 });
 
 /**
- * The most items that the adapter sends in one request, by method. The cutoffs of a calibration hold for the sizes of
- * the requests that gave its answers, because the answers of the decider change with the size of a request. The README
- * of `eval/calibration/perplexity` states the limits.
+ * The most items that the adapter sends in one request, by method. These are the sizes of the requests that gave the
+ * answers of the file of the calibration (`ANSWERS_OF_THE_CALIBRATION` of `eval/calibration/perplexity`), so the
+ * cutoffs hold for them. The answers of the decider change with the size of a request. On the claim relations, 66 of
+ * 68 items are right in requests of 10 pairs and 47 to 56 in requests of 50, and the rule selects no cutoff for the
+ * latter. The citations are measured in the stored requests of the reports, which hold 19 statements at the most. The
+ * sources give the same answers in requests of 5, 8 and 10, and the worker sends 5 at the most.
  *
- * The limit of the dependence is the size of the request of the worker, so the adapter does not cut that request.
+ * The limit of the dependence is the size of the request of the worker, so the adapter does not cut that request. The
+ * provider admits 10 requests a second for one organization, and the searches of one stage of a run end together.
+ * Each search waits for the judgments of its sources before its branch continues. A limit of 10 pairs made 6 requests
+ * for a search of 10 sources. In a run of the Fast mode (2026-12-10), 62 requests started in the same half second,
+ * 22 of them ended at their deadline, and 5 branches of 6 failed. In the request of the worker, a search makes 3
+ * requests, and the rule selects 0.98 with 61 certain answers and 3 wrong. The README of that directory states the
+ * measurements.
  */
 export const MEASURED_PERPLEXITY_ITEMS_PER_REQUEST = Object.freeze({ claims: 10, citations: 20, sources: 5, dependence: PROVIDER_LIMITS.pairsPerJudgment } as const satisfies SystemOneItemsPerRequest);
 
 /**
  * The cutoffs of `pplx-decider-v1.2`. Each one is the smallest cutoff that the rule of `eval/calibration/perplexity`
- * admits on the hand labels and on the answers of the first replay of the set (2026-12-09). That replay did not give an
- * answer to each item, so the calibration is not complete: the citations have no cutoff, and five types have none. A
- * decision type with no cutoff makes each of its judgments uncertain. The README of that directory states the rule, the
- * items that have no answer, and the replay that completes the calibration.
+ * admits on the hand labels and on the answers of the file of the calibration, the replay of 2026-12-10 in the shape
+ * of production. That replay sent each item in the request that the worker sends through this adapter
+ * (`MEASURED_PERPLEXITY_ITEMS_PER_REQUEST`). No cutoff of `answer_relevance` meets the conditions, so each judgment
+ * of that type is uncertain and the research model checks each pivotal claim. The cutoff of the citations settles 23
+ * of the 133 natural statements of the set, all right, and it refuses 19 of the 138 copies with one change. The README
+ * of that directory states the rule and the numbers.
  */
 export const MEASURED_PERPLEXITY_CALIBRATION: CalibrationSettings = Object.freeze({
   providerId: PERPLEXITY_PROVIDER,
   modelId: PERPLEXITY_DECIDER,
   version: PERPLEXITY_DECIDER,
-  thresholds: Object.freeze({ claim_relation: 0.89, duplicate_finding: 0.79, source_relevance: 0.84, primary_source_likelihood: 0.85 }),
+  thresholds: Object.freeze({
+    citation_entailment: 0.97,
+    claim_relation: 0.7,
+    duplicate_finding: 0.76,
+    source_relevance: 0.68,
+    primary_source_likelihood: 0.84,
+    source_dependence: 0.98,
+    answer_correctness: 0.77,
+    gap_importance: 0.5,
+    expected_novelty: 0.5,
+  }),
 });
 
 /**

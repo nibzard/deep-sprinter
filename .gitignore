@@ -29,9 +29,10 @@ eval/.venv/
 /eval/out/
 
 # The set of the calibration of a decision model holds the questions and the passages of the live runs. The repository is
-# public, so the two files of its text stay on the machine that made the set.
+# public, so the three files of its text stay on the machine that made the set.
 /eval/calibration/perplexity/labels.json
 /eval/calibration/perplexity/dependence-blocks.json
+/eval/calibration/perplexity/citation-batches.json
 
 # Local databases & logs
 *.sqlite

@@ -5,8 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MEASURED_PERPLEXITY_CALIBRATION, PERPLEXITY_DECIDER } from '../src/providers/perplexity/index';
+import { MEASURED_PERPLEXITY_ITEMS_PER_REQUEST } from '../src/providers/perplexity/index';
 import { createRateLimiter } from '../src/providers/rate-limit';
-import { SCREENING_REQUEST_TOKENS, STATEMENTS_PER_REQUEST } from '../src/research/reports/index';
 import type { DecisionType } from '../src/providers/decisions/types';
 import {
   LEVELS_OF_A_WRONG_RATING,
@@ -26,19 +26,23 @@ import {
   type Row,
   type Rule,
 } from '../eval/calibration/perplexity/calibrate';
-import { batchesOf, estimateOf, main, replay } from '../eval/calibration/perplexity/replay';
+import { batchesOf, estimateOf, main, pairsOf, replay } from '../eval/calibration/perplexity/replay';
 import {
   ANSWERS_OF_THE_CALIBRATION,
   BLOCKS_FILE,
   LABELS_FILE,
+  STORED_CITATIONS_FILE,
   readAnswers,
   readBlocks,
   readLabels,
+  readStoredCitations,
+  isACopy,
   ruleJudgmentOf,
   type Answer,
   type Block,
   type Item,
   type Labels,
+  type StoredCitations,
 } from '../eval/calibration/perplexity/set';
 
 const CITATIONS = RULES.citation_entailment as Rule;
@@ -47,7 +51,7 @@ const CITATIONS = RULES.citation_entailment as Rule;
  * The confirmed items that reach the provider and that the file of the calibration does not answer. The README of the set
  * states the same count.
  */
-const UNANSWERED_CONFIRMED_ITEMS = 746;
+const UNANSWERED_CONFIRMED_ITEMS = 0;
 
 /** The form of the file of the labels, around the items that a test makes. */
 const set = (items: Item[]): Labels => ({ version: 1, items });
@@ -246,6 +250,7 @@ describe('the two hands of a label', () => {
 // The files of the set are not in the repository, because they hold the text of the live runs. The tests that read them run on a machine that has the set.
 const HAS_THE_SET = existsSync(LABELS_FILE);
 const HAS_THE_BLOCKS = existsSync(BLOCKS_FILE);
+const HAS_THE_STORED = existsSync(STORED_CITATIONS_FILE);
 
 describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => {
   // Bun runs the body of a block that it skips, so each test reads the files. A read in the body would stop the command.
@@ -261,7 +266,7 @@ describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => 
   });
 
   test('the file of the answers holds an answer for each confirmed item that the calibration reads, and it states the items without an answer', () => {
-    // The hands labeled these confirmed items after the first pass, and a rule in code decides some pairs of duplicates before the provider. The README states the count. A replay of the set gives them an answer.
+    // The third pass answers each confirmed item that reaches the provider. A rule in code decides some pairs of duplicates before the provider, and the calibrator counts them apart.
     const { tallies } = assemble(readLabels(), readAnswers(ANSWERS_OF_THE_CALIBRATION));
     const unanswered = Object.values(tallies).reduce((sum, tally) => sum + (tally?.unanswered ?? 0), 0);
     expect(unanswered).toBe(UNANSWERED_CONFIRMED_ITEMS);
@@ -276,9 +281,24 @@ describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => 
       const [first, second] = block!.pair;
       expect(block!.sources[first]!).toEqual({ title: item.firstTitle!, snippet: item.firstSnippet! });
       expect(block!.sources[second]!).toEqual({ title: item.secondTitle!, snippet: item.secondSnippet! });
-      // An answer holds ten sources at the most, so its 45 pairs go in one request.
+      // An answer holds ten sources at the most, so its 45 pairs fit in one request of the adapter.
       expect(block!.sources.length).toBeLessThanOrEqual(10);
     }
+  });
+
+  test('each statement of the citations is in a stored request of the worker with the same text, and each copy has a source with a place', () => {
+    const stored = readStoredCitations();
+    const citations = readLabels().items.filter((item) => item.decisionType === 'citation_entailment');
+    const places = new Map(Object.entries(stored.at));
+    for (const [id, [request, at]] of places) {
+      const item = citations.find((one) => one.id === id);
+      const found = stored.requests[request]?.items[at];
+      expect([id, item !== undefined, found?.statement === item?.statement, found?.passage === item?.passage]).toEqual([id, true, true, true]);
+    }
+    expect([...places.keys()].sort()).toEqual(citations.filter((one) => !isACopy(one)).map((one) => one.id).sort());
+    for (const copy of citations.filter(isACopy)) expect(places.has(copy.source ?? '')).toBe(true);
+    // No stored request holds more statements than the adapter sends in one request.
+    expect(Math.max(...stored.requests.map((request) => request.items.length))).toBeLessThanOrEqual(MEASURED_PERPLEXITY_ITEMS_PER_REQUEST.citations);
   });
 
   test('the calibration of the build is the output of the rule on the stored answers', () => {
@@ -297,8 +317,11 @@ describe('the replay tool', () => {
     readonly questions: string[][];
   }
 
-  /** A transport that answers each question of a request with the same shape as the endpoint of the provider. */
-  function transport(state: Seen): (endpoint: string, init: RequestInit) => Promise<Response> {
+  /**
+   * A transport that answers each question of a request with the same shape as the endpoint of the provider. `noulOf`
+   * gives the answer of a noul from the name of its question.
+   */
+  function transport(state: Seen, noulOf: (id: string) => number = () => 0.9): (endpoint: string, init: RequestInit) => Promise<Response> {
     return async (_endpoint, init) => {
       const body = JSON.parse(String(init.body)) as { state: unknown; questions: Record<string, { type: string }> };
       state.requests.push(body.state as Record<string, unknown>);
@@ -306,64 +329,87 @@ describe('the replay tool', () => {
       const answers = Object.fromEntries(
         Object.entries(body.questions).map(([id, question]) => [
           id,
-          question.type === 'noul' ? { type: 'noul', noul: 0.9 } : question.type === 'choice' ? { type: 'choice', choice: 'supports', confidence: 0.9, probabilities: { supports: 0.9, contradicts: 0.05, insufficient: 0.05 } } : { type: 'score', score: 2.5, confidence: 0.9 },
+          question.type === 'noul' ? { type: 'noul', noul: noulOf(id) } : question.type === 'choice' ? { type: 'choice', choice: 'supports', confidence: 0.9, probabilities: { supports: 0.9, contradicts: 0.05, insufficient: 0.05 } } : { type: 'score', score: 2.5, confidence: 0.9 },
         ]),
       );
       return new Response(JSON.stringify({ model: PERPLEXITY_DECIDER, answers, usage: { input_tokens: 100 } }), { status: 200, headers: { 'x-request-id': 'request_1' } });
     };
   }
 
-  test('the requests hold the items as the worker sends them: citations and claims in batches, one source in one place, and two judgments of one call', () => {
+  /** Stored requests of the citations: three statements in the first request and one in the second. The first request holds `s1` and `s2`, and the second holds `s3`. */
+  const stored: StoredCitations = {
+    version: 1,
+    requests: [
+      { items: [{ statement: 'a', passage: 'b' }, { statement: 'without a label', passage: 'x' }, { statement: 'a', passage: 'c' }] },
+      { items: [{ statement: 'a', passage: 'd' }] },
+    ],
+    at: { s1: [0, 0], s2: [0, 2], s3: [1, 0] },
+  };
+
+  test('the requests hold the items as the worker sends them: the citations in the stored requests, the claims of one run in tens, five sources of one question, and two judgments of one call', () => {
+    const claim = (index: number, run: string): Item => item(`r${index}`, 'claim_relation', { claim: 'a', passage: 'b', run });
+    const source = (index: number): Item[] => [item(`v${index}`, 'source_relevance', { question: 'q', title: `t${index}`, snippet: 'p' }), item(`p${index}`, 'primary_source_likelihood', { question: 'q', title: `t${index}`, snippet: 'p' })];
     const items = [
-      ...Array.from({ length: 51 }, (_, index) => item(`s${index}`, 'citation_entailment', { statement: 'a', passage: 'b' })),
-      item('r1', 'claim_relation', { claim: 'a', passage: 'b' }),
+      item('s1', 'citation_entailment', { statement: 'a', passage: 'b' }),
+      item('s2', 'citation_entailment', { statement: 'a', passage: 'c' }),
+      item('s3', 'citation_entailment', { statement: 'a', passage: 'd' }),
+      ...Array.from({ length: 13 }, (_, index) => claim(index, 'run_1')),
+      ...Array.from({ length: 13 }, (_, index) => claim(13 + index, 'run_2')),
       item('d1', 'duplicate_finding', { first: 'The bridge opened in 1883', second: 'The bridge opened in 1883 after a long period of work' }),
-      item('v1', 'source_relevance', { question: 'q', title: 't', snippet: 'p' }),
-      item('p1', 'primary_source_likelihood', { question: 'q', title: 't', snippet: 'p' }),
-      item('v2', 'source_relevance', { question: 'q', title: 't2', snippet: 'p2' }),
+      ...[0, 1, 2, 3, 4, 5, 6].flatMap(source),
       item('x1', 'source_dependence', { firstTitle: 'a', firstSnippet: 'b', secondTitle: 'c', secondSnippet: 'd' }),
       item('g1', 'gap_importance', { question: 'q', covered: 'c', gap: 'g' }),
       item('n1', 'expected_novelty', { question: 'q', covered: 'c', gap: 'g' }),
       item('a1', 'answer_relevance', { question: 'q', answer: 'x', evidence: 'e' }),
       item('c1', 'answer_correctness', { question: 'q', answer: 'x', evidence: 'e' }),
     ];
-    const batches = batchesOf(items);
-    expect(batches.map((batch) => `${batch.kind}:${batch.groups.length}`)).toEqual(['citations:50', 'citations:1', 'claims:1', 'duplicate:1', 'dependence:1', 'sources:2', 'gaps:1', 'screen:1']);
-    expect(batches.filter((batch) => batch.kind === 'sources')[0]!.groups).toHaveLength(2);
+    const batches = batchesOf(items, {}, stored);
+    expect(batches.map((batch) => `${batch.kind}:${batch.groups.length}`)).toEqual(['citations:2', 'citations:1', 'claims:10', 'claims:3', 'claims:10', 'claims:3', 'duplicate:1', 'dependence:1', 'sources:5', 'sources:2', 'gaps:1', 'screen:1']);
+    // The first request of the citations is the stored request. It holds the statement that the set does not label.
+    expect(batches[0]!.body).toEqual({ statements: stored.requests[0]!.items, positions: [0, 2] });
+    expect(batches.filter((batch) => batch.kind === 'sources')[0]!.groups).toHaveLength(5);
+  });
+
+  test('the estimate of a request of the citations counts each statement that the request holds', () => {
+    const [first] = batchesOf([item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })], {}, stored);
+    // Three statements and three questions. A statement and its passage count with one character between them.
+    expect(first!.chars).toBe('a\nb'.length + 'without a label\nx'.length + 'a\nc'.length + 3 * 300);
+  });
+
+  test('a copy goes in the stored request of its source, in the place of its source, and that request does not hold its source', () => {
+    const original = item('s1', 'citation_entailment', { statement: 'a', passage: 'b' });
+    const copy: Item = { ...item('c1', 'citation_entailment', { statement: 'a changed statement', passage: 'b' }), group: 'perturbed_number', source: 's1' };
+    const batches = batchesOf([original, copy], {}, stored);
+    expect(batches.map((batch) => batch.groups.map(([one]) => one.id))).toEqual([['s1'], ['c1']]);
+    // The copy takes the position of its source. The other statements are those of the stored request.
+    expect(batches[1]!.body).toEqual({
+      statements: [{ statement: 'a changed statement', passage: 'b' }, { statement: 'without a label', passage: 'x' }, { statement: 'a', passage: 'c' }],
+      positions: [0],
+    });
+  });
+
+  test('a statement of the citations that has no place in the stored requests stops the replay, and the error names the item', () => {
+    expect(() => batchesOf([item('s9', 'citation_entailment', { statement: 'a', passage: 'zz' })], {}, stored)).toThrow('s9');
+    const copy: Item = { ...item('c9', 'citation_entailment', { statement: 'a', passage: 'b' }), group: 'perturbed_number', source: 's404' };
+    expect(() => batchesOf([copy], {}, stored)).toThrow('s404');
   });
 
   test('the replay keeps one answer for each item of the types that it asked for', async () => {
-    const items = [item('s1', 'citation_entailment', { statement: 'a', passage: 'b' }), item('v1', 'source_relevance', { question: 'q', title: 't', snippet: 'p' }), item('p1', 'primary_source_likelihood', { question: 'q', title: 't', snippet: 'p' }), item('g1', 'gap_importance', { question: 'q', covered: 'c', gap: 'g' }), item('n1', 'expected_novelty', { question: 'q', covered: 'c', gap: 'g' })];
+    const items = [item('s1', 'citation_entailment', { statement: 'a', passage: 'b' }), item('r1', 'claim_relation', { claim: 'a', passage: 'b' }), item('v1', 'source_relevance', { question: 'q', title: 't', snippet: 'p' }), item('p1', 'primary_source_likelihood', { question: 'q', title: 't', snippet: 'p' }), item('g1', 'gap_importance', { question: 'q', covered: 'c', gap: 'g' }), item('n1', 'expected_novelty', { question: 'q', covered: 'c', gap: 'g' })];
     const state: Seen = { requests: [], questions: [] };
-    const result = await replay(set(items), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', fetch: transport(state) });
+    // The answer of a noul states the number of its item in the name of its question, over ten.
+    const result = await replay(set(items), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', stored, fetch: transport(state, (id) => Number(/_(\d+)_/.exec(id)![1]) / 10) });
     expect(result.failures).toEqual([]);
-    expect(Object.keys(result.answers).sort()).toEqual(['g1', 'n1', 'p1', 's1', 'v1']);
-    expect(result.answers.s1).toEqual({ noul: 0.9 });
+    expect(Object.keys(result.answers).sort()).toEqual(['g1', 'n1', 'p1', 'r1', 's1', 'v1']);
+    // `s1` is the first statement of the stored request, which holds three statements.
+    expect(result.answers.s1).toEqual({ noul: 0 });
     expect(result.answers.g1).toEqual({ score: 2.5, confidence: 0.9 });
-    expect(result.requests).toBe(3);
-    expect(result.inputTokens).toBe(300);
+    expect(result.requests).toBe(4);
+    expect(result.inputTokens).toBe(400);
     // The two judgments of one source and the two ratings of one gap come each from one request.
-    expect(state.requests).toHaveLength(3);
-    expect(state.questions).toEqual([['item_0_entailed'], ['item_0_relevance', 'item_0_primary_source'], ['gap_0_importance', 'gap_0_novelty']]);
+    expect(state.requests).toHaveLength(4);
+    expect(state.questions).toEqual([['item_0_entailed', 'item_1_entailed', 'item_2_entailed'], ['item_0_relation'], ['item_0_relevance', 'item_0_primary_source'], ['gap_0_importance', 'gap_0_novelty']]);
     expect(estimateOf(result.batches).usd).toBeGreaterThan(0);
-  });
-
-  test('a request of the screening holds at most 50 statements, and at most the tokens of the worker, as the worker sends them', () => {
-    // The limit of the tokens leaves the state of the request under the context that the adapter admits for a question.
-    expect(STATEMENTS_PER_REQUEST).toBe(50);
-    expect(SCREENING_REQUEST_TOKENS).toBe(24_000);
-    const long = 'x'.repeat((SCREENING_REQUEST_TOKENS - 30) * 3);
-    const batches = batchesOf([item('s1', 'citation_entailment', { statement: 'a', passage: long }), item('s2', 'citation_entailment', { statement: 'a', passage: long }), item('s3', 'citation_entailment', { statement: 'a', passage: 'b' })]);
-    expect(batches.map((batch) => batch.groups.map(([one]) => one.id))).toEqual([['s1'], ['s2', 's3']]);
-    expect(batches.filter((batch) => batch.kind === 'citations')).toHaveLength(2);
-  });
-
-  test('a copy does not go in the request that holds the statement from which it is a copy', () => {
-    const statements = Array.from({ length: 49 }, (_, index) => item(`s${index + 1}`, 'citation_entailment', { statement: 'a', passage: 'b' }));
-    const copy = (id: string, source: string): Item => ({ ...item(id, 'citation_entailment', { statement: 'a changed statement', passage: 'b' }), group: 'perturbed_number', source });
-    const batches = batchesOf([...statements, copy('c1', 's1'), copy('c2', 's50')]);
-    // The first request has room for one statement. The copy of `s1` goes in the second request, and the copy of a statement outside the first request fills the first.
-    expect(batches.map((batch) => batch.groups.map(([one]) => one.id))).toEqual([[...statements.map((one) => one.id), 'c2'], ['c1']]);
   });
 
   test('a pair of duplicates that a rule in code decides does not go to the provider', () => {
@@ -374,18 +420,39 @@ describe('the replay tool', () => {
     expect(batches.map((batch) => batch.groups.map(([one]) => one.id))).toEqual([['d2']]);
   });
 
-  test('one request of dependence holds the sources of the answer of the search and each pair of them', async () => {
+  test('one request of dependence holds the sources of the answer and each pair of the answer, in the order of the worker', async () => {
     const sources = Array.from({ length: 10 }, (_, index) => ({ title: `title ${index}`, snippet: `text ${index}` }));
     const dependence: Item = { id: 'x1', decisionType: 'source_dependence', firstTitle: 'title 3', firstSnippet: 'text 3', secondTitle: 'title 8', secondSnippet: 'text 8', label: 'no', label2: 'no' };
     const block: Block = { sources, pair: [3, 8] };
     const state: Seen = { requests: [], questions: [] };
-    const result = await replay(set([dependence]), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', blocks: { x1: block }, fetch: transport(state) });
+    // The pairs of ten sources are (0,1), (0,2), … in that order: 45 pairs.
+    const pairs = pairsOf(10);
+    const position = pairs.findIndex((pair) => pair.first === 3 && pair.second === 8);
+    // The answer of a noul is 0.8 at the position of the pair of the item, and 0.6 at each other position.
+    const result = await replay(set([dependence]), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', blocks: { x1: block }, fetch: transport(state, (id) => (Number(/^pair_(\d+)$/.exec(id)![1]) === position ? 0.8 : 0.6)) });
     expect(result.failures).toEqual([]);
     expect(state.requests).toHaveLength(1);
-    expect((state.requests[0]!.items as { title: string }[]).map((one) => one.title)).toEqual(sources.map((one) => one.title));
-    expect(state.questions[0]).toHaveLength(45);
+    // The adapter sends the pairs of one answer in one request, so the replay sends the request of the worker.
+    expect(result.batches[0]!.pairs).toEqual(pairs);
+    expect(state.questions[0]).toEqual(pairs.map((_, index) => `pair_${index}`));
+    // The state holds each source that a pair of the request names, once, in the order of the first pair that names it.
+    expect(state.requests[0]!.items).toEqual(sources);
+    // The pair of the item is the 29th of the request, and the answer comes from that position.
+    expect(position).toBe(28);
     expect(result.answers.x1).toMatchObject({ choice: 'dependent' });
+    const { dependent } = 'probabilities' in result.answers.x1! ? result.answers.x1.probabilities : { dependent: Number.NaN };
+    expect(dependent).toBe(0.8);
     expect(result.requests).toBe(1);
+  });
+
+  test('a pair of dependence that is not a pair of the sources of its block is a failure that names the item, and the replay sends no request', async () => {
+    const dependence: Item = { id: 'x1', decisionType: 'source_dependence', firstTitle: 'a', firstSnippet: 'b', secondTitle: 'c', secondSnippet: 'd', label: 'no', label2: 'no' };
+    const block: Block = { sources: [{ title: 'a', snippet: 'b' }, { title: 'c', snippet: 'd' }], pair: [1, 1] };
+    const result = await replay(set([dependence]), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', blocks: { x1: block }, fetch: async () => { throw new Error('The replay must send no request.'); } });
+    expect(result.answers).toEqual({});
+    expect(result.requests).toBe(0);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toContain('dependence x1');
   });
 
   test('the gaps of one run go in one request, and each text is cut as the worker cuts it', async () => {
@@ -416,8 +483,9 @@ describe('the replay tool', () => {
   });
 
   test('a request that fails names the items and the replay writes no answer for them', async () => {
-    const items = [item('s1', 'citation_entailment', { statement: 'a', passage: 'b' }), item('s2', 'citation_entailment', { statement: 'a', passage: 'b' })];
-    const result = await replay(set(items), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', fetch: async () => new Response('{}', { status: 500 }) });
+    // The two statements are in one stored request.
+    const items = [item('s1', 'citation_entailment', { statement: 'a', passage: 'b' }), item('s2', 'citation_entailment', { statement: 'a', passage: 'c' })];
+    const result = await replay(set(items), { model: PERPLEXITY_DECIDER, apiKey: 'key-of-the-test', stored, fetch: async () => new Response('{}', { status: 500 }) });
     expect(result.answers).toEqual({});
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]).toContain('citations s1, s2');
@@ -430,7 +498,7 @@ describe('the replay tool', () => {
     const answersDir = mkdtempSync(join(tmpdir(), 'calibration-replay-'));
     const items = [item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })];
     try {
-      const code = await main(argv, { labels: set(items), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', fetch: transport({ requests: [], questions: [] }), log: (line) => lines.push(line), ...io });
+      const code = await main(argv, { labels: set(items), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', stored, fetch: transport({ requests: [], questions: [] }), log: (line) => lines.push(line), ...io });
       return { code, lines, files: existsSync(answersDir) ? [...new Bun.Glob('*.json').scanSync({ cwd: answersDir, onlyFiles: true })] : [] };
     } finally {
       rmSync(answersDir, { recursive: true, force: true });
@@ -448,7 +516,7 @@ describe('the replay tool', () => {
   test('the command writes the file of a pass in the form that the calibrator reads', async () => {
     const answersDir = mkdtempSync(join(tmpdir(), 'calibration-replay-'));
     try {
-      const code = await main(['--pass', '2'], { labels: set([item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })]), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', fetch: transport({ requests: [], questions: [] }), log: () => undefined });
+      const code = await main(['--pass', '2'], { labels: set([item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })]), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', stored, fetch: transport({ requests: [], questions: [] }), log: () => undefined });
       expect(code).toBe(0);
       const file = readAnswers(join(answersDir, `${PERPLEXITY_DECIDER}.pass-2.json`));
       expect(file.pass).toBe(2);
@@ -462,7 +530,7 @@ describe('the replay tool', () => {
   test('the command refuses to write over the file of a pass that is there', async () => {
     const answersDir = mkdtempSync(join(tmpdir(), 'calibration-replay-'));
     try {
-      const io = { labels: set([item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })]), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', log: () => undefined };
+      const io = { labels: set([item('s1', 'citation_entailment', { statement: 'a', passage: 'b' })]), answersDir, apiKey: 'key-of-the-test', date: '2026-12-10', stored, log: () => undefined };
       expect(await main(['--pass', '1'], { ...io, fetch: transport({ requests: [], questions: [] }) })).toBe(0);
       const lines: string[] = [];
       const code = await main(['--pass', '1'], { ...io, fetch: async (): Promise<Response> => { throw new Error('The command must send no request.'); }, log: (line) => lines.push(line) });

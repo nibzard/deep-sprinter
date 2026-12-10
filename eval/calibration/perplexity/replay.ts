@@ -3,14 +3,26 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { JevTransport } from '../../../src/providers/jev/index';
-import { InMemoryProviderAttemptLedger, estimatedTokensOf, type CallContext } from '../../../src/providers/index';
-import { createPerplexityDecisionProvider, MEASURED_PERPLEXITY_CONFIGURATION, PERPLEXITY_DECIDER } from '../../../src/providers/perplexity/index';
+import { InMemoryProviderAttemptLedger, type CallContext } from '../../../src/providers/index';
+import { createPerplexityDecisionProvider, MEASURED_PERPLEXITY_CONFIGURATION, MEASURED_PERPLEXITY_ITEMS_PER_REQUEST, PERPLEXITY_DECIDER } from '../../../src/providers/perplexity/index';
 import type { RateLimiter } from '../../../src/providers/rate-limit';
-import { PROVIDER_LIMITS } from '../../../src/providers/requests';
 import type { DecisionType } from '../../../src/providers/decisions/types';
-import { SCREENING_REQUEST_TOKENS, STATEMENTS_PER_REQUEST } from '../../../src/research/reports/claims';
 import { compact } from '../../../src/worker/decisions';
-import { DIRECTORY, TEXT_OF, isACopy, readBlocks, readLabels, ruleJudgmentOf, type Answer, type Block, type Item, type Labels } from './set';
+import {
+  DIRECTORY,
+  STORED_CITATIONS_FILE,
+  TEXT_OF,
+  isACopy,
+  readBlocks,
+  readLabels,
+  readStoredCitations,
+  ruleJudgmentOf,
+  type Answer,
+  type Block,
+  type Item,
+  type Labels,
+  type StoredCitations,
+} from './set';
 
 /** The decision types that have a rule in the calibration. */
 export const RULED_TYPES: readonly DecisionType[] = Object.freeze([
@@ -30,10 +42,15 @@ export const RULED_TYPES: readonly DecisionType[] = Object.freeze([
 const TOKENS_OF_A_CHARACTER = 0.3;
 /** Characters of the question and of the form of a request, for each item of the state. */
 const CHARS_OF_A_QUESTION = 300;
-/** Sources in one request. The worker sends the sources that one answer of a search found, and an answer holds ten at the most. */
-const SOURCES_PER_REQUEST = 10;
+/**
+ * The items that one request holds: the limits of the adapter of the build. They are the sizes of the requests that gave
+ * the answers of the calibration.
+ */
+const { claims: CLAIMS_PER_REQUEST, sources: SOURCES_PER_REQUEST, dependence: PAIRS_PER_REQUEST } = MEASURED_PERPLEXITY_ITEMS_PER_REQUEST;
 /** The time of one answer, with the wait in the limiter of the rate. */
 const ANSWER_MS = 60_000;
+/** No stored request of the citations. A set without a citation needs none. */
+const NO_STORED: StoredCitations = Object.freeze({ version: 1, requests: [], at: {} });
 
 export interface ReplayOptions {
   readonly model: string;
@@ -42,6 +59,8 @@ export interface ReplayOptions {
   readonly types?: readonly DecisionType[];
   /** The sources of the answer of each pair of dependence, by the id of the pair. Without them, the replay reads the file of the set. */
   readonly blocks?: Readonly<Record<string, Block>>;
+  /** The stored requests of the citations. Without them, the replay reads the file of the set for a set that has a citation. */
+  readonly stored?: StoredCitations;
   /** The transport of the requests. A test gives one that answers from the text of the request. */
   readonly fetch?: JevTransport;
   /** The limiter of the rate. A test gives one that waits for no request. */
@@ -66,11 +85,21 @@ export interface ReplayResult {
  * and its primary origin), one gap gives two ratings, and one answer gives two screenings. The other calls answer one
  * item, or the items of one batch of the worker.
  */
+/** A statement of a report with the passage that it cites, as a request of the citations holds it. */
+interface Statement {
+  readonly statement: string;
+  readonly passage: string;
+}
+
 export interface Batch {
   readonly kind: 'citations' | 'claims' | 'sources' | 'duplicate' | 'dependence' | 'gaps' | 'screen';
   readonly groups: readonly (readonly Item[])[];
   /** The sources of the answer of a request of dependence, with the position of the pair of the set in them. */
   readonly block?: Block;
+  /** The pairs that a request of dependence asks: the part of the pairs of the answer that holds the pair of each group, in the order of the worker. */
+  readonly pairs?: readonly { readonly first: number; readonly second: number }[];
+  /** The statements that a request of the citations holds, as the worker sent them, and the position of each group in them. */
+  readonly body?: { readonly statements: readonly Statement[]; readonly positions: readonly number[] };
   /** The characters of the text that the request holds, with the questions that the worker sends and the replay keeps no answer of. */
   readonly chars: number;
 }
@@ -94,10 +123,16 @@ function groupsOf(items: readonly Item[], keyOf: (item: Item) => string = textOf
   return [...groups.values()];
 }
 
-function batch(kind: Batch['kind'], groups: readonly (readonly Item[])[], block?: Block): Batch {
-  // A request of dependence holds each source of the answer and each pair of them. The replay keeps the answer of one pair.
-  const fillers = block === undefined ? 0 : block.sources.reduce((sum, source) => sum + source.title.length + source.snippet.length, pairsOf(block.sources.length).length * CHARS_OF_A_QUESTION);
-  return { kind, groups, ...(block === undefined ? {} : { block }), chars: groups.flat().reduce((sum, item) => sum + textOf(item).length + CHARS_OF_A_QUESTION, fillers) };
+function batch(kind: Batch['kind'], groups: readonly (readonly Item[])[], more: Pick<Batch, 'block' | 'pairs' | 'body'> = {}): Batch {
+  const { block, pairs = [], body } = more;
+  // The text of the request that no group states: the sources of the answer of a request of dependence, the pairs that it
+  // asks, and the statements of a stored request of the citations that the set does not label.
+  const unlabeled = (body?.statements ?? []).filter((one) => !groups.flat().some((item) => item.statement === one.statement && item.passage === one.passage));
+  const beyond =
+    (block === undefined ? 0 : block.sources.reduce((sum, source) => sum + source.title.length + source.snippet.length, 0)) +
+    pairs.length * CHARS_OF_A_QUESTION +
+    unlabeled.reduce((sum, one) => sum + one.statement.length + one.passage.length + 1 + CHARS_OF_A_QUESTION, 0);
+  return { kind, groups, ...more, chars: groups.flat().reduce((sum, item) => sum + textOf(item).length + CHARS_OF_A_QUESTION, beyond) };
 }
 
 /** Each pair of the positions of `count` sources, in the order of the worker. */
@@ -108,54 +143,74 @@ export function pairsOf(count: number): { first: number; second: number }[] {
 }
 
 /**
- * The requests of the screening of the statements. The rule is that of the worker (`batchesOf` of
- * `src/worker/report-verification.ts`): at most `STATEMENTS_PER_REQUEST` statements, and at most `SCREENING_REQUEST_TOKENS`
- * tokens of statements and passages in the estimate of the adapter. The statements of the set come first, in the order of
- * the set. A copy then goes
- * in the first request that has room and that does not hold the statement from which it is a copy: a model that reads
- * the two together can compare them, and a report holds no such pair.
+ * The place of an item of the citations in the stored requests: the number of the request and the position of the
+ * statement in it. A copy has the place of the statement from which it is a copy. An item with no place stops the replay.
  */
-function citationBatches(items: readonly Item[]): Batch[] {
-  interface Made {
-    readonly groups: Item[][];
-    tokens: number;
+function placeOf(item: Item, stored: StoredCitations): readonly [number, number] {
+  const copy = isACopy(item);
+  const place = stored.at[copy ? (item.source ?? '') : item.id];
+  if (place === undefined) {
+    throw new Error(`The statement "${item.id}"${copy ? `, a copy of "${item.source}"` : ''} has no place in ${STORED_CITATIONS_FILE}. That file states the stored requests of the worker and the place of each statement of the set in them.`);
   }
-  const made: Made[] = [];
-  const tokensOf = (item: Item): number => estimatedTokensOf(item.statement ?? '') + estimatedTokensOf(item.passage ?? '');
-  const hasRoom = (request: Made, item: Item): boolean =>
-    request.groups.length === 0 || (request.groups.length < STATEMENTS_PER_REQUEST && request.tokens + tokensOf(item) <= SCREENING_REQUEST_TOKENS);
-  // A statement goes in the last request, or in a new request when that one has no room for it, as the worker puts it.
-  // A copy goes in the first request that has room and that does not hold its statement.
-  const place = (item: Item, source?: string): void => {
-    const request = source === undefined
-      ? made[made.length - 1]
-      : made.find((candidate) => hasRoom(candidate, item) && !candidate.groups.some(([other]) => other.id === source));
-    if (request === undefined || !hasRoom(request, item)) {
-      made.push({ groups: [[item]], tokens: tokensOf(item) });
-      return;
-    }
-    request.groups.push([item]);
-    request.tokens += tokensOf(item);
-  };
-  const statements = items.filter((item) => !isACopy(item));
-  const copies = items.filter(isACopy);
-  for (const item of statements) place(item);
-  for (const item of copies) place(item, item.source);
-  return made.map((request) => batch('citations', request.groups));
+  const found = stored.requests[place[0]]?.items[place[1]];
+  if (!copy && (found?.statement !== item.statement || found.passage !== item.passage)) {
+    throw new Error(`The statement "${item.id}" is not at its place in ${STORED_CITATIONS_FILE}: the stored request holds another text there.`);
+  }
+  return place;
 }
 
 /**
- * The requests of the replay. Each one is a request of the worker: the largest batch of the statements of a report and of
- * the pairs of a claim, one pair of two statements, each pair of the sources of one answer of a search, the sources of one
- * answer, the gaps of one rating task, and one answer of a pivotal claim.
+ * The requests of the citations, in the stored requests of the worker. Each stored request goes once, as the worker sent
+ * it, and it answers the statements of the set that it holds. A copy goes in a request of its own: the stored request of
+ * the statement from which it is a copy, with the copy in the place of that statement. The other statements of a request
+ * change the answers of the decider, and a report holds no pair of a statement and its copy.
  */
-export function batchesOf(items: readonly Item[], blocks: Readonly<Record<string, Block>> = {}): Batch[] {
+function citationBatches(items: readonly Item[], stored: StoredCitations): Batch[] {
+  // The statements of the set that each stored request holds, in the order of the set.
+  const held: Item[][] = stored.requests.map(() => []);
+  for (const item of items.filter((one) => !isACopy(one))) held[placeOf(item, stored)[0]]!.push(item);
+  const batches: Batch[] = [];
+  for (const [request, found] of held.entries()) {
+    if (found.length > 0) batches.push(batch('citations', found.map((item) => [item]), { body: { statements: stored.requests[request]!.items, positions: found.map((item) => placeOf(item, stored)[1]) } }));
+  }
+  for (const copy of items.filter(isACopy)) {
+    const [request, at] = placeOf(copy, stored);
+    const statements = stored.requests[request]!.items.map((one, index): Statement => (index === at ? { statement: copy.statement!, passage: copy.passage! } : one));
+    batches.push(batch('citations', [[copy]], { body: { statements, positions: [at] } }));
+  }
+  return batches;
+}
+
+/**
+ * The pairs that the request of an item of dependence asks: the part of the pairs of the answer that holds the pair of its
+ * block. The worker sends each pair of the sources of one answer in this order, and the adapter cuts them in parts of
+ * `PAIRS_PER_REQUEST`.
+ */
+function pairsAsking(block: Block): { first: number; second: number }[] {
+  const [left, right] = [Math.min(...block.pair), Math.max(...block.pair)];
+  const all = pairsOf(block.sources.length);
+  const asked = all.findIndex(({ first, second }) => first === left && second === right);
+  const start = asked - (asked % PAIRS_PER_REQUEST);
+  return all.slice(start, start + PAIRS_PER_REQUEST);
+}
+
+/**
+ * The requests of the replay. Each one is a request that the worker sends through the adapter of the build: a stored
+ * request of the citations of a report, ten pairs of a claim of one run, one pair of two statements, the pairs of the
+ * sources of one answer of a search, five sources of one question, the gaps of one rating task, and one answer of a
+ * pivotal claim. No request holds the items of two runs.
+ */
+export function batchesOf(items: readonly Item[], blocks: Readonly<Record<string, Block>> = {}, stored?: StoredCitations): Batch[] {
   const of = (decisionType: DecisionType): Item[] => items.filter((item) => item.decisionType === decisionType);
+  const runOf = (item: Item): string => item.run ?? '';
   const singles = (decisionType: DecisionType, kind: Batch['kind'], size: number): Batch[] =>
     chunks(of(decisionType), size).map((group) => batch(kind, group.map((item) => [item])));
+  // The worker sends the pairs of the relations of one report together. The replay sends ten of one run in a request.
+  const claimsOfRun = new Map<string, Item[]>();
+  for (const item of of('claim_relation')) claimsOfRun.set(runOf(item), [...(claimsOfRun.get(runOf(item)) ?? []), item]);
   const batches: Batch[] = [
-    ...citationBatches(of('citation_entailment')),
-    ...singles('claim_relation', 'claims', PROVIDER_LIMITS.pairsPerJudgment),
+    ...citationBatches(of('citation_entailment'), storedOf(of('citation_entailment'), stored)),
+    ...[...claimsOfRun.values()].flatMap((pairs) => chunks(pairs, CLAIMS_PER_REQUEST).map((part) => batch('claims', part.map((item) => [item])))),
     // A rule in code judges a pair that is not plausible, and the adapter sends no request for it.
     ...singles('duplicate_finding', 'duplicate', 1).filter((request) => ruleJudgmentOf(request.groups[0]![0]!) === undefined),
   ];
@@ -165,7 +220,8 @@ export function batchesOf(items: readonly Item[], blocks: Readonly<Record<string
       { title: item.firstTitle ?? '', snippet: item.firstSnippet ?? '' },
       { title: item.secondTitle ?? '', snippet: item.secondSnippet ?? '' },
     ];
-    batches.push(batch('dependence', [[item]], blocks[item.id] ?? { sources: pair, pair: [0, 1] }));
+    const block = blocks[item.id] ?? { sources: pair, pair: [0, 1] };
+    batches.push(batch('dependence', [[item]], { block, pairs: pairsAsking(block) }));
   }
   // The sources of one question go together: one call reads one question.
   const byQuestion = new Map<string, Item[][]>();
@@ -178,7 +234,6 @@ export function batchesOf(items: readonly Item[], blocks: Readonly<Record<string
   for (const groups of byQuestion.values()) batches.push(...chunks(groups, SOURCES_PER_REQUEST).map((part) => batch('sources', part)));
   // The worker rates the gaps of one rating task in one request, so the gaps of one run go together.
   const gapsOfRun = new Map<string, Item[][]>();
-  const runOf = (item: Item): string => item.run ?? '';
   // Two runs can hold one gap of one question. The two ratings of one gap are the items of one text and one run.
   for (const group of groupsOf([...of('gap_importance'), ...of('expected_novelty')], (item) => `${runOf(item)}\n${textOf(item)}`)) {
     gapsOfRun.set(runOf(group[0]!), [...(gapsOfRun.get(runOf(group[0]!)) ?? []), group]);
@@ -208,12 +263,17 @@ function blocksOf(items: readonly Item[], given?: Readonly<Record<string, Block>
   return given ?? (items.some((item) => item.decisionType === 'source_dependence') ? readBlocks() : {});
 }
 
+/** The stored requests of the citations: those that the caller gives, or the file of the set for a set that has a citation. */
+function storedOf(items: readonly Item[], given?: StoredCitations): StoredCitations {
+  return given ?? (items.length > 0 ? readStoredCitations() : NO_STORED);
+}
+
 /** The replay of one pass. Each item goes to the provider in the request of its batch, and each answer comes back in the form of the file of answers. */
 export async function replay(labels: Labels, options: ReplayOptions): Promise<ReplayResult & { readonly batches: readonly Batch[] }> {
   const { model, apiKey, types, now = Date.now, rateLimiter } = options;
   const wanted = new Set<DecisionType>(types ?? RULED_TYPES);
   const items = labels.items.filter((item) => wanted.has(item.decisionType));
-  const batches = batchesOf(items, blocksOf(items, options.blocks));
+  const batches = batchesOf(items, blocksOf(items, options.blocks), options.stored);
   const answers: Record<string, Answer> = {};
   const failures: string[] = [];
   const times: number[] = [];
@@ -247,14 +307,16 @@ export async function replay(labels: Labels, options: ReplayOptions): Promise<Re
   const first = (group: readonly Item[]): Item => group[0]!;
   const hidden = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replaceAll(apiKey, '[hidden]').slice(0, 300);
 
-  for (const { kind, groups, block } of batches) {
+  for (const { kind, groups, block, pairs, body } of batches) {
     const ids = groups.flat().map((item) => item.id).join(', ');
     try {
       if (kind === 'citations') {
-        const checks = await provider.checkCitations({ citations: groups.map((group) => ({ statement: first(group).statement!, passage: first(group).passage! })) }, context());
+        // The request is the stored request of the report. The answer of an item is at the position of its statement.
+        const { statements, positions } = body!;
+        const checks = await provider.checkCitations({ citations: statements }, context());
         groups.forEach((group, index) => {
-          const check = checks[index];
-          keep(first(group), noulOf(check?.probability, first(group)));
+          const item = first(group);
+          keep(item, noulOf(checks[positions[index]!]?.probability, item));
         });
       } else if (kind === 'claims') {
         const relations = await provider.judgeClaims({ pairs: groups.map((group) => ({ claim: first(group).claim!, passage: first(group).passage! })) }, context());
@@ -268,11 +330,10 @@ export async function replay(labels: Labels, options: ReplayOptions): Promise<Re
       } else if (kind === 'dependence') {
         const item = first(groups[0]!);
         const { sources, pair } = block!;
-        const pairs = pairsOf(sources.length);
         const [left, right] = [Math.min(...pair), Math.max(...pair)];
-        const asked = pairs.findIndex(({ first: a, second: b }) => a === left && b === right);
+        const asked = pairs!.findIndex(({ first: a, second: b }) => a === left && b === right);
         if (asked < 0) throw new Error(`The sources at ${pair.join(' and ')} are not a pair of the block of the item "${item.id}".`);
-        const judgment = (await provider.judgeDependence({ sources, pairs }, context()))[asked];
+        const judgment = (await provider.judgeDependence({ sources, pairs: pairs! }, context()))[asked];
         const probability = need(judgment?.probability, item, 'probability');
         keep(item, { choice: need(judgment.decision.label, item, 'label'), probabilities: { dependent: probability, independent: 1 - probability } });
       } else if (kind === 'sources') {
@@ -338,6 +399,8 @@ export interface CommandIO {
   readonly answersDir: string;
   /** The key of the provider, from the environment of the command. */
   readonly apiKey: string | undefined;
+  /** The stored requests of the citations. Without them, the command reads the file of the set for a set that has a citation. */
+  readonly stored?: StoredCitations;
   /** The date of the file of answers, as `YYYY-MM-DD`. */
   readonly date: string;
   /** The transport of the requests. A test gives one that answers from the text of the request. */
@@ -354,14 +417,15 @@ export async function main(argv: readonly string[], io: CommandIO): Promise<numb
   const pass = Number(option('--pass') ?? (argv.includes('--plan') ? '1' : NaN));
   const model = option('--model') ?? PERPLEXITY_DECIDER;
   const types = option('--types')?.split(',') as DecisionType[] | undefined;
-  const maxUsd = Number(option('--max-usd') ?? '0.05');
+  const maxUsd = Number(option('--max-usd') ?? '0.07');
   if (!Number.isInteger(pass) || pass < 1) {
     log('Usage: bun replay.ts --pass N [--model M] [--types a,b] [--max-usd X] [--plan].');
     return 1;
   }
   const items = io.labels.items.filter((item) => (types ?? RULED_TYPES).includes(item.decisionType));
   const blocks = blocksOf(items);
-  const batches = batchesOf(items, blocks);
+  const stored = storedOf(items.filter((item) => item.decisionType === 'citation_entailment'), io.stored);
+  const batches = batchesOf(items, blocks, stored);
   const estimate = estimateOf(batches);
   const typesSent = RULED_TYPES.filter((decisionType) => items.some((item) => item.decisionType === decisionType));
   // A rule in code judges some pairs of duplicates before the provider, so the replay sends no request for them.
@@ -384,7 +448,7 @@ export async function main(argv: readonly string[], io: CommandIO): Promise<numb
     log(`${target} is in the directory. Give a new number with \`--pass\`.`);
     return 1;
   }
-  const result = await replay(io.labels, { model, apiKey: io.apiKey, types, blocks, fetch: io.fetch });
+  const result = await replay(io.labels, { model, apiKey: io.apiKey, types, blocks, stored, fetch: io.fetch });
   log(summaryOf(result));
   for (const failure of result.failures) log(`FAILED ${failure}`);
   if (result.failures.length > 0) {

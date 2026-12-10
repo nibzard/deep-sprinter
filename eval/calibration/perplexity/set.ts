@@ -1,4 +1,4 @@
-// ABOUTME: The labeled decision set of the Perplexity deciders: the form of an item, of a file of labels, of a file of answers and of the blocks of the pairs of dependence, and the readers.
+// ABOUTME: The labeled decision set of the Perplexity deciders: the form of an item, of a file of labels, of a file of answers, of the blocks of dependence and of the stored requests of the citations, and the readers.
 // ABOUTME: An item is one decision with the text that a hand read and its label. A file of answers holds what one model answered to each item, by id.
 import { z } from 'zod';
 import { existsSync, readFileSync } from 'node:fs';
@@ -10,10 +10,12 @@ import type { DependenceJudgment, DuplicateJudgment } from '../../../src/provide
 export const DIRECTORY = import.meta.dir;
 export const LABELS_FILE = join(DIRECTORY, 'labels.json');
 export const BLOCKS_FILE = join(DIRECTORY, 'dependence-blocks.json');
+/** The file of the requests of the citations that the worker stored for the reports of the set. The replay sends them as the worker sent them. */
+export const STORED_CITATIONS_FILE = join(DIRECTORY, 'citation-batches.json');
 /** The start of the `group` of an item that is a copy of another item with one change in its text. */
 export const PERTURBED = 'perturbed';
 /** The file of answers from which the cutoffs of the build come. A replay of the set writes a file of a pass in `answers`. */
-export const ANSWERS_OF_THE_CALIBRATION = join(DIRECTORY, 'answers', 'pplx-decider-v1.2.pass-1.json');
+export const ANSWERS_OF_THE_CALIBRATION = join(DIRECTORY, 'answers', 'pplx-decider-v1.2.pass-4.json');
 
 const UNIT_FRACTION = z.number().min(0).max(1);
 const NAME = z.string().min(1).max(64);
@@ -101,8 +103,25 @@ export const BlocksSchema = z
   })
   .strict();
 
+/** A statement of a report with the passage that it cites, as a request of the citations holds it. */
+const StoredStatementSchema = z.object({ statement: TEXT, passage: TEXT }).strict();
+
+/**
+ * The requests of the citations that the worker sent for the reports of the set. A statement of the set that is not a copy
+ * has its place in them: `at` states the number of its request and the position of the statement in it. A copy of the set
+ * is not in them: the replay puts it in the place of the statement from which it is a copy.
+ */
+export const StoredCitationsSchema = z
+  .object({
+    version: z.literal(1),
+    requests: z.array(z.object({ items: z.array(StoredStatementSchema) }).strict()),
+    at: z.record(z.string(), z.tuple([z.int().nonnegative(), z.int().nonnegative()])),
+  })
+  .strict();
+
 export type Answer = z.output<typeof AnswerSchema>;
 export type Block = z.output<typeof BlockSchema>;
+export type StoredCitations = z.output<typeof StoredCitationsSchema>;
 export type Item = z.output<typeof ItemSchema>;
 export type Labels = z.output<typeof LabelsSchema>;
 export type AnswersFile = z.output<typeof AnswersFileSchema>;
@@ -155,6 +174,10 @@ export function readAnswers(path: string): AnswersFile {
 
 export function readBlocks(path: string = BLOCKS_FILE): Record<string, Block> {
   return read(BlocksSchema, path).blocks;
+}
+
+export function readStoredCitations(path: string = STORED_CITATIONS_FILE): StoredCitations {
+  return read(StoredCitationsSchema, path);
 }
 
 /** `true` when the item is a copy of another item with one change in its text. */
