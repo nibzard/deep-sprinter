@@ -200,12 +200,20 @@ function need<T>(value: T | undefined, item: Item, member: string): T {
   return value;
 }
 
+/**
+ * The blocks of the pairs of dependence of the items: those that the caller gives, or those of the file. A set with no pair
+ * of dependence needs no file.
+ */
+function blocksOf(items: readonly Item[], given?: Readonly<Record<string, Block>>): Readonly<Record<string, Block>> {
+  return given ?? (items.some((item) => item.decisionType === 'source_dependence') ? readBlocks() : {});
+}
+
 /** The replay of one pass. Each item goes to the provider in the request of its batch, and each answer comes back in the form of the file of answers. */
 export async function replay(labels: Labels, options: ReplayOptions): Promise<ReplayResult & { readonly batches: readonly Batch[] }> {
   const { model, apiKey, types, now = Date.now, rateLimiter } = options;
   const wanted = new Set<DecisionType>(types ?? RULED_TYPES);
-  const blocks = options.blocks ?? readBlocks();
-  const batches = batchesOf(labels.items.filter((item) => wanted.has(item.decisionType)), blocks);
+  const items = labels.items.filter((item) => wanted.has(item.decisionType));
+  const batches = batchesOf(items, blocksOf(items, options.blocks));
   const answers: Record<string, Answer> = {};
   const failures: string[] = [];
   const times: number[] = [];
@@ -352,7 +360,8 @@ export async function main(argv: readonly string[], io: CommandIO): Promise<numb
     return 1;
   }
   const items = io.labels.items.filter((item) => (types ?? RULED_TYPES).includes(item.decisionType));
-  const batches = batchesOf(items, readBlocks());
+  const blocks = blocksOf(items);
+  const batches = batchesOf(items, blocks);
   const estimate = estimateOf(batches);
   const typesSent = RULED_TYPES.filter((decisionType) => items.some((item) => item.decisionType === decisionType));
   // A rule in code judges some pairs of duplicates before the provider, so the replay sends no request for them.
@@ -375,7 +384,7 @@ export async function main(argv: readonly string[], io: CommandIO): Promise<numb
     log(`${target} is in the directory. Give a new number with \`--pass\`.`);
     return 1;
   }
-  const result = await replay(io.labels, { model, apiKey: io.apiKey, types, fetch: io.fetch });
+  const result = await replay(io.labels, { model, apiKey: io.apiKey, types, blocks, fetch: io.fetch });
   log(summaryOf(result));
   for (const failure of result.failures) log(`FAILED ${failure}`);
   if (result.failures.length > 0) {
