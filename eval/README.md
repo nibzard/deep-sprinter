@@ -533,12 +533,13 @@ rule on the stored answers.
 
 ```sh
 bun eval/calibration/perplexity/replay.ts --plan
-bun eval/calibration/perplexity/calibrate.ts answers/pplx-decider-v1.2.pass-1.json
+bun eval/calibration/perplexity/calibrate.ts answers/pplx-decider-v1.2.pass-4.json
 ```
 
-A replay of the set is a paid call. The calibration is not complete. The files of the set are not in
-the repository, because they hold the text of the live runs. The README of the directory states the
-files, the items without an answer, the types without a cutoff and the command of the replay.
+A replay of the set is a paid call. The calibration gives a cutoff for nine types of decision. A run in
+the Fast mode keeps `jev`, because the limit of the rate of the provider makes the research slower. The
+files of the set are not in the repository, because they hold the text of the live runs. The README of
+the directory states the files, the types without a cutoff, the live runs and the command of the replay.
 
 ## The legacy baseline
 
