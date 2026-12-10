@@ -303,6 +303,8 @@ Use the internal `DecisionProvider` for choice, binary judgment and score reques
 
 Calibrate thresholds per model version and decision type. Use research-specific labels and measure relevance recall, unsupported claims accepted, escalation rate and latency. A score from one adapter does not set the threshold for another. Critical numerical claims, disagreements and ambiguous outcomes may need a second check. Batch calls where the selected provider supports it.
 
+**Note 2026-12-10 (the calibration of a decision model).** This build makes two hosted decision adapters: `jev` and `perplexity`. The adapter `perplexity` requests `pplx-decider-v1.2` through the Perplexity Decisions API, with no search of the web. Its cutoffs come from `eval/calibration/perplexity`. That set holds 1,439 labeled decisions of the stored runs, and its files are not in this public repository. Two sessions of a coding agent labeled each item, and no human read the labels. The rule selects the smallest cutoff that meets four conditions: at least 20 certain answers; at least 10 confirmed items of each answer, for a type of two answers; an upper limit of 10 percent on the share of the wrong answers (Wilson, 95 percent); and no costly error near the cutoff. A replay of the set sends each item in the request of the worker. An item that a rule in code decides before the provider gives no row to the rule. The calibration is not complete: the citations have no cutoff, and five types of decision have no answer. Do not select `perplexity` for a live run until the second replay of the set gives the cutoffs. One request of the screening of the citations holds at most 50 statements and 24,000 estimated tokens.
+
 If the decision provider fails, use deterministic filters and the configured research model for bounded fallback on essential judgments. Skip nonessential judgments. Record fallback usage and cost. Never let a model grant new capabilities, override a budget, or directly mutate run state outside validated operations.
 
 ### 5.3 Final report writer
@@ -1025,6 +1027,8 @@ RESEARCH_DEEP_MAX_COST_USD=1.50
 RESEARCH_ACCOUNT_DAILY_MAX_COST_USD=<deployment-selected-limit>
 ```
 
+With `DECISION_PROVIDER=perplexity`, the deployment sets `PERPLEXITY_API_KEY` in the place of `TYPESAFE_API_KEY`. The adapter requests `pplx-decider-v1.2` when `DECISION_MODEL` is not set.
+
 Example overrides for local inference:
 
 ```dotenv
@@ -1037,7 +1041,7 @@ DECISION_BASE_URL=http://127.0.0.1:8002
 DECISION_MODEL=Cloudflare/clef-flash
 ```
 
-Set a separate adapter and model ID for a runtime that serves pplx-decider. The local profile starts without hosted model credentials. Configure a local corpus or fixture retrieval for an offline run.
+The hosted pplx-decider has the adapter `perplexity` (§5.2). Set a separate adapter and model ID for a runtime that serves pplx-decider locally. The local profile starts without hosted model credentials. Configure a local corpus or fixture retrieval for an offline run.
 
 Use the existing Bun/Docker/PostgreSQL development setup where possible. Document how to start the API and worker without the web client and how to start all three together. Run database migrations explicitly before launching workers. Provide a deterministic fixture-provider mode for API and web client integration tests. Label fixture mode in development and disable it in production. Extend the existing OpenAPI, typecheck, unit, integration and evaluation commands rather than replacing them.
 
@@ -1050,7 +1054,7 @@ Use the existing Bun/Docker/PostgreSQL development setup where possible. Documen
 | Architecture | Domain modules for runs, evidence and reports in one TypeScript backend |
 | Public interface | Reuse the Bun HTTP adapter and publish the versioned OpenAPI and event contracts. Next.js is the first client. |
 | Research model | Hosted Qwen 3.8 27B by default. Support self-hosted generation behind the same interface. |
-| Decision engine | Jev by default. Compare local pplx-decider and Clef with Jev on labeled evidence. |
+| Decision engine | Jev by default. `perplexity` is the hosted adapter of `pplx-decider-v1.2`, and its calibration is not complete (§5.2). Compare local pplx-decider and Clef with Jev on labeled evidence. |
 | Retrieval | Parallel default, Exa complementary, Steel/direct-fetch optional gated fallback; benchmark quality, latency and current pricing |
 | Final writer | Reuse the configured research model (`default`) by default. `sota` uses the deployment's configured frontier writer. |
 | Durability | Absurd + PostgreSQL with lease-based budgets, persisted wakeup cursors and bounded coordinator replay; validate via pre-M1 crash and throughput spikes |

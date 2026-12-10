@@ -219,7 +219,7 @@ request.
   causes a check or the loss of a mark, and no false statement in a report.
 
 The table of the citations on the 133 confirmed statements of the first pass: 64 that the two hands label `entailed`
-(clear), 68 with one hand `minor`, and one `not_entailed`.
+(clear), 68 that at least one hand labels `minor`, and one `not_entailed`.
 
 | Cutoff | Certain | Wrong | Certain on the 64 clear | Certain on the 68 with `minor` |
 |---|---|---|---|---|

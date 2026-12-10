@@ -522,6 +522,24 @@ the prefix of the resources of Looper. `--port N` is the port of the API. The se
 Bun and a PostgreSQL server, as the replay does. `tests/test_bench_service.py` runs a batch
 against this service.
 
+## The calibration of a decision model
+
+`calibration/perplexity` holds the calibration of the decision adapter `perplexity`: a set of 1,439
+labeled decisions of the stored runs, two agent hands for each label, the rule that selects a cutoff
+for each type of decision, and the tool that replays the set through the adapter of the build, in the
+requests of the worker. `MEASURED_PERPLEXITY_CALIBRATION` in `src/providers/perplexity/contract.ts`
+holds the cutoffs, and `tests/calibration.perplexity.test.ts` keeps them equal to the output of the
+rule on the stored answers.
+
+```sh
+bun eval/calibration/perplexity/replay.ts --plan
+bun eval/calibration/perplexity/calibrate.ts answers/pplx-decider-v1.2.pass-1.json
+```
+
+A replay of the set is a paid call. The calibration is not complete. The files of the set are not in
+the repository, because they hold the text of the live runs. The README of the directory states the
+files, the items without an answer, the types without a cutoff and the command of the replay.
+
 ## The legacy baseline
 
 The legacy baseline is the upstream harness in its own checkout at the pinned revision.
