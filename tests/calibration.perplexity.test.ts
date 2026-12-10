@@ -248,10 +248,10 @@ const HAS_THE_SET = existsSync(LABELS_FILE);
 const HAS_THE_BLOCKS = existsSync(BLOCKS_FILE);
 
 describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => {
-  const labels = readLabels();
-  const answers = readAnswers(ANSWERS_OF_THE_CALIBRATION);
-
+  // Bun runs the body of a block that it skips, so each test reads the files. A read in the body would stop the command.
   test('the set has unique ids and the text of the type of each item, and the file of the answers is valid', () => {
+    const labels = readLabels();
+    const answers = readAnswers(ANSWERS_OF_THE_CALIBRATION);
     expect(new Set(labels.items.map((item) => item.id)).size).toBe(labels.items.length);
     expect(answers.model).toBe(PERPLEXITY_DECIDER);
     expect(answers.provider).toBe('perplexity');
@@ -262,12 +262,13 @@ describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => 
 
   test('the file of the answers holds an answer for each confirmed item that the calibration reads, and it states the items without an answer', () => {
     // The hands labeled these confirmed items after the first pass, and a rule in code decides some pairs of duplicates before the provider. The README states the count. A replay of the set gives them an answer.
-    const { tallies } = assemble(labels, answers);
+    const { tallies } = assemble(readLabels(), readAnswers(ANSWERS_OF_THE_CALIBRATION));
     const unanswered = Object.values(tallies).reduce((sum, tally) => sum + (tally?.unanswered ?? 0), 0);
     expect(unanswered).toBe(UNANSWERED_CONFIRMED_ITEMS);
   });
 
   test('each pair of dependence has the sources of the answer of its search, and they hold the pair', () => {
+    const labels = readLabels();
     const blocks = readBlocks();
     for (const item of labels.items.filter((one) => one.decisionType === 'source_dependence')) {
       const block = blocks[item.id];
@@ -281,7 +282,7 @@ describe.skipIf(!HAS_THE_SET)('the set and the calibration of the build', () => 
   });
 
   test('the calibration of the build is the output of the rule on the stored answers', () => {
-    const { calibration } = calibrate(labels, answers);
+    const { calibration } = calibrate(readLabels(), readAnswers(ANSWERS_OF_THE_CALIBRATION));
     expect(calibration).toEqual(MEASURED_PERPLEXITY_CALIBRATION);
     const stored = JSON.parse(readFileSync(join(LABELS_FILE, '..', `${PERPLEXITY_DECIDER}.json`), 'utf8')) as unknown;
     expect(stored).toEqual(MEASURED_PERPLEXITY_CALIBRATION);
