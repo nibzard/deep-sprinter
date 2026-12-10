@@ -52,6 +52,24 @@ export type JevConfiguration = z.output<typeof JevConfigurationSchema>;
 export type JevPrices = JevConfiguration['prices'];
 
 /**
+ * The most items that the adapter sends in one request, by the method that sends several items of one kind. The answers
+ * of a decision model change with the number of the items that share a request, so the cutoffs of a calibration hold for
+ * the size of the requests that gave its answers. A method without a limit sends each item of its batch in one request.
+ */
+export const SystemOneItemsPerRequestSchema = z.strictObject({
+  /** The pairs of a claim and a passage that `judgeClaims` sends. */
+  claims: AT_LEAST_ONE.optional(),
+  /** The statements with their passages that `checkCitations` sends. */
+  citations: AT_LEAST_ONE.optional(),
+  /** The sources that `judgeSources` sends. */
+  sources: AT_LEAST_ONE.optional(),
+  /** The pairs that `judgeDependence` sends. Each request holds the sources of its pairs. */
+  dependence: AT_LEAST_ONE.optional(),
+});
+
+export type SystemOneItemsPerRequest = z.output<typeof SystemOneItemsPerRequestSchema>;
+
+/**
  * The configuration that the measurement of T004 stated on 2026-11-27: the endpoint of the System One protocol, the
  * alias `jev-latest`, and the price of a million tokens. T004 sent no versioned name. The live smoke of T034 sent
  * `jev-1.14.0` once on 2026-11-29: the provider accepted it and stated it as the model of the answer, and it answered

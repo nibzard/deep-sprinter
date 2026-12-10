@@ -9,10 +9,12 @@ import {
   MEASURED_JEV_CALIBRATION,
   MEASURED_PERPLEXITY_CALIBRATION,
   MEASURED_PERPLEXITY_CONFIGURATION,
+  MEASURED_PERPLEXITY_ITEMS_PER_REQUEST,
   PERPLEXITY_DECIDER,
   PERPLEXITY_MODELS,
   PERPLEXITY_PROVIDER,
   PERPLEXITY_RATE,
+  PROVIDER_LIMITS,
   ProviderError,
   createPerplexityDecisionProvider,
   createRateLimiter,
@@ -102,6 +104,22 @@ async function errorOf(work: () => Promise<unknown>): Promise<ProviderError> {
   }
   throw new Error('The call did not throw.');
 }
+
+/** An answer to each question of a request: `no` 0.1 to a noul, and `supports` 0.9 to a choice. */
+function generic(seen: Seen): Response {
+  const questions = seen.body.questions as Record<string, { readonly type: string }>;
+  const answers = Object.fromEntries(
+    Object.entries(questions).map(([id, question]) => [id, question.type === 'noul' ? { type: 'noul', noul: 0.1 } : { type: 'choice', choice: 'supports', probabilities: { supports: 0.9, contradicts: 0.05, insufficient: 0.05 } }]),
+  );
+  return new Response(JSON.stringify({ model: PERPLEXITY_DECIDER, answers, usage: { input_tokens: 100 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+const claims = (count: number) => Array.from({ length: count }, (_, index) => ({ claim: `Claim ${index}.`, passage: `Passage ${index}.` }));
+const citations = (count: number) => Array.from({ length: count }, (_, index) => ({ statement: `Statement ${index}.`, passage: `Passage ${index}.` }));
+const sources = (count: number) => Array.from({ length: count }, (_, index) => ({ title: `Title ${index}`, snippet: `Snippet ${index}.` }));
+
+/** Each pair of the positions of `count` sources, with the lower number first. */
+const pairsOf = (count: number): { first: number; second: number }[] => Array.from({ length: count }, (_, first) => Array.from({ length: count - first - 1 }, (_, at) => ({ first, second: first + at + 1 }))).flat();
 
 /** The state and the questions of a recorded request, in the form that the adapter sends them. */
 function recorded(name: string): { readonly state: unknown; readonly questions: Record<string, unknown> } {
@@ -257,6 +275,38 @@ describe('the Perplexity decision adapter', () => {
       expect(error.message).toContain(part);
     }
     expect(stub.seen).toEqual([]);
+  });
+
+  test('without a limit from its caller, the adapter sends at most 10 claims, 20 citations and 5 sources in one request, and the pairs of dependence of one call in one request', async () => {
+    expect(MEASURED_PERPLEXITY_ITEMS_PER_REQUEST).toEqual({ claims: 10, citations: 20, sources: 5, dependence: 50 });
+    // The limit of the dependence is the size of the request of the worker, so the adapter does not cut that request.
+    expect(MEASURED_PERPLEXITY_ITEMS_PER_REQUEST.dependence).toBe(PROVIDER_LIMITS.pairsPerJudgment);
+    const stub = stubDecisions(generic);
+    const ledger = new InMemoryProviderAttemptLedger();
+    const provider = createPerplexityDecisionProvider({ apiKey: KEY, ledger, now: Date.now, rateLimiter: createRateLimiter(1_000_000, 1_000), fetch: (endpoint, init) => fetch(stubUrl(endpoint), init) });
+    // The number of questions of each request that one call sends, in their order.
+    const questionsOf = async (call: () => Promise<unknown>): Promise<number[]> => {
+      const before = stub.seen.length;
+      await call();
+      return stub.seen.slice(before).map((request) => Object.keys(request.body.questions as object).length);
+    };
+    expect(await questionsOf(() => provider.judgeClaims({ pairs: claims(23) }, context()))).toEqual([10, 10, 3]);
+    // A source has two questions.
+    expect(await questionsOf(() => provider.judgeSources({ question: 'cost of Jev 1.14', sources: sources(11) }, context()))).toEqual([10, 10, 2]);
+    expect(await questionsOf(() => provider.checkCitations({ citations: citations(41) }, context()))).toEqual([20, 20, 1]);
+    expect(await questionsOf(() => provider.judgeDependence({ sources: sources(8), pairs: pairsOf(8).slice(0, 21) }, context()))).toEqual([21]);
+    expect(await ledger.listAttempts(RUN_ID)).toHaveLength(10);
+  });
+
+  test('a limit from the caller replaces the measured limits as a whole', async () => {
+    const stub = stubDecisions(generic);
+    const provider = createPerplexityDecisionProvider({ apiKey: KEY, ledger: new InMemoryProviderAttemptLedger(), now: Date.now, rateLimiter: createRateLimiter(1_000_000, 1_000), fetch: (endpoint, init) => fetch(stubUrl(endpoint), init), itemsPerRequest: { claims: 2 } });
+    await provider.judgeClaims({ pairs: claims(5) }, context());
+    expect(stub.seen.map((request) => Object.keys(request.body.questions as object).length)).toEqual([2, 2, 1]);
+    // The value states no limit of the citations, so the adapter sends each citation of the batch in one request.
+    stub.seen.length = 0;
+    await provider.checkCitations({ citations: citations(21) }, context());
+    expect(stub.seen).toHaveLength(1);
   });
 
   test('the adapter needs the key of the provider', () => {

@@ -48,6 +48,7 @@ import {
   JevConfigurationSchema,
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
+  SystemOneItemsPerRequestSchema,
   checkedCalibrationOf,
   costOf,
   operationOf,
@@ -56,6 +57,7 @@ import {
   thresholdOf,
   tokensOf,
   type JevConfiguration,
+  type SystemOneItemsPerRequest,
 } from './contract';
 import { failureTextOf, readEnvelope } from './http';
 import {
@@ -91,12 +93,14 @@ export {
   JevConfigurationSchema,
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
+  SystemOneItemsPerRequestSchema,
   UNCALIBRATED_JEV_THRESHOLDS,
   estimatedTokensOf,
   jevCalibrationOf,
   selectedJevModel,
   thresholdOf,
   type JevConfiguration,
+  type SystemOneItemsPerRequest,
 } from './contract';
 export type { JevAnswer, JevQuestion, JevQuestionEntry } from './protocol';
 
@@ -133,6 +137,24 @@ export interface SystemOneOptions {
    * identifier in its error. Without it, the adapter reads `x-typesafe-request-id`, the header of Jev.
    */
   readonly requestIdHeader?: string;
+  /**
+   * The most items that a method sends in one request, by method. Without it, a method sends each item of its batch in
+   * one request. The parts of a batch go at one time, so a batch adds one round trip. A part that fails makes the batch
+   * fail.
+   */
+  readonly itemsPerRequest?: SystemOneItemsPerRequest;
+}
+
+/**
+ * Sends `items` in requests of at most `size` items, all at one time, and gives the result of each item in the order of
+ * `items`. `judge` makes the request of one part and the result of each of its items. Without a limit, one request.
+ */
+async function byParts<T, R>(items: readonly T[], size: number | undefined, judge: (part: readonly T[]) => Promise<readonly R[]>): Promise<R[]> {
+  const part = size ?? items.length;
+  const parts: (readonly T[])[] = [];
+  for (let at = 0; at < items.length; at += part) parts.push(items.slice(at, at + part));
+  const judged = await Promise.all(parts.map(judge));
+  return judged.flat();
 }
 
 /** A request in the System One protocol: the state that each question refers to, and the questions. */
@@ -235,7 +257,7 @@ export function createJevDecisionProvider(options: JevOptions): JevDecisionProvi
  * `provider` is the name of the adapter for the attempt ledger, for errors and for the calibration, and `label` names
  * the adapter in a message. When `keyRequired` is `false`, a provider without `apiKey` sends no header `authorization`.
  * Without a configuration and a calibration, the adapter uses those of the measurement of Jev, so an adapter of another
- * name must state both.
+ * name must state both. Without `itemsPerRequest`, each method sends the items of its batch in one request.
  */
 export function createSystemOneDecisionProvider<P extends string>(
   provider: P,
@@ -266,6 +288,17 @@ export function createSystemOneDecisionProvider<P extends string>(
     });
   }
   const configuration = checked.data;
+  const limits = safeParseContract(SystemOneItemsPerRequestSchema, options.itemsPerRequest ?? {});
+  if (!limits.success) {
+    throw new ProviderError('adapter_error', {
+      ...CONFIGURE_SITE,
+      detail: 'options.itemsPerRequest',
+      message: `The limits of the items of a request of the ${label} adapter are not valid: ${limits.error.message}`,
+      sent: false,
+      cause: limits.error,
+    });
+  }
+  const itemsPerRequest = limits.data;
   const calibration = checkedCalibrationOf(options.calibration ?? MEASURED_JEV_CALIBRATION, configuration, CONFIGURE_SITE, PROVIDER, label);
   const apiKey = key.data;
   const { prices } = configuration;
@@ -487,10 +520,13 @@ export function createSystemOneDecisionProvider<P extends string>(
     async judgeSources(input, context): Promise<readonly SourceJudgment[]> {
       const site = siteOf('judge_sources');
       const parsed = parseDecisionInput(SourceBatchInputSchema, input, site, 'judgeSources');
-      const request = sourcesRequest(parsed.question, parsed.sources);
-      const answers = await ask(request, context, site, 'judge');
-      const threshold = thresholdsFor(request, answers);
-      return deepFreeze(parsed.sources.map((_, index) => byProvider(answers.model, sourceOf(answers, `item_${index}_`, threshold))));
+      const judged = await byParts(parsed.sources, itemsPerRequest.sources, async (part) => {
+        const request = sourcesRequest(parsed.question, part);
+        const answers = await ask(request, context, site, 'judge');
+        const threshold = thresholdsFor(request, answers);
+        return part.map((_, index) => byProvider(answers.model, sourceOf(answers, `item_${index}_`, threshold)));
+      });
+      return deepFreeze(judged);
     },
 
     async judgeClaim(input, context): Promise<ClaimRelation> {
@@ -504,10 +540,13 @@ export function createSystemOneDecisionProvider<P extends string>(
     async judgeClaims(input, context): Promise<readonly ClaimRelation[]> {
       const site = siteOf('judge_claims');
       const parsed = parseDecisionInput(ClaimBatchInputSchema, input, site, 'judgeClaims');
-      const request = claimsRequest(parsed.pairs);
-      const answers = await ask(request, context, site, 'judge');
-      const threshold = thresholdsFor(request, answers);
-      return deepFreeze(parsed.pairs.map((_, index) => byProvider(answers.model, { relation: relationOf(answers, `item_${index}_relation`, threshold) })));
+      const judged = await byParts(parsed.pairs, itemsPerRequest.claims, async (part) => {
+        const request = claimsRequest(part);
+        const answers = await ask(request, context, site, 'judge');
+        const threshold = thresholdsFor(request, answers);
+        return part.map((_, index) => byProvider(answers.model, { relation: relationOf(answers, `item_${index}_relation`, threshold) }));
+      });
+      return deepFreeze(judged);
     },
 
     async judgeDuplicate(input, context): Promise<DuplicateJudgment> {
@@ -533,9 +572,13 @@ export function createSystemOneDecisionProvider<P extends string>(
       const screened = parsed.pairs.map((pair) => dependenceByScreen(parsed.sources[pair.first]!, parsed.sources[pair.second]!));
       const asked = parsed.pairs.filter((_, index) => screened[index] === undefined);
       if (asked.length === 0) return deepFreeze(screened.filter((judgment): judgment is DependenceJudgment => judgment !== undefined));
-      const request = dependenceRequest(parsed.sources, asked);
-      const answers = await ask(request, context, site, 'judge');
-      const threshold = thresholdsFor(request, answers);
+      const judged = await byParts(asked, itemsPerRequest.dependence, async (part) => {
+        const request = dependenceRequest(parsed.sources, part);
+        const answers = await ask(request, context, site, 'judge');
+        const threshold = thresholdsFor(request, answers);
+        return part.map((_, index): DependenceJudgment => byProvider(answers.model, { ...dependenceOf(answers, `pair_${index}`, threshold), screen: 'decision_provider' }));
+      });
+      // `position` is the number of each pair that the provider judged, in the order of the pairs.
       let position = 0;
       return deepFreeze(
         parsed.pairs.map((_, index): DependenceJudgment => {
@@ -543,7 +586,7 @@ export function createSystemOneDecisionProvider<P extends string>(
           if (judgment !== undefined) return judgment;
           const askedAt = position;
           position += 1;
-          return byProvider(answers.model, { ...dependenceOf(answers, `pair_${askedAt}`, threshold), screen: 'decision_provider' });
+          return judged[askedAt]!;
         }),
       );
     },
@@ -592,10 +635,13 @@ export function createSystemOneDecisionProvider<P extends string>(
     async checkCitations(input, context): Promise<readonly CitationCheck[]> {
       const site = siteOf('check_citations');
       const parsed = parseDecisionInput(CitationBatchInputSchema, input, site, 'checkCitations');
-      const request = citationsRequest(parsed.citations);
-      const answers = await ask(request, context, site, 'judge');
-      const threshold = thresholdsFor(request, answers);
-      return deepFreeze(parsed.citations.map((_, index) => byProvider(answers.model, citationOf(answers, `item_${index}_entailed`, threshold))));
+      const judged = await byParts(parsed.citations, itemsPerRequest.citations, async (part) => {
+        const request = citationsRequest(part);
+        const answers = await ask(request, context, site, 'judge');
+        const threshold = thresholdsFor(request, answers);
+        return part.map((_, index) => byProvider(answers.model, citationOf(answers, `item_${index}_entailed`, threshold)));
+      });
+      return deepFreeze(judged);
     },
   };
 

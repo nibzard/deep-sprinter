@@ -97,6 +97,7 @@ import {
   type ScoreInput,
   type SearchResult,
   type SourceInput,
+  type SystemOneItemsPerRequest,
   type TokenUsage,
 } from '../src/providers/index';
 import { costOf, operationOf, outputTokensOf, reservationOf, thresholdOf, tokensOf, type JevPrices } from '../src/providers/jev/contract';
@@ -552,6 +553,7 @@ function jev(
     readonly now?: () => number;
     readonly ledger?: ProviderAttemptLedger;
     readonly fetch?: (endpoint: string, init: RequestInit) => Promise<Response>;
+    readonly itemsPerRequest?: SystemOneItemsPerRequest;
   } = {},
 ): Built {
   const ledger = options.ledger ?? new InMemoryProviderAttemptLedger();
@@ -562,6 +564,7 @@ function jev(
     now: options.now ?? ((): number => NOW_MS),
     ...(options.calibration === undefined ? {} : { calibration: options.calibration }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.itemsPerRequest === undefined ? {} : { itemsPerRequest: options.itemsPerRequest }),
   });
   return { provider, ledger };
 }
@@ -881,6 +884,29 @@ describe('configuration', () => {
       expect([classOf(error), error.provider, error.operation]).toEqual([['adapter_error', false, false, 'options.configuration'], PROVIDER, 'configure']);
       expect(error.message).toContain('The configuration of the Jev adapter is not valid');
     }
+  });
+
+  test('a limit of the items of a request with a defect gives adapter_error before any call', () => {
+    const defects: unknown[] = [
+      { claims: 0 },
+      { claims: 1.5 },
+      { citations: -1 },
+      { sources: 'ten' },
+      { dependence: null },
+      // The methods that send one item need no limit.
+      { gaps: 2 },
+      { claims: 2, retries: 2 },
+      [],
+      'ten',
+      10,
+      false,
+    ];
+    for (const defect of defects) {
+      const error = thrownBy(() => createJevDecisionProvider({ apiKey: API_KEY, itemsPerRequest: defect as SystemOneItemsPerRequest }));
+      expect([classOf(error), error.provider, error.operation]).toEqual([['adapter_error', false, false, 'options.itemsPerRequest'], PROVIDER, 'configure']);
+      expect(error.message).toContain('The limits of the items of a request of the Jev adapter are not valid');
+    }
+    expect(sent).toHaveLength(0);
   });
 
   test('a configuration or a calibration of another type gives adapter_error, and only an absent one gives the measured value', () => {
@@ -1394,6 +1420,109 @@ describe('batching', () => {
       { label: 'not_entailed', score: 0.99 },
     ]);
     expect([citations[0]?.probability, citations[2]?.probability, isFrozenDeep(citations)]).toEqual([0.98, 0.01, true]);
+  });
+
+  test('a limit of the items of a request cuts a batch into requests of at most that many items, and the results stay in the order of the input', async () => {
+    const ledger = new InMemoryProviderAttemptLedger();
+    const limits = { claims: 2, citations: 2, sources: 1, dependence: 2 };
+    /** The requests that the clients got. The parts of a batch go together, so the order of their arrival is not fixed. */
+    const got: { readonly items: readonly Record<string, string>[]; readonly questions: readonly string[] }[] = [];
+    /** A client that answers each request from the items of its state and from its questions. */
+    const client =
+      (answerOf: (items: readonly Record<string, string>[], questions: Record<string, { readonly instructions: string }>) => Record<string, unknown>) =>
+      async (_endpoint: string, init: RequestInit): Promise<Response> => {
+        const { state, questions } = JSON.parse(String(init.body)) as { state: { items: readonly Record<string, string>[] }; questions: Record<string, { readonly instructions: string }> };
+        got.push({ items: state.items, questions: Object.keys(questions) });
+        return new Response(JSON.stringify(envelope(answerOf(state.items, questions))), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    const numberOf = (text: string | undefined): number => Number(/(\d+)/.exec(text ?? '')![1]);
+    /** One line by request: the texts of its items and the number of its questions. The lines are in the order of their texts. */
+    const linesSoFar = (): string[] => got.splice(0).map(({ items, questions }) => `${items.map((item) => Object.values(item).join(' ')).join(' & ')}: ${questions.length}`).sort();
+    const line = (items: readonly Record<string, string>[], questions: number): string => `${items.map((item) => Object.values(item).join(' ')).join(' & ')}: ${questions}`;
+    const build = (answerOf: Parameters<typeof client>[0]): JevDecisionProvider => jev({ itemsPerRequest: limits, ledger, fetch: client(answerOf) }).provider;
+
+    const relationsOf = ['supports', 'contradicts', 'insufficient', 'supports', 'contradicts'];
+    const pairs = Array.from({ length: 5 }, (_, index) => ({ claim: `Claim ${index}.`, passage: `Passage ${index}.` }));
+    // The answer states the relation at the position of the claim of its item.
+    const relations = await build((items) => Object.fromEntries(items.map((item, index) => [`item_${index}_relation`, choice(relationsOf[numberOf(item.claim)]!, RELATION_PROBABILITIES, 0.96)]))).judgeClaims({ pairs }, context());
+    expect(relations.map((one) => one.relation.decision.label)).toEqual(relationsOf);
+    expect(linesSoFar()).toEqual([pairs.slice(0, 2), pairs.slice(2, 4), pairs.slice(4)].map((part) => line(part, part.length)));
+
+    const many = Array.from({ length: 3 }, (_, index) => ({ title: `Title ${index}`, snippet: `Snippet ${index}.` }));
+    // The answers state the position of the title of their item, over a hundred.
+    const sources = await build((items) =>
+      Object.fromEntries(items.flatMap((item, index) => [
+        [`item_${index}_relevance`, noul((numberOf(item.title) + 1) / 100)],
+        [`item_${index}_primary_source`, noul((numberOf(item.title) + 2) / 100)],
+      ])),
+    ).judgeSources({ question: SOURCE.question, sources: many }, context());
+    expect(sources.map((one) => [one.relevance.probability, one.primarySource.probability])).toEqual([
+      [0.01, 0.02],
+      [0.02, 0.03],
+      [0.03, 0.04],
+    ]);
+    expect(linesSoFar()).toEqual(many.map((one) => line([one], 2)));
+
+    const citations: CitationInput[] = Array.from({ length: 5 }, (_, index) => ({ statement: `Statement ${index}.`, passage: `Passage ${index}.` }));
+    const checks = await build((items) => Object.fromEntries(items.map((item, index) => [`item_${index}_entailed`, noul((numberOf(item.statement) + 1) / 100)]))).checkCitations({ citations }, context());
+    expect(checks.map((check) => check.probability)).toEqual([0.01, 0.02, 0.03, 0.04, 0.05]);
+    expect(linesSoFar()).toEqual([citations.slice(0, 2), citations.slice(2, 4), citations.slice(4)].map((part) => line(part, part.length)));
+
+    // The third pair is a copy, so the comparison of the texts decides it. The limit cuts the three other pairs into two requests, and each request holds the sources of its pairs.
+    // Each question names two items of the state. The answer states the number of each of their sources: the first over ten, and the second over a hundred.
+    const positionOf = (title: string | undefined): number => DEPENDENCE_SOURCES.findIndex((one) => one.title === title);
+    const dependence = await build((items, questions) =>
+      Object.fromEntries(
+        Object.entries(questions).map(([id, question]) => {
+          const [, first, second] = /state\.items\[(\d+)\].*state\.items\[(\d+)\]/.exec(question.instructions)!;
+          return [id, noul((positionOf(items[Number(first)]!.title) + 1) / 10 + (positionOf(items[Number(second)]!.title) + 1) / 100)];
+        }),
+      ),
+    ).judgeDependence({ sources: DEPENDENCE_SOURCES, pairs: DEPENDENCE_PAIRS }, context());
+    expect(dependence.map((one) => one.screen)).toEqual(['decision_provider', 'decision_provider', 'exact_text', 'decision_provider']);
+    [0.24, 0.12, 0.14].forEach((expected, index) => expect(dependence.filter((one) => one.screen === 'decision_provider')[index]!.probability).toBeCloseTo(expected, 10));
+    expect(linesSoFar()).toEqual([line([RELEASE, COPY], 1), line([REPORT, COPY, RELEASE], 2)]);
+
+    // Each request is one attempt of the ledger.
+    const attempts = await ledger.listAttempts(RUN_ID);
+    expect(attempts.map((attempt) => attempt.status).sort()).toEqual(Array.from({ length: 11 }, () => 'succeeded'));
+    expect(attempts.every((attempt) => attempt.reservation.requests === 1)).toBe(true);
+  });
+
+  test('the parts of a batch go together, so a batch adds one round trip', async () => {
+    let arrived = 0;
+    let release = (): void => undefined;
+    const allArrived = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { provider } = jev({
+      itemsPerRequest: { citations: 2 },
+      // The client answers when the three parts of the batch are there. A client that gets one part at a time never answers.
+      fetch: async (_endpoint, init) => {
+        arrived += 1;
+        if (arrived === 3) release();
+        await allArrived;
+        const { questions } = JSON.parse(String(init.body)) as { questions: Record<string, unknown> };
+        return new Response(JSON.stringify(envelope(Object.fromEntries(Object.keys(questions).map((id) => [id, noul(0.9)])))), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const citations = Array.from({ length: 5 }, (_, index) => ({ statement: `Statement ${index}.`, passage: `Passage ${index}.` }));
+    const checks = await Promise.race([
+      provider.checkCitations({ citations }, context()),
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('The adapter sent one part at a time.')), 2_000)),
+    ]);
+    expect(checks.map((check) => check.probability)).toEqual([0.9, 0.9, 0.9, 0.9, 0.9]);
+  });
+
+  test('a part that fails makes the batch fail, and the ledger keeps one attempt for each part', async () => {
+    const { provider, ledger } = jev({ itemsPerRequest: { citations: 2 } });
+    // The parts go together, so the answer of 503 goes to one part of the three.
+    answers(envelope({ item_0_entailed: noul(0.9), item_1_entailed: noul(0.9) }), envelope({ item_0_entailed: noul(0.9), item_1_entailed: noul(0.9) }));
+    unavailable();
+    const citations = Array.from({ length: 5 }, (_, index) => ({ statement: `Statement ${index}.`, passage: `Passage ${index}.` }));
+    const error = await rejectionOf(() => provider.checkCitations({ citations }, context()));
+    expect([error.code, sent.length]).toEqual(['provider_unavailable', 3]);
+    expect((await ledger.listAttempts(RUN_ID)).map((attempt) => attempt.status).sort()).toEqual(['failed', 'succeeded', 'succeeded']);
   });
 
   test('ask sends questions of the three types in one request, and the attempt has the operation of the first question', async () => {

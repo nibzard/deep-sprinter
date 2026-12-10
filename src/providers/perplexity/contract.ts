@@ -1,7 +1,8 @@
 // ABOUTME: The contract of the Perplexity decision adapter (spec.md §15): the model that the build knows, its price, the limit of its rate and its calibration.
 // ABOUTME: The cutoffs of the calibration come from the labeled decision set in `eval/calibration/perplexity`, and they apply only to the model version that gave its answers.
 import type { CalibrationSettings } from '../../research/runs/index';
-import { selectedJevModel, type JevConfiguration } from '../jev/contract';
+import { selectedJevModel, type JevConfiguration, type SystemOneItemsPerRequest } from '../jev/contract';
+import { PROVIDER_LIMITS } from '../requests';
 
 /** The name of the adapter for the attempt ledger, for errors and for the calibration. It is also the `DECISION_PROVIDER` of spec.md §15. */
 export const PERPLEXITY_PROVIDER = 'perplexity';
@@ -49,6 +50,15 @@ export const MEASURED_PERPLEXITY_CONFIGURATION: JevConfiguration = Object.freeze
  * a request of one second of the process into the next second of the provider.
  */
 export const PERPLEXITY_RATE: Readonly<{ readonly limit: number; readonly windowMs: number }> = Object.freeze({ limit: 10, windowMs: 1_100 });
+
+/**
+ * The most items that the adapter sends in one request, by method. The cutoffs of a calibration hold for the sizes of
+ * the requests that gave its answers, because the answers of the decider change with the size of a request. The README
+ * of `eval/calibration/perplexity` states the limits.
+ *
+ * The limit of the dependence is the size of the request of the worker, so the adapter does not cut that request.
+ */
+export const MEASURED_PERPLEXITY_ITEMS_PER_REQUEST = Object.freeze({ claims: 10, citations: 20, sources: 5, dependence: PROVIDER_LIMITS.pairsPerJudgment } as const satisfies SystemOneItemsPerRequest);
 
 /**
  * The cutoffs of `pplx-decider-v1.2`. Each one is the smallest cutoff that the rule of `eval/calibration/perplexity`
