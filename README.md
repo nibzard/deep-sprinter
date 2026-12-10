@@ -29,12 +29,11 @@ scripts/           # Verify command of a tree (verify.sh), the check of the inst
 You need Git, Docker with the Compose plugin, and Bun. The `packageManager` member of `package.json` names the version of Bun, and CI installs that version. The root package holds the application programming interface (API) and the worker. The `web` package holds the web client.
 
 ```bash
-# 1. Start the local PostgreSQL database
-docker compose up -d
-
-# 2. Configure environment variables
+# 1. Configure environment variables
 cp .env.example .env
-docker compose port postgres 5432   # prints 127.0.0.1:<host-port>
+
+# 2. Start the local PostgreSQL database
+docker compose up -d
 
 # 3. Install the dependencies of the root package and the web client
 bun install --frozen-lockfile
@@ -55,7 +54,7 @@ bun run dev:api
 bun run dev:worker
 ```
 
-In step 2, open `.env`. The file has one line for `DATABASE_URL` and one line for `TEST_DATABASE_URL`, and each line contains `<host-port>`. In each line, replace `<host-port>` with the port that `docker compose port postgres 5432` prints. `TEST_DATABASE_URL` then has the same value as `DATABASE_URL`. The tests of step 4 use `TEST_DATABASE_URL`, and your machine needs no PostgreSQL installation. The migrations of step 5 use `DATABASE_URL`. See [The database of the tests](#the-database-of-the-tests).
+Step 1 makes `.env` from `.env.example`, and step 2 must come after it. Compose reads `POSTGRES_PORT` from `.env` when it makes the container. The example selects port `5433`. `DATABASE_URL` and `TEST_DATABASE_URL` have that port and the same value, so `.env` needs no change. When another server on your machine uses port `5433`, set a free port in the three variables before step 2. See [Local database](#local-database). The tests of step 4 use `TEST_DATABASE_URL`, and your machine needs no PostgreSQL installation. The migrations of step 5 use `DATABASE_URL`. See [The database of the tests](#the-database-of-the-tests).
 
 The API needs `DATABASE_URL` and the migrations of step 5. The file has a comment for the key of the API, `DEEP_SPRINTER_API_KEY`. Step 6 reads the mode of the worker, `PROVIDER_MODE`, from this file. See [Start the API and the worker without the web client](#start-the-api-and-the-worker-without-the-web-client).
 
@@ -66,9 +65,10 @@ The API listens on address `HOST` and port `PORT`. The defaults are `127.0.0.1` 
 `docker-compose.yml` starts one PostgreSQL database for each checkout.
 
 - Compose names the project after the directory of the checkout. Each checkout gets its own container, network and data volume.
-- The database listens on `127.0.0.1` only. If `POSTGRES_PORT` is empty, Docker selects a free host port. Thus the quickstart also works when another PostgreSQL server uses port 5432. The selected port can change when Docker recreates the container.
-- To keep the port stable, set `POSTGRES_PORT` to a free port in `.env` and run `docker compose up -d` again. Compose recreates the container with that port and keeps the data. Then use this port in `DATABASE_URL` and in `TEST_DATABASE_URL`.
-- Two checkouts with different directory names can run at the same time. If both directories have the same name, set `COMPOSE_PROJECT_NAME` to a different value in the `.env` file of one checkout.
+- The database listens on `127.0.0.1` only. `POSTGRES_PORT` in `.env` selects the host port, and `.env.example` selects port `5433`. Thus the quickstart also works when another PostgreSQL server uses port 5432.
+- `POSTGRES_PORT`, `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` must have the same port. When another server uses port `5433`, set a free port in the three variables. Run `docker compose up -d` after the change. Compose recreates the container with that port and keeps the data.
+- An empty `POSTGRES_PORT` lets Docker select a free host port, and `docker compose port postgres 5432` prints it. Then use that port in `DATABASE_URL` and in `TEST_DATABASE_URL`. The selected port can change when Docker recreates the container.
+- Two checkouts with different directory names can run at the same time. The second checkout must use another port in the three variables of its `.env` file. If both directories have the same name, set `COMPOSE_PROJECT_NAME` to a different value in the `.env` file of one checkout.
 
 Stop only the database of your checkout. Run these commands from the directory of that checkout.
 
@@ -326,12 +326,12 @@ bun run dev:api-worker
 
 ### The database of the tests
 
-`bun run test` also runs tests that need PostgreSQL, for example `tests/persistence.test.ts`, `tests/worker.test.ts` and `tests/security.test.ts`. It runs the tests of `spikes/absurd-coordinator` and the integration tests of `tests/integration` too. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 2.
+`bun run test` also runs tests that need PostgreSQL, for example `tests/persistence.test.ts`, `tests/worker.test.ts` and `tests/security.test.ts`. It runs the tests of `spikes/absurd-coordinator` and the integration tests of `tests/integration` too. These tests create and drop their own databases on a PostgreSQL server of this machine. Bun reads `TEST_DATABASE_URL` from the `.env` file of step 1.
 
-- With `TEST_DATABASE_URL`, the tests use that server. The database of step 1 serves, and your machine needs no PostgreSQL installation. The tests refuse a server on another host.
+- With `TEST_DATABASE_URL`, the tests use that server. The database of step 2 serves, and your machine needs no PostgreSQL installation. The tests refuse a server on another host.
 - To use the server binaries of your machine, remove the line for `TEST_DATABASE_URL` from `.env`, or set an empty value. Without `TEST_DATABASE_URL`, the tests start a throwaway PostgreSQL cluster from these binaries, for example `/usr/lib/postgresql/16/bin`. A machine without Docker with Compose needs them. On Ubuntu, install them with `sudo apt-get install -y postgresql`. The package also starts a system cluster on port 5432. The tests do not use that cluster. Set `SPIKE_PG_BIN` when the binaries are in a different directory.
 
-When the tests cannot reach the server of `TEST_DATABASE_URL`, step 1 did not start it, or the port changed. Run `docker compose up -d` and `docker compose port postgres 5432`. Then correct the port in both variables. The message `TEST_DATABASE_URL is not a connection URL` means that the line of `TEST_DATABASE_URL` still has `<host-port>`. Replace it in both lines. [Spike README](spikes/absurd-coordinator/README.md)
+When the tests cannot reach the server of `TEST_DATABASE_URL`, step 2 did not start the database, or the port of `TEST_DATABASE_URL` is not the port of the database. Run `docker compose up -d`. Then `docker compose port postgres 5432` prints the port of the database. `POSTGRES_PORT`, `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` must have that port ([Local database](#local-database)). The message `TEST_DATABASE_URL is not a connection URL` means that the value of that variable in `.env` is not a connection URL. Copy the line of the variable from `.env.example`. [Spike README](spikes/absurd-coordinator/README.md)
 
 ### Integration tests of the API and the worker
 

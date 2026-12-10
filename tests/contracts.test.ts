@@ -223,3 +223,34 @@ describe('the commands of the repository and the workflow of CI', () => {
     expect(script).toMatch(/^\(cd "\$COPY" && env -u NODE_ENV bun install --production --frozen-lockfile\) > "\$WORK\/install\.log" 2>&1/m);
   });
 });
+
+describe('the files of the environment of the repository', () => {
+  const root = resolve(import.meta.dir, '..');
+  const read = (path: string): string => readFileSync(join(root, path), 'utf8');
+
+  test('the example of the environment gives one port to the database, and the quickstart copies the example before it starts the database', () => {
+    const example = read('.env.example');
+    const valueOf = (name: string): string | undefined => new RegExp(`^${name}=(.*)$`, 'm').exec(example)?.[1];
+    const port = valueOf('POSTGRES_PORT');
+    expect(port).toMatch(/^\d+$/);
+    expect(valueOf('TEST_DATABASE_URL')).toBe(valueOf('DATABASE_URL'));
+    expect(valueOf('DATABASE_URL')).toMatch(new RegExp(`^postgresql://[^\\s]*@127\\.0\\.0\\.1:${port}/deep_sprinter$`));
+    // Compose reads `POSTGRES_PORT` from `.env` when it makes the container, so `.env` must exist before that command.
+    const readme = read('README.md');
+    const quickstart = readme.slice(readme.indexOf('## Quickstart\n'), readme.indexOf('### Local database\n'));
+    expect(quickstart).toContain('cp .env.example .env');
+    expect(quickstart.indexOf('cp .env.example .env')).toBeLessThan(quickstart.indexOf('docker compose up -d'));
+  });
+
+
+
+
+  test('the two scripts that copy the tree leave out each file of the environment that Bun reads', () => {
+    // The copy of `scripts/verify.sh` needs `.env.example`, so the scripts name the files and not `.env.*`.
+    const files = ['.env', '.env.local', '.env.development', '.env.production', '.env.test'];
+    for (const script of ['scripts/verify.sh', 'scripts/production-install.sh']) {
+      const excluded = [...read(script).matchAll(/--exclude=(\S+)/g)].map((match) => match[1].replace(/^'|'$/g, ''));
+      expect(excluded, script).toEqual(expect.arrayContaining(files));
+    }
+  });
+});

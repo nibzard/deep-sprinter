@@ -7,9 +7,10 @@ coverage/
 *.tsbuildinfo
 
 # Environment & secrets
+# Bun also reads .env.local and .env.<NODE_ENV>, so .env.* ignores each file of the environment but the example.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.pem
 *.key
 

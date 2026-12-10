@@ -298,7 +298,7 @@ for lock in bun.lock web/bun.lock; do
   [ -f "$ROOT/$lock" ] || [ -f "$ROOT/${lock}b" ] || fail "$lock is missing. bun install --frozen-lockfile needs it (quickstart step 3)."
 done
 
-# Step 1 of the quickstart: one private PostgreSQL server.
+# Step 2 of the quickstart: one private PostgreSQL server.
 if [ -n "$GIVEN_URL" ]; then
   host="$(bun -e 'try { console.log(new URL(process.argv[1]).hostname) } catch { console.log("invalid") }' "$GIVEN_URL" 2>/dev/null)"
   case "$host" in
@@ -349,7 +349,7 @@ fi
 
 EOF
   COMPOSE_UP=true
-  limited 180 "$WORK/compose-up.log" "${COMPOSE[@]}" up -d || { tail_log "$WORK/compose-up.log"; fail 'docker compose up -d failed (quickstart step 1)'; }
+  limited 180 "$WORK/compose-up.log" "${COMPOSE[@]}" up -d || { tail_log "$WORK/compose-up.log"; fail 'docker compose up -d failed (quickstart step 2)'; }
   line="$("${COMPOSE[@]}" port postgres 5432 2>/dev/null | head -n 1 || true)"
   case "$line" in
     127.0.0.1:[0-9]*) PGPORT="${line#127.0.0.1:}" ;;
@@ -406,7 +406,7 @@ fi
 
 if [ "$SERVER" != given ]; then URL="postgresql://postgres:postgres@127.0.0.1:$PGPORT/deep_sprinter"; fi
 
-# Step 2 of the quickstart on a copy of the tree: `.env` from `.env.example`, with the URL of the server.
+# Step 1 of the quickstart on a copy of the tree: `.env` from `.env.example`, with the URL of the server.
 # A script that stops with SIGKILL cannot stop the commands of the copy. The block stops each process in the copy.
 add_cleanup <<EOF
 # BEGIN ds-verify-processes
@@ -419,7 +419,10 @@ done
 EOF
 mkdir -p "$COPY" "$WORK/tmp"
 # The copy has no secret, no dependency and no output that `.gitignore` names, and no file of the backlog.
+# Bun reads `.env.development`, `.env.production` and `.env.test` as it reads `.env`, so the copy has none of the
+# three. The copy keeps `.env.example`, so the exclusions name the files and not `.env.*`.
 tar -cf - --exclude=.git --exclude=.env --exclude=.env.local --exclude='.env.*.local' --exclude='*.pem' --exclude='*.key' \
+  --exclude=.env.development --exclude=.env.production --exclude=.env.test \
   --exclude=node_modules --exclude=.next --exclude=.venv --exclude=__pycache__ --exclude=dist --exclude=coverage --exclude='*.tsbuildinfo' \
   --exclude=./to-do.json --exclude=./to-do.schema.json --exclude=./to-do.json.context -C "$ROOT" . | tar -xf - -C "$COPY"
 if [ -f "$COPY/.env.example" ]; then cp "$COPY/.env.example" "$COPY/.env"; else : > "$COPY/.env"; fi

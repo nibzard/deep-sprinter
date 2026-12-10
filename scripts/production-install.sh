@@ -71,9 +71,11 @@ fi
 INSTALL_BLOCK
 fi
 
-# The copy has no dependency, no file of a secret and no file of the backlog.
+# The copy has no dependency, no file of a secret and no file of the backlog. Bun reads `.env.development`,
+# `.env.production` and `.env.test` as it reads `.env`, so the copy has none of the three.
 mkdir -p "$COPY"
 tar -cf - --exclude=.git --exclude=.env --exclude=.env.local --exclude='.env.*.local' --exclude='*.pem' --exclude='*.key' \
+  --exclude=.env.development --exclude=.env.production --exclude=.env.test \
   --exclude=node_modules --exclude=.next --exclude=.venv --exclude=__pycache__ --exclude=dist --exclude=coverage --exclude='*.tsbuildinfo' \
   --exclude=./to-do.json --exclude=./to-do.schema.json --exclude=./to-do.json.context -C "$ROOT" . | tar -xf - -C "$COPY"
 [ -f "$COPY/bun.lock" ] || fail 'bun.lock is missing. bun install --frozen-lockfile needs it.'
