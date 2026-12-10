@@ -8,9 +8,11 @@ coverage/
 
 # Environment & secrets
 # Bun also reads .env.local and .env.<NODE_ENV>, so .env.* ignores each file of the environment but the example.
+# The schema of Varlock has no secret, so the rules keep it.
 .env
 .env.*
 !.env.example
+!.env.schema
 *.pem
 *.key
 

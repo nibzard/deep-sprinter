@@ -242,8 +242,49 @@ describe('the files of the environment of the repository', () => {
     expect(quickstart.indexOf('cp .env.example .env')).toBeLessThan(quickstart.indexOf('docker compose up -d'));
   });
 
+  test('.gitignore ignores each file of the environment that Bun reads, and keeps the example and the schema', () => {
+    // Bun reads `.env`, `.env.local` and `.env.<NODE_ENV>`, and `bun test` sets `NODE_ENV` to `test`.
+    const rules = read('.gitignore').split('\n');
+    expect(rules).toContain('.env');
+    expect(rules).toContain('.env.*');
+    expect(rules).toContain('!.env.example');
+    expect(rules).toContain('!.env.schema');
+  });
 
+  test('the schema of Varlock declares each variable of the example of the environment one time, and no other variable', () => {
+    // Varlock treats a variable of `.env` that the schema does not declare as a secret, and its proxy gives a
+    // placeholder in its place to the process. Thus the two files must have the same names.
+    const names = (pattern: RegExp, text: string): string[] => [...text.matchAll(pattern)].map((match) => match[1]);
+    const ofExample = names(/^(?:#\s*)?([A-Z][A-Z0-9_]+)=/gm, read('.env.example'));
+    const ofSchema = names(/^([A-Z][A-Z0-9_]+)=/gm, read('.env.schema'));
+    expect(new Set(ofSchema).size).toBe(ofSchema.length);
+    expect([...new Set(ofSchema)].sort()).toEqual([...new Set(ofExample)].sort());
+  });
 
+  test('the live worker starts in the session of the proxy of Varlock, and the proxy script clears each key that the schema binds to a host', () => {
+    // A variable of the environment has priority over the store, and the proxy puts that value on the wire. Thus the
+    // script clears these variables before the session starts.
+    const schema = read('.env.schema');
+    const rule = /^# @proxy\(domain="[^"]+"\)\n(?:# @placeholder=[^\n]*\n)?([A-Z][A-Z0-9_]+)=/gm;
+    const bound = [...schema.matchAll(rule)].map((match) => match[1]);
+    expect(bound.length).toBeGreaterThan(0);
+    const script = read('scripts/proxy.sh');
+    for (const name of bound) expect(script, name).toContain(`-u ${name}`);
+    // The key of the API is the key that a client sends to the API. The process must keep it.
+    expect(script).not.toContain('-u DEEP_SPRINTER_API_KEY');
+    expect(script).toContain('varlock proxy run --inject vars -- "$@"');
+    const parsed = Bun.spawnSync(['bash', '-n', join(root, 'scripts/proxy.sh')], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+    expect({ exitCode: parsed.exitCode, stderr: parsed.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
+    // The manifest, the README and the notes for the agents name the command.
+    const manifest = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
+    expect(manifest.scripts['dev:worker:live']).toBe('bash scripts/proxy.sh bun run src/worker/index.ts');
+    expect(read('AGENTS.md')).toContain('`bun run dev:worker:live`');
+    const readme = read('README.md').split('\n');
+    const heading = readme.indexOf('### The keys of the providers in a password store');
+    expect(heading).toBeGreaterThan(0);
+    const section = readme.slice(heading, readme.indexOf('### ', heading + 1)).join('\n');
+    expect(section).toContain('```bash\nbun run dev:worker:live\n```');
+  });
 
   test('the two scripts that copy the tree leave out each file of the environment that Bun reads', () => {
     // The copy of `scripts/verify.sh` needs `.env.example`, so the scripts name the files and not `.env.*`.

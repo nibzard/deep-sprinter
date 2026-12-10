@@ -21,7 +21,7 @@ src/
 web/               # Next.js + React + shadcn/ui + json-render client scaffold
 eval/              # Evaluation suite & benchmark manifests (modegolden, DRACO, ResearchRubrics)
 tests/             # Domain, API contract, architecture boundary & integration tests
-scripts/           # Verify command of a tree (verify.sh), the check of the install of production (production-install.sh) and the command that starts the three processes (dev.sh)
+scripts/           # Verify command of a tree (verify.sh), the check of the install of production (production-install.sh), the command that starts the three processes (dev.sh) and the session of the proxy of Varlock (proxy.sh)
 ```
 
 ## Quickstart
@@ -123,6 +123,7 @@ Each caller that sends the key is the same owner. See [Retention and deletion](#
 - When Jev does not answer, or when a judgment is not certain, the worker can ask the research model of the run. Each call of that fallback needs a reservation of the budget. In this build, the worker makes no reservation, so the fallback uses its rules only. T049 (round m3) adds the reservations.
 - `PROVIDER_MODE=fixture` starts the worker without a key. Use this mode for development and tests only. The worker refuses `fixture` when `NODE_ENV` is `production`. The start-up log line of the worker has this label: `FIXTURE MODE: stored test fixtures, not live providers`.
 - The first start of a worker on a database makes the five queues of Absurd. `bun run db:migrate` must run before it.
+- With Varlock, `bun run dev:worker:live` gets the three keys from a password store, and the worker holds no key. See [The keys of the providers in a password store](#the-keys-of-the-providers-in-a-password-store).
 
 For development with the stored fixtures, start the API in one terminal and a worker in a second terminal. A variable of the command line has priority over the `.env` file. To use a free port, set `PORT` to `0`. The start-up log line of the API then names the port.
 
@@ -142,6 +143,24 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:<port>/v1/capabilities
 A run that a client creates starts at once: the API puts the first task of the run in the queue of the coordinator, and the worker starts the research in less than a second.
 
 A proxy or a load balancer in front of the API must not buffer `text/event-stream`. `X-Accel-Buffering: no` is the switch of nginx, and the API sends this header with each stream. The proxy must also have a timeout of inactivity above 5 seconds, because the API sends a heartbeat after 5 seconds without an event.
+
+### The keys of the providers in a password store
+
+The live worker needs the keys of Cerebras, TypeSafe and Parallel. A process that holds a key can write the key to a log, to a file or to the database. When the machine has a password store, keep the three keys out of `.env` and start the worker with the command below. The worker then holds no key.
+
+```bash
+bun run dev:worker:live
+```
+
+- The command is `bash scripts/proxy.sh bun run src/worker/index.ts`. The script starts the command in a session of the credential proxy of [Varlock](https://varlock.dev). `.env.schema` declares the variables of the environment for Varlock.
+- Varlock gets each key from the password store of the machine: `dotfiles/api-keys/cerebras`, `dotfiles/api-keys/typesafe` and `dotfiles/api-keys/parallel` in GNU Pass.
+- The worker gets a placeholder in the place of each key. The proxy puts the true key on the wire, and only to the host of the provider: `api.cerebras.ai`, `api.typesafe.ai` and `api.parallel.ai`.
+- A variable of the environment has priority over the store: the proxy puts that value on the wire. Thus the script removes the variables of the keys from the environment before the session starts. Then `.env` or the store gives each value.
+- Another command that needs a key starts in the same way: `bash scripts/proxy.sh <command>`. The command must send its requests with a client that reads `HTTPS_PROXY`, as `fetch` of Bun does.
+- The machine needs Varlock, GNU Pass and a GPG key for the store. `varlock install-plugin @varlock/pass-plugin@1.0.4` puts the plugin of Pass into the cache of Varlock before the first start.
+- Each start leaves a record of the session under `~/.config/varlock/proxy/sessions`. `varlock proxy prune` removes the records of the sessions that ended.
+- A machine without the store can set the three keys in `.env` and start the worker with `bun run dev:worker`.
+- The proxy stops an accidental exposure of a key. It does not stop a process that reads the password store on the same machine.
 
 ### Retention and deletion
 

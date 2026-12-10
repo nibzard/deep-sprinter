@@ -9,6 +9,7 @@
     "dev:api": "bun run src/api/index.ts",
     "dev:api-worker": "bash scripts/dev.sh --no-web",
     "dev:worker": "bun run src/worker/index.ts",
+    "dev:worker:live": "bash scripts/proxy.sh bun run src/worker/index.ts",
     "ops:delete-run": "bun run src/operator/index.ts delete",
     "ops:inspect-run": "bun run src/operator/index.ts inspect",
     "ops:retention": "bun run src/operator/index.ts retention",
