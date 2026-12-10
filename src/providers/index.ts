@@ -312,6 +312,8 @@ export * from './jev';
 export * from './local';
 export * from './local-corpus';
 export * from './parallel';
+export * from './perplexity';
+export * from './rate-limit';
 export * from './requests';
 export * from './retrieval';
 export * from './sources';

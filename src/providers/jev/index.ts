@@ -127,6 +127,11 @@ export interface SystemOneOptions {
   readonly now?: () => number;
   /** The client that sends a request. Without it, the adapter uses the client of the runtime. */
   readonly fetch?: JevTransport;
+  /**
+   * The header that names a request of the provider in an answer that is not a success. The adapter states that
+   * identifier in its error. Without it, the adapter reads `x-typesafe-request-id`, the header of Jev.
+   */
+  readonly requestIdHeader?: string;
 }
 
 /** A request in the System One protocol: the state that each question refers to, and the questions. */
@@ -296,7 +301,7 @@ export function createSystemOneDecisionProvider<P extends string>(
     if (response.ok) return bodyOfAnswer;
     const stated = failureTextOf(bodyOfAnswer);
     const label = response.statusText === '' ? String(response.status) : `${response.status} ${response.statusText}`;
-    const requestId = response.headers.get(REQUEST_ID_HEADER) ?? '';
+    const requestId = response.headers.get(options.requestIdHeader ?? REQUEST_ID_HEADER) ?? '';
     const reference = REQUEST_ID.test(requestId) ? ` (request ${requestId})` : '';
     // The adapter reads its clock for the delay in `retry-after` when the header is present, and for nothing else.
     const retryAfter = response.headers.get('retry-after');

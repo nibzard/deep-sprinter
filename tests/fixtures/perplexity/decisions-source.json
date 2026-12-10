@@ -1,0 +1,62 @@
+{
+  "name": "decisions-source",
+  "source": "Recorded on 2026-12-09: the request of the Jev fixture live-source.json with the model `pplx-decider-v1.2`, sent to https://api.perplexity.ai/v1/decisions. The content of the request is synthetic: the live smoke of T034 made it. The answer took 234 ms on the wire and states the request 56e7cb27-b34e-425a-a023-d9fa69f535be. The record kept the answers, the input tokens and these headers. It kept no output tokens.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/decisions",
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "state": {
+        "question": "cost of Jev 1.14",
+        "title": "TypeSafe documentation: models",
+        "snippet": "Jev 1.14: Price $42 per Btok, which is $0.042 per Mtok."
+      },
+      "questions": {
+        "relevance": {
+          "type": "noul",
+          "instructions": "Does the source state.title with the excerpt state.snippet help to answer state.question?",
+          "criteria": {
+            "true": "The title or the excerpt states information that answers a part of the question",
+            "false": "The source is about another subject, or its excerpt has no part of the answer"
+          }
+        },
+        "primary_source": {
+          "type": "noul",
+          "instructions": "Is the source state.title with the excerpt state.snippet a primary source of what it states?",
+          "criteria": {
+            "true": "It is the origin of the information: an official document, original research or a direct data set",
+            "false": "It reports or repeats what another source states, or the excerpt does not show the origin"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "date": "Wed, 09 Dec 2026 10:41:56 GMT",
+      "x-ratelimit-limit": "10",
+      "x-ratelimit-remaining": "7",
+      "x-ratelimit-reset": "1796812917",
+      "x-ratelimit-used": "3",
+      "x-request-id": "56e7cb27-b34e-425a-a023-d9fa69f535be"
+    },
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "answers": {
+        "relevance": {
+          "type": "noul",
+          "noul": 0.9850327512522988
+        },
+        "primary_source": {
+          "type": "noul",
+          "noul": 0.7545756968189521
+        }
+      },
+      "usage": {
+        "input_tokens": 246
+      }
+    }
+  }
+}

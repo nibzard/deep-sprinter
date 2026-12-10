@@ -36,6 +36,7 @@ import {
 import { DOCUMENTED_PARALLEL_CONFIGURATION, createParallelSearchProvider } from '../src/providers/parallel';
 import { DOCUMENTED_EXA_CONFIGURATION, createExaSearchProvider } from '../src/providers/exa';
 import { MEASURED_CEREBRAS_CONFIGURATION } from '../src/providers/cerebras';
+import { MEASURED_PERPLEXITY_CONFIGURATION } from '../src/providers/perplexity';
 import { ANTHROPIC_ENDPOINT, createCallContext, isSourceLink, isSourceUrl } from '../src/providers/index';
 import { InMemoryProviderAttemptLedger } from '../src/providers/attempt-ledger';
 import { WRITER_SYSTEM, writerContextBlocks, writerContextOf, writerMessages } from '../src/providers/writing/index';
@@ -841,6 +842,7 @@ describe('T055 §11 criterion 3: API keys stay server-side, and no secret is in 
     expect(names).toContain('CEREBRAS_API_KEY');
     expect(names).toContain('PARALLEL_API_KEY');
     expect(names).toContain('TYPESAFE_API_KEY');
+    expect(names).toContain('PERPLEXITY_API_KEY');
     expect(names.filter((name) => name.startsWith('NEXT_PUBLIC_'))).toEqual([]);
     // No source of the client puts a variable of the environment into a module of the browser.
     const config = sourceFiles('web', ['.ts', '.mjs', '.js']).filter((file) => /next\.config|env\.d\.ts/.test(file.path));
@@ -1424,7 +1426,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
   test('the code gives the research no capability beyond a call to a provider: no shell, no evaluation and no execution of code', () => {
     const server = sourceFiles('src', ['.ts']);
     expect(server.length).toBeGreaterThan(50);
-    // A call to the network is in one of the five adapters of a hosted provider, or in the local adapters, as the
+    // A call to the network is in one of the six adapters of a hosted provider, or in the local adapters, as the
     // default transport.
     // `fetch(` as a call: the name is whole, and it is not a member that ends with `fetch`, such as `refetch(`.
     const fetchCalls = server.flatMap((file) =>
@@ -1437,6 +1439,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
       'src/providers/jev/index.ts',
       'src/providers/local/index.ts',
       'src/providers/parallel/index.ts',
+      'src/providers/perplexity/index.ts',
     ]);
     for (const call of fetchCalls) expect(call.line).toContain('options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init))');
     // No process, no evaluation of code, no thread and no parser of a language of a script.
@@ -1461,10 +1464,11 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
       DOCUMENTED_PARALLEL_CONFIGURATION.extractEndpoint,
       DOCUMENTED_EXA_CONFIGURATION.searchEndpoint,
       ENDPOINTS.jev,
+      MEASURED_PERPLEXITY_CONFIGURATION.endpoint,
     ];
     for (const endpoint of endpoints) {
       expect(endpoint.startsWith('https://')).toBe(true);
-      expect(['api.anthropic.com', 'api.cerebras.ai', 'api.parallel.ai', 'api.exa.ai', 'api.typesafe.ai']).toContain(new URL(endpoint).hostname);
+      expect(['api.anthropic.com', 'api.cerebras.ai', 'api.parallel.ai', 'api.exa.ai', 'api.typesafe.ai', 'api.perplexity.ai']).toContain(new URL(endpoint).hostname);
     }
   });
 });

@@ -94,6 +94,8 @@ export function failureTextOf(body: string, maxChars = 200): string {
     statedText(recordOf(detail)?.msg) ??
     // The live smoke of T034 on 2026-11-29 recorded `{"detail":{"error_type":"max_tokens_exceeded"}}`: a type and no message.
     statedText(recordOf(detail)?.error_type) ??
+    // The body of an error of Perplexity is `{"error": {"message": "..."}}`.
+    statedText(recordOf(parsed?.error)?.message) ??
     statedText(parsed?.error) ??
     statedText(parsed?.message) ??
     body;

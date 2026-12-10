@@ -24,8 +24,11 @@ import {
   MEASURED_CEREBRAS_CONFIGURATION,
   MEASURED_JEV_CALIBRATION,
   MEASURED_JEV_CONFIGURATION,
+  MEASURED_PERPLEXITY_CALIBRATION,
+  MEASURED_PERPLEXITY_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   OPENAI_COMPATIBLE_PROVIDER,
+  PERPLEXITY_RATE,
   SYSTEMONE_PROVIDER,
   ProviderError,
   canonicalizeUrl,
@@ -125,7 +128,7 @@ const PREFIX = resourcePrefix();
 const TEST_KEY = 'test-key-of-the-worker-test-0000';
 const JOB_QUEUES: readonly WorkerTaskType[] = ['research.plan', 'research.branch', 'research.synthesize', 'research.verify'];
 /** The settings that a child of a test never gets from the environment of the test. */
-const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'TYPESAFE_API_KEY', 'ANTHROPIC_API_KEY', 'DECISION_PROVIDER', 'FRONTIER_PROVIDER', 'FRONTIER_MODEL', 'DECISION_MODEL', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
+const PRIVATE_VARIABLES = ['DATABASE_URL', 'TEST_DATABASE_URL', 'NODE_ENV', 'CEREBRAS_API_KEY', 'PARALLEL_API_KEY', 'EXA_API_KEY', 'TYPESAFE_API_KEY', 'PERPLEXITY_API_KEY', 'ANTHROPIC_API_KEY', 'DECISION_PROVIDER', 'FRONTIER_PROVIDER', 'FRONTIER_MODEL', 'DECISION_MODEL', 'PROVIDER_MODE', 'RESEARCH_MODEL', 'RESEARCH_PROVIDER', 'WORKER_QUEUES', 'WORKER_BRANCH_CONCURRENCY'];
 
 const DEPLOYMENT: DeploymentConfiguration = {
   writerModes: ['default'],
@@ -608,6 +611,15 @@ function jevReply(model: string = MEASURED_JEV_CALIBRATION.version): Response {
   });
 }
 
+/** The answer of Perplexity to a question `relation` of a choice among three relations: the passage contradicts the claim at 0.9. */
+function perplexityReply(model: string = MEASURED_PERPLEXITY_CALIBRATION.version): Response {
+  return Response.json({
+    model,
+    answers: { relation: { type: 'choice', choice: 'contradicts', confidence: 0.9, probabilities: { supports: 0.05, contradicts: 0.9, insufficient: 0.05 } } },
+    usage: { input_tokens: 1_000 },
+  });
+}
+
 /**
  * A client that answers the search of each search provider with its recorded answer. The search of Parallel ends
  * `firstMs` after its start, or when its call ends. `seen` names the provider of each request, in their order.
@@ -953,6 +965,7 @@ describe('the keys and the settings of the worker pools', () => {
       refusedLinkPatterns: 'SEARCH_REFUSED_LINK_PATTERNS',
       decisionModel: 'DECISION_MODEL',
       decisionApiKey: 'TYPESAFE_API_KEY',
+      perplexityApiKey: 'PERPLEXITY_API_KEY',
       frontierProvider: 'FRONTIER_PROVIDER',
       frontierModel: 'FRONTIER_MODEL',
       frontierApiKey: 'ANTHROPIC_API_KEY',
@@ -1046,6 +1059,60 @@ describe('the composition root of the worker process', () => {
     expect(attempts[0].startedAtMs).toBeLessThanOrEqual(clock());
     // The key is in no line of the log of the process.
     expect(textOf(worker)).not.toContain(TEST_KEY);
+    await worker.operations.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('Perplexity reads its own key, and it uses the measured configuration, the calibration of its model, and the clock and ledger of the worker', async () => {
+    const PERPLEXITY_KEY = 'test-key-of-perplexity-in-the-worker-test';
+    const arrived: number[] = [];
+    const network = stubFetch(() => {
+      arrived.push(Date.now());
+      return perplexityReply();
+    });
+    const clock = (): number => Date.now() + 60_000;
+    // The worker reads the key of the adapter that `DECISION_PROVIDER` names. The key of Jev is absent.
+    const worker = await startInProcess({ mode: 'live', queues: [], now: clock, providers: { decisionProvider: 'perplexity', researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: undefined, perplexityApiKey: PERPLEXITY_KEY, fetch: network.fetch } });
+    const created = await worker.operations.createRun(OWNER, requestOf());
+    // The budget of a run admits a call of a decision provider when the run is in research.
+    await worker.operations.advanceRun(created.id, { to: 'researching' });
+    const run = await runOf(created.id);
+    // The policy of the process seals the calibration of the measured model of Perplexity into the run.
+    expect(run.configuration.calibration).toEqual(MEASURED_PERPLEXITY_CALIBRATION);
+    const decisions = decisionsFor(worker.providers, run.configuration);
+    expect(worker.providers.decisions).toBe(decisions);
+    const context = callContext(run.id, clock);
+    // The response names the model of the calibration, and the probability of its label is above the cutoff of
+    // `claim_relation`, so the judgment is certain.
+    expect(await decisions.judge(JEV_PAIR, context)).toEqual({ label: 'contradicts', score: 0.9 });
+    expect(network.seen).toEqual([{ url: MEASURED_PERPLEXITY_CONFIGURATION.endpoint, model: MEASURED_PERPLEXITY_CONFIGURATION.model, authorization: `Bearer ${PERPLEXITY_KEY}`, key: null }]);
+    const attempts = await ledgerOf().listAttempts(run.id);
+    expect(attempts).toMatchObject([
+      {
+        provider: 'perplexity',
+        model: MEASURED_PERPLEXITY_CALIBRATION.modelId,
+        operation: 'judge',
+        status: 'succeeded',
+        reservationId: context.reservationId,
+        // The price list has the input tokens only: 1,000 tokens at 20,000 micro-USD for a million.
+        charge: { kind: 'estimated', costMicroUsd: 20 },
+      },
+    ]);
+    // The timeout of the configuration is 30 seconds. The deadline of this call is nearer, and it caps the timeout.
+    expect(attempts[0]?.timeoutMs).toBeGreaterThan(4_000);
+    expect(attempts[0]?.timeoutMs).toBeLessThanOrEqual(5_000);
+    expect(attempts[0].startedAtMs).toBeGreaterThan(clock() - 5_000);
+    expect(attempts[0].startedAtMs).toBeLessThanOrEqual(clock());
+    // No key is in a line of the log of the process.
+    expect(textOf(worker)).not.toContain(PERPLEXITY_KEY);
+    expect(textOf(worker)).not.toContain(TEST_KEY);
+
+    // The requests of the process go out in the limit of the rate of the provider. Twelve calls go together: the first
+    // ten go at once, and the eleventh goes after the end of the window of the first. Each call has its own task,
+    // because the ledger answers a repeated request of one task with the answer that it keeps.
+    const calls = Array.from({ length: 12 }, (_, index) => ({ ...callContext(run.id, clock), taskId: `call-of-the-rate-test-${index}` }));
+    await Promise.all(calls.map((call) => decisions.judge(JEV_PAIR, call)));
+    expect(arrived).toHaveLength(13);
+    expect(arrived[11]! - arrived[1]!).toBeGreaterThanOrEqual(PERPLEXITY_RATE.windowMs - 5);
     await worker.operations.cancelRun(OWNER, run.id);
   }, DATABASE);
 
@@ -1281,11 +1348,27 @@ describe('the composition root of the worker process', () => {
       expect(withModel.providers.writerPolicy.calibration).toEqual(jevCalibrationOf(selected));
       expect(withModel.providers.decisions).toBe(decisionsFor(withModel.providers, { calibration: deploymentConfiguration({ DECISION_MODEL: selected }).calibration }));
 
+      // `DECISION_PROVIDER=perplexity` seals the calibration of the Perplexity adapter. `DECISION_MODEL` is empty or
+      // names the model that this build knows: an alias moves to a newer model, whose price and calibration this build
+      // does not know. The API and the worker stop at that name with the same message.
+      const perplexity = { decisionProvider: 'perplexity', researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, decisionApiKey: undefined, perplexityApiKey: TEST_KEY };
+      expect(deploymentConfiguration({ DECISION_PROVIDER: 'perplexity' }).calibration).toEqual(MEASURED_PERPLEXITY_CALIBRATION);
+      expect(deploymentConfiguration({ DECISION_PROVIDER: 'perplexity', DECISION_MODEL: MEASURED_PERPLEXITY_CALIBRATION.modelId }).calibration).toEqual(MEASURED_PERPLEXITY_CALIBRATION);
+      const onPerplexity = await startInProcess({ mode: 'live', queues: [], providers: perplexity });
+      expect(onPerplexity.providers.writerPolicy.calibration).toBe(MEASURED_PERPLEXITY_CALIBRATION);
+      expect(onPerplexity.providers.decisions).toBe(decisionsFor(onPerplexity.providers, { calibration: deploymentConfiguration({ DECISION_PROVIDER: 'perplexity' }).calibration }));
+      const unknownModel = 'DECISION_MODEL is "pplx-decider-latest". This build knows the price and the calibration of these models of perplexity only: pplx-decider-v1.2.';
+      const apiError = await errorOf(() => startApi({ databaseUrl: database.url, variables: { DECISION_PROVIDER: 'perplexity', DECISION_MODEL: 'pplx-decider-latest' }, port: 0, log: captureLog().log }));
+      expect((apiError as Error).message).toBe(unknownModel);
+      const workerError = await errorOf<ProviderError>(() => startInProcess({ mode: 'live', providers: { ...perplexity, decisionModel: 'pplx-decider-latest' } }));
+      expect(workerError).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'DECISION_MODEL', sent: false });
+      expect(workerError.message).toBe(unknownModel);
+
       // A decision provider that no adapter knows stops the API as it stops the worker, and the message names the value.
       for (const name of ['structured-decisions', 'unknown-decisions']) {
         const error = await errorOf(() => startApi({ databaseUrl: database.url, variables: { DECISION_PROVIDER: name }, port: 0, log: captureLog().log }));
         expect(error).toBeInstanceOf(ApiStartError);
-        expect((error as Error).message).toBe(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev" and "systemone" only.`);
+        expect((error as Error).message).toBe(`DECISION_PROVIDER is "${name}". This build seals the calibration of "jev", "systemone" and "perplexity" only.`);
       }
     } finally {
       await api.close();
@@ -1302,11 +1385,25 @@ describe('the composition root of the worker process', () => {
         expect(error).toMatchObject({ code: 'adapter_error', provider: 'jev', operation: 'configure', detail: 'TYPESAFE_API_KEY', sent: false });
         expect(error.message).not.toContain('bad key');
       }
+      // The key of Perplexity has the rule of the other keys. The key of Jev opens no adapter: `startInProcess` gives
+      // that key to each worker, and the error still names the variable of Perplexity.
+      for (const perplexityApiKey of ['', 'bad key']) {
+        const error = await errorOf<ProviderError>(() => startInProcess({ mode: 'live', providers: { decisionProvider: 'perplexity', researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, perplexityApiKey, fetch: network.fetch } }));
+        expect(error).toMatchObject({ code: 'adapter_error', provider: 'perplexity', operation: 'configure', detail: 'PERPLEXITY_API_KEY', sent: false });
+        expect(error.message).not.toContain('bad key');
+      }
+      // A model of Perplexity whose price and calibration this build does not know stops the start. The message names
+      // the value and the models that the build knows.
+      for (const decisionModel of ['pplx-decider-latest', 'pplx-decider-v1.3']) {
+        const error = await errorOf<ProviderError>(() => startInProcess({ mode: 'live', providers: { decisionProvider: 'perplexity', decisionModel, researchApiKey: TEST_KEY, searchApiKey: TEST_KEY, perplexityApiKey: TEST_KEY, fetch: network.fetch } }));
+        expect(error).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'DECISION_MODEL', sent: false });
+        expect(error.message).toBe(`DECISION_MODEL is "${decisionModel}". This build knows the price and the calibration of these models of perplexity only: pplx-decider-v1.2.`);
+      }
       // `structured-decisions` is the protocol of vLLM structured decision models, which no adapter of the worker speaks.
       for (const mode of ['live', 'fixture'] as const) {
         const error = await errorOf<ProviderError>(() => startInProcess({ mode, providers: { decisionProvider: 'structured-decisions', fetch: network.fetch } }));
         expect(error).toMatchObject({ code: 'adapter_error', provider: 'worker', operation: 'configure', detail: 'DECISION_PROVIDER', sent: false });
-        expect(error.message).toBe('DECISION_PROVIDER is "structured-decisions". The worker makes only "jev" and "systemone".');
+        expect(error.message).toBe('DECISION_PROVIDER is "structured-decisions". The worker makes only "jev", "systemone" and "perplexity".');
       }
       expect(pool).not.toHaveBeenCalled();
       expect(network.seen).toEqual([]);
@@ -1320,6 +1417,10 @@ describe('the composition root of the worker process', () => {
     const missing = await runEntry(base);
     expect(missing.status).toBe(1);
     expect(missing.output).toContain('The worker did not start. ProviderError: TYPESAFE_API_KEY is not set. The live mode of the worker needs the key of the jev provider.');
+    // The entry reads the key of the adapter that `DECISION_PROVIDER` names. With no key of Perplexity, it names that variable.
+    const perplexity = await runEntry({ ...base, DECISION_PROVIDER: 'perplexity' });
+    expect(perplexity.status).toBe(1);
+    expect(perplexity.output).toContain('The worker did not start. ProviderError: PERPLEXITY_API_KEY is not set. The live mode of the worker needs the key of the perplexity provider.');
     for (const [mode, name] of [['live', 'structured-decisions'], ['fixture', 'unknown-decisions']] as const) {
       const result = await runEntry({ ...base, TYPESAFE_API_KEY: TEST_KEY, PROVIDER_MODE: mode, DECISION_PROVIDER: name });
       expect(result.status).toBe(1);
@@ -1329,7 +1430,7 @@ describe('the composition root of the worker process', () => {
     const frontier = await runEntry({ ...base, TYPESAFE_API_KEY: TEST_KEY, FRONTIER_MODEL: 'claude-sonnet-5-5' });
     expect(frontier.status).toBe(1);
     expect(frontier.output).toContain('The worker did not start. ProviderError: ANTHROPIC_API_KEY is not set. The live mode of the worker needs the key of the anthropic provider.');
-    expect(`${missing.output}${frontier.output}`).not.toContain(TEST_KEY);
+    expect(`${missing.output}${perplexity.output}${frontier.output}`).not.toContain(TEST_KEY);
   }, SLOW);
 
   test('a local corpus replaces the search adapter of the fixture mode and gets the same ledger and the same clock', async () => {
@@ -2064,6 +2165,12 @@ describe('the composition root of the worker process', () => {
     await until(() => (child.output().includes('The worker started in the live mode.') ? true : undefined), 20_000, 'the start of the entry');
     expect(child.output()).toContain('The worker started in the live mode. Search adapters: parallel, exa.');
     expect(child.output()).not.toContain(TEST_KEY);
+
+    // The entry reads `PERPLEXITY_API_KEY` from the environment. With `DECISION_PROVIDER=perplexity`, the worker needs
+    // no key of Jev.
+    const onPerplexity = startEntry({ DATABASE_URL: database.url, PROVIDER_MODE: 'live', WORKER_QUEUES: '', CEREBRAS_API_KEY: TEST_KEY, PARALLEL_API_KEY: TEST_KEY, DECISION_PROVIDER: 'perplexity', PERPLEXITY_API_KEY: TEST_KEY });
+    await until(() => (onPerplexity.output().includes('The worker started in the live mode.') ? true : undefined), 20_000, 'the start of the entry on Perplexity');
+    expect(onPerplexity.output()).not.toContain(TEST_KEY);
   }, SLOW);
 
   test('the file of the environment names the settings of the worker', () => {
@@ -2076,6 +2183,11 @@ describe('the composition root of the worker process', () => {
     expect(example).toMatch(/^DECISION_PROVIDER=jev$/m);
     expect(example).toMatch(/^# DECISION_MODEL=<deployment-selected-model-id>$/m);
     expect(example).toMatch(/^TYPESAFE_API_KEY=$/m);
+    // The adapter `perplexity` reads its own key. The example names the versioned model that the build knows.
+    expect(example).toMatch(/^PERPLEXITY_API_KEY=$/m);
+    expect(example).toContain('`DECISION_PROVIDER=perplexity`');
+    expect(example).toContain('`pplx-decider-v1.2`');
+    expect(example).toContain('eval/calibration/perplexity');
     expect(example).toContain('FIXTURE MODE');
     // The key of Exa is optional, and the example states what the worker does without it.
     expect(example).toMatch(/^EXA_API_KEY=$/m);
@@ -2087,7 +2199,7 @@ describe('the composition root of the worker process', () => {
     expect(example).toMatch(/^ANTHROPIC_API_KEY=$/m);
     expect(example).toContain('"The frontier writer"');
     // The example has no key.
-    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY|ANTHROPIC_API_KEY)=\S+/m);
+    expect(example).not.toMatch(/^(CEREBRAS_API_KEY|PARALLEL_API_KEY|EXA_API_KEY|TYPESAFE_API_KEY|PERPLEXITY_API_KEY|ANTHROPIC_API_KEY)=\S+/m);
   });
 });
 

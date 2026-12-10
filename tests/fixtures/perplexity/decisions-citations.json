@@ -1,0 +1,85 @@
+{
+  "name": "decisions-citations",
+  "source": "Recorded on 2026-12-09: the request of the Jev fixture live-citations.json with the model `pplx-decider-v1.2`, sent to https://api.perplexity.ai/v1/decisions. The content of the request is synthetic: the live smoke of T034 made it. The answer took 245 ms on the wire and states the request e8080f53-97af-4b3b-8f5d-1768c2f28a11. The record kept the answers, the input tokens and these headers. It kept no output tokens.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/decisions",
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "state": {
+        "items": [
+          {
+            "statement": "The agency counts a line as reliable at 90 percent or above.",
+            "passage": "On-time performance is the share of trips that arrive within five minutes of the schedule. The agency counts a line as reliable at 90 percent or above."
+          },
+          {
+            "statement": "The agency weights on-time performance at 70 percent.",
+            "passage": "The agency weights on-time performance at 60 percent and headway reliability at 40 percent in its quarterly scorecard."
+          },
+          {
+            "statement": "The bridge opened in 1937.",
+            "passage": "The weather in Lisbon is mild in November, with daytime temperatures near 18 degrees."
+          }
+        ]
+      },
+      "questions": {
+        "item_0_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[0].passage entail state.items[0].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        },
+        "item_1_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[1].passage entail state.items[1].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        },
+        "item_2_entailed": {
+          "type": "noul",
+          "instructions": "Does state.items[2].passage entail state.items[2].statement?",
+          "criteria": {
+            "true": "The passage states or directly implies every part of the statement, with the same numbers, units and dates",
+            "false": "The passage contradicts the statement, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "date": "Wed, 09 Dec 2026 10:41:52 GMT",
+      "x-ratelimit-limit": "10",
+      "x-ratelimit-remaining": "7",
+      "x-ratelimit-reset": "1796812913",
+      "x-ratelimit-used": "3",
+      "x-request-id": "e8080f53-97af-4b3b-8f5d-1768c2f28a11"
+    },
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "answers": {
+        "item_0_entailed": {
+          "type": "noul",
+          "noul": 0.9985658732126601
+        },
+        "item_1_entailed": {
+          "type": "noul",
+          "noul": 0.001486478708033398
+        },
+        "item_2_entailed": {
+          "type": "noul",
+          "noul": 0.0007764835132656975
+        }
+      },
+      "usage": {
+        "input_tokens": 404
+      }
+    }
+  }
+}

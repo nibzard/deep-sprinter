@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ANTHROPIC_MODELS, ANTHROPIC_PROVIDER, anthropicModelPrices, selectedFrontierModel } from '../providers/anthropic/contract';
 import { JEV_PROVIDER, MEASURED_JEV_CONFIGURATION, jevCalibrationOf, selectedJevModel } from '../providers/jev/contract';
+import { MEASURED_PERPLEXITY_CALIBRATION, PERPLEXITY_MODELS, PERPLEXITY_PROVIDER, perplexityModelOf, unknownPerplexityModelMessage } from '../providers/perplexity/contract';
 import { OPENAI_COMPATIBLE_PROVIDER, SYSTEMONE_PROVIDER, localDecisionCalibrationOf } from '../providers/local/index';
 import type { CalibrationSettings } from '../research/runs/index';
 import { RESEARCH_MODE_PRESETS, type ModeTuning, type ModelSelection, type PresetLimits, type ResearchMode, type RunCapabilities } from '../research/runs/index';
@@ -178,13 +179,19 @@ function frontierOf(environment: DeploymentEnvironment): ModelSelection | null {
  * The calibration of the decision adapter of the deployment (spec.md §15): `DECISION_PROVIDER` and `DECISION_MODEL`.
  * The API makes no decision, but it seals the calibration of that adapter into each new run, and the worker gives the
  * sealed calibration to the adapter. A value that no adapter knows stops the start, and the message names the value,
- * as it stops the worker. The local adapter `systemone` has no default model, so it needs `DECISION_MODEL`.
+ * as it stops the worker. The local adapter `systemone` has no default model, so it needs `DECISION_MODEL`. The adapter
+ * `perplexity` knows one versioned model: `DECISION_MODEL` must be empty or name that model.
  */
 function calibrationOf(environment: DeploymentEnvironment): CalibrationSettings {
   const name = valueOf(environment, 'DECISION_PROVIDER');
   if (name === undefined || name === JEV_PROVIDER) return jevCalibrationOf(decisionModelOf(environment));
+  if (name === PERPLEXITY_PROVIDER) {
+    const model = perplexityModelOf(valueOf(environment, 'DECISION_MODEL'));
+    if (!PERPLEXITY_MODELS.includes(model)) throw new ApiStartError(unknownPerplexityModelMessage(model));
+    return MEASURED_PERPLEXITY_CALIBRATION;
+  }
   if (name !== SYSTEMONE_PROVIDER) {
-    throw new ApiStartError(`DECISION_PROVIDER is "${name}". This build seals the calibration of "${JEV_PROVIDER}" and "${SYSTEMONE_PROVIDER}" only.`);
+    throw new ApiStartError(`DECISION_PROVIDER is "${name}". This build seals the calibration of "${JEV_PROVIDER}", "${SYSTEMONE_PROVIDER}" and "${PERPLEXITY_PROVIDER}" only.`);
   }
   const model = selectedJevModel(valueOf(environment, 'DECISION_MODEL'));
   if (model === undefined) throw new ApiStartError(`DECISION_MODEL is not set. DECISION_PROVIDER "${SYSTEMONE_PROVIDER}" needs the name of the model that its server serves.`);
@@ -216,10 +223,10 @@ function checkInferenceProfile(environment: DeploymentEnvironment, frontier: Mod
  * The configuration of the deployment for research runs (spec.md §2.4, §5.3, §15), as the API reads it from its
  * variables. The service seals it into each new run. An entry point calls this before it opens a connection.
  *
- * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`, or
- * `localDecisionCalibrationOf` for `systemone`). The worker
- * makes the same calibration from the same variables, so a run that the API admits gets the decision provider of a
- * worker of the same deployment without an error of the adapter (T109).
+ * The calibration is that of the decision adapter for the model of `DECISION_MODEL` (`jevCalibrationOf`,
+ * `MEASURED_PERPLEXITY_CALIBRATION`, or `localDecisionCalibrationOf` for `systemone`). The worker makes the same
+ * calibration from the same variables, so a run that the API admits gets the decision provider of a worker of the same
+ * deployment without an error of the adapter (T109).
  */
 export function deploymentConfiguration(environment: DeploymentEnvironment): DeploymentConfiguration {
   const research = {

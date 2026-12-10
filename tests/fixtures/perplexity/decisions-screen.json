@@ -1,0 +1,62 @@
+{
+  "name": "decisions-screen",
+  "source": "Recorded on 2026-12-09: the request of the Jev fixture live-screen.json with the model `pplx-decider-v1.2`, sent to https://api.perplexity.ai/v1/decisions. The content of the request is synthetic: the live smoke of T034 made it. The answer took 236 ms on the wire and states the request 26fa3a08-7b26-451f-ab02-e43eba2202c0. The record kept the answers, the input tokens and these headers. It kept no output tokens.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/decisions",
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "state": {
+        "question": "What share of trips must arrive on time for a line to count as reliable?",
+        "answer": "A line is reliable when at least 95 percent of its trips arrive within five minutes of the schedule.",
+        "evidence": "On-time performance is the share of trips that arrive within five minutes of the schedule. The agency counts a line as reliable at 90 percent or above."
+      },
+      "questions": {
+        "relevance": {
+          "type": "noul",
+          "instructions": "Does `state.answer` address `state.question`?",
+          "criteria": {
+            "true": "The answer answers the question, or a material part of it",
+            "false": "The answer answers another question, or a negligible part of this question"
+          }
+        },
+        "correctness": {
+          "type": "noul",
+          "instructions": "Is `state.answer` correct according to `state.evidence`?",
+          "criteria": {
+            "true": "The evidence states or directly implies every part of the answer, with the same numbers, units and dates",
+            "false": "The evidence contradicts the answer, lacks a needed part, or is irrelevant"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "kind": "answer",
+    "status": 200,
+    "headers": {
+      "date": "Wed, 09 Dec 2026 10:41:56 GMT",
+      "x-ratelimit-limit": "10",
+      "x-ratelimit-remaining": "7",
+      "x-ratelimit-reset": "1796812916",
+      "x-ratelimit-used": "3",
+      "x-request-id": "26fa3a08-7b26-451f-ab02-e43eba2202c0"
+    },
+    "body": {
+      "model": "pplx-decider-v1.2",
+      "answers": {
+        "relevance": {
+          "type": "noul",
+          "noul": 0.9889134305927405
+        },
+        "correctness": {
+          "type": "noul",
+          "noul": 0.013028421887975624
+        }
+      },
+      "usage": {
+        "input_tokens": 256
+      }
+    }
+  }
+}

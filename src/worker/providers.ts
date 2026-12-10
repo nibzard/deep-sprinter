@@ -11,9 +11,14 @@ import {
   FixtureModeRefusedError,
   MEASURED_CEREBRAS_CONFIGURATION,
   MEASURED_JEV_CONFIGURATION,
+  MEASURED_PERPLEXITY_CALIBRATION,
+  MEASURED_PERPLEXITY_CONFIGURATION,
   ONE_PROVIDER_RETRIEVAL_CONFIGURATION,
   ProviderError,
   OPENAI_COMPATIBLE_PROVIDER,
+  PERPLEXITY_MODELS,
+  PERPLEXITY_PROVIDER,
+  PERPLEXITY_RATE,
   SYSTEMONE_PROVIDER,
   anthropicModelPrices,
   createAnthropicTextModel,
@@ -24,6 +29,8 @@ import {
   createLocalCorpusSearchProvider,
   createLocalDecisionProvider,
   createLocalGenerationModel,
+  createPerplexityDecisionProvider,
+  createRateLimiter,
   createRuntimeGate,
   localDecisionCalibrationOf,
   localDecisionConfigurationOf,
@@ -49,6 +56,8 @@ import {
   type RetrievalPolicy,
   type RuntimeGate,
   type TextModel,
+  perplexityModelOf,
+  unknownPerplexityModelMessage,
   usageTotalsOf,
 } from '../providers/index';
 import { isProviderApiKey } from '../providers/http';
@@ -85,8 +94,8 @@ export function providerModeOf(value: string | undefined): ProviderMode {
  */
 function requiredKey(
   value: string | undefined,
-  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY' | 'TYPESAFE_API_KEY' | 'ANTHROPIC_API_KEY',
-  provider: 'cerebras' | 'parallel' | 'exa' | typeof JEV | typeof ANTHROPIC_PROVIDER,
+  variable: 'CEREBRAS_API_KEY' | 'PARALLEL_API_KEY' | 'EXA_API_KEY' | 'TYPESAFE_API_KEY' | 'PERPLEXITY_API_KEY' | 'ANTHROPIC_API_KEY',
+  provider: 'cerebras' | 'parallel' | 'exa' | typeof JEV | typeof PERPLEXITY_PROVIDER | typeof ANTHROPIC_PROVIDER,
 ): string {
   const refused = (message: string): ProviderError =>
     new ProviderError('adapter_error', { provider, operation: 'configure', detail: variable, sent: false, message });
@@ -99,8 +108,8 @@ function requiredKey(
   return value;
 }
 
-/** The decision adapters that the worker makes: the hosted Jev, and a local server of the System One protocol. */
-export type DecisionProviderName = typeof JEV | typeof SYSTEMONE_PROVIDER;
+/** The decision adapters that the worker makes: the hosted Jev and the hosted Perplexity, and a local server of the System One protocol. */
+export type DecisionProviderName = typeof JEV | typeof SYSTEMONE_PROVIDER | typeof PERPLEXITY_PROVIDER;
 /** The research adapters that the worker makes: the hosted Cerebras, and a local OpenAI-compatible server. */
 export type ResearchProviderName = 'cerebras' | typeof OPENAI_COMPATIBLE_PROVIDER;
 /** The frontier adapters that the worker makes: the hosted Anthropic. */
@@ -109,19 +118,20 @@ export type FrontierProviderName = typeof ANTHROPIC_PROVIDER;
 export type InferenceProfile = 'hosted' | 'local';
 
 /**
- * `DECISION_PROVIDER` selects the adapter of the decisions: `jev`, the hosted adapter, or `systemone`, a local server
- * of the same protocol. A value that no adapter knows stops the process before it reads a task, and the message names
- * the value. An empty value selects `jev`.
+ * `DECISION_PROVIDER` selects the adapter of the decisions: `jev` or `perplexity`, the hosted adapters, or `systemone`, a
+ * local server of the same protocol. A value that no adapter knows stops the process before it reads a task, and the
+ * message names the value. An empty value selects `jev`.
  */
 export function decisionProviderOf(value: string | undefined): DecisionProviderName {
   const name = value?.trim();
   if (name === undefined || name === '' || name === JEV) return JEV;
   if (name === SYSTEMONE_PROVIDER) return SYSTEMONE_PROVIDER;
+  if (name === PERPLEXITY_PROVIDER) return PERPLEXITY_PROVIDER;
   throw new ProviderError('adapter_error', {
     ...CONFIGURE_SITE,
     detail: 'DECISION_PROVIDER',
     sent: false,
-    message: `DECISION_PROVIDER is "${name}". The worker makes only "${JEV}" and "${SYSTEMONE_PROVIDER}".`,
+    message: `DECISION_PROVIDER is "${name}". The worker makes only "${JEV}", "${SYSTEMONE_PROVIDER}" and "${PERPLEXITY_PROVIDER}".`,
   });
 }
 
@@ -201,6 +211,20 @@ export function inferenceProfileOf(value: string | undefined, research: Research
   return 'local';
 }
 
+/**
+ * The configuration of the Perplexity adapter for the model that `DECISION_MODEL` selects. The adapter has the
+ * configuration of its measurement. A model whose price and calibration this build does not know stops the start, as a
+ * model of the frontier writer does, and the message names the variable and the models that the build knows. The API
+ * stops at the same values with the same message.
+ */
+function perplexityConfigurationOf(value: string | undefined): JevConfiguration {
+  const model = perplexityModelOf(value);
+  if (!PERPLEXITY_MODELS.includes(model)) {
+    throw new ProviderError('adapter_error', { ...CONFIGURE_SITE, detail: 'DECISION_MODEL', sent: false, message: unknownPerplexityModelMessage(model) });
+  }
+  return { ...MEASURED_PERPLEXITY_CONFIGURATION, model };
+}
+
 /** The default of `LOCAL_RUNTIME_MAX_INFLIGHT`: the `--max-concurrent-requests 2` of the Splash server of 2026-12-08. */
 export const LOCAL_RUNTIME_MAX_INFLIGHT = 2;
 
@@ -254,13 +278,18 @@ export interface WorkerProviderOptions {
   readonly frontierModel?: string;
   /** The key of the frontier provider (live mode): `ANTHROPIC_API_KEY`. It goes to no log and to no error. */
   readonly frontierApiKey?: string;
-  /** `DECISION_PROVIDER`: `jev` or `systemone`. Without a value the worker makes `jev`. */
+  /** `DECISION_PROVIDER`: `jev`, `perplexity` or `systemone`. Without a value the worker makes `jev`. */
   readonly decisionProvider?: string;
-  /** `DECISION_MODEL` (live mode). A value replaces the model of the configuration of the decision adapter. */
+  /**
+   * `DECISION_MODEL` (live mode). For `jev`, a value replaces the model of the configuration of the adapter, and it can be
+   * any name. For `perplexity`, the value must be empty or name a model of `PERPLEXITY_MODELS`.
+   */
   readonly decisionModel?: string;
-  /** The key of the decision provider (live mode): `TYPESAFE_API_KEY`. It goes to no log and to no error. */
+  /** The key of Jev (live mode): `TYPESAFE_API_KEY`. The worker reads it when `DECISION_PROVIDER` is `jev`. It goes to no log and to no error. */
   readonly decisionApiKey?: string;
-  /** A configuration of the decision adapter from the deployment settings. Without it: `MEASURED_JEV_CONFIGURATION`. */
+  /** The key of Perplexity (live mode): `PERPLEXITY_API_KEY`. The worker reads it when `DECISION_PROVIDER` is `perplexity`. It goes to no log and to no error. */
+  readonly perplexityApiKey?: string;
+  /** A configuration of the Jev adapter from the deployment settings. Without it: `MEASURED_JEV_CONFIGURATION`. */
   readonly jevConfiguration?: JevConfiguration;
   /**
    * The hook that reserves the budget of one call that the fallback of the decisions makes to the research model
@@ -387,9 +416,9 @@ export function fallbackLogFields(record: FallbackRecord): Readonly<Record<strin
  * - The result states the policy that made the writers (`writerPolicy`). The service of the process makes the
  *   configuration of its runs with it, so that the writer that the configuration of a run names is a writer of the
  *   process. The policy also seals the calibration of the decision provider of the process into each run.
- * - `DECISION_PROVIDER` selects the decision adapter. The worker makes `jev` only, in each mode. A value that it does
+ * - `DECISION_PROVIDER` selects the decision adapter: `jev`, `perplexity` or `systemone`. A value that the worker does
  *   not make throws `adapter_error` with the detail `DECISION_PROVIDER`, and the message names the value.
- * - The live mode makes its decision provider with `createJevDecisionProvider`, in its fallback (T109; spec.md §5.2,
+ * - The live mode makes its decision provider `jev` with `createJevDecisionProvider`, in its fallback (T109; spec.md §5.2,
  *   §5.4). The adapter gets the ledger, the clock and the client of the process. Admission seals a calibration into each
  *   run, and the process makes one decision provider for each calibration: `decisionsFor` gives the provider of a
  *   calibration and makes it at its first call. The adapter validates the calibration, so a calibration of another
@@ -398,6 +427,13 @@ export function fallbackLogFields(record: FallbackRecord): Readonly<Record<strin
  *   so that error stops the process before it opens a queue. Without `DECISION_MODEL` and without a configuration of the
  *   adapter, the calibration is `MEASURED_JEV_CALIBRATION`. `jevCalibrationOf` makes the calibration of another model,
  *   and the API seals the same calibration into the runs that it admits.
+ * - `DECISION_PROVIDER=perplexity` makes the decision provider of the Perplexity Decisions API with
+ *   `createPerplexityDecisionProvider`. It has the configuration and the calibration of `pplx-decider-v1.2`
+ *   (`MEASURED_PERPLEXITY_CONFIGURATION`, `MEASURED_PERPLEXITY_CALIBRATION`), and its key is `PERPLEXITY_API_KEY`, with
+ *   the rule of the other keys. `DECISION_MODEL` must be empty or name that model: an alias moves to a newer model, whose
+ *   price and calibration this build does not know, so another name stops the start with the detail `DECISION_MODEL`. The
+ *   API seals the same calibration and stops at the same values. Each request of the adapter waits in one limiter of the
+ *   rate of the process, because the limit of the provider is that of the organization.
  * - The fixture mode gives its fixture decision provider to each run, with no fallback. That provider implements
  *   `DecisionProvider` only, so the rules of the worker make each other decision. Its policy seals the calibration of
  *   that provider (`FIXTURE_DECISION_CALIBRATION`).
@@ -484,20 +520,25 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
           now,
           ...fetch,
         });
-  // The decision provider Jev (T109). Without a configuration the adapter uses the measured configuration, and
-  // `DECISION_MODEL` replaces the model of the request. The model of the request decides the calibration that the
-  // process seals into its runs.
-  const decisionModel = selectedJevModel(options.decisionModel);
+  // The decision adapters (T109). A local adapter has the configuration of its server. The hosted adapters have the
+  // configuration of their measurement, and `DECISION_MODEL` selects the model of the request: any name for Jev, and a
+  // versioned model for Perplexity. The model of the request decides the calibration that the process seals into its runs.
   const local = decisionProvider === SYSTEMONE_PROVIDER;
-  // The local adapter has the configuration of its server. Its errors stop the start, as a missing key does.
-  const jevConfiguration: JevConfiguration | undefined = local
+  const perplexity = decisionProvider === PERPLEXITY_PROVIDER;
+  const decisionModel = local || perplexity ? undefined : selectedJevModel(options.decisionModel);
+  // The errors of a configuration stop the start, as a missing key does.
+  const decisionConfiguration: JevConfiguration | undefined = local
     ? localDecisionConfigurationOf(options.decisionBaseUrl, options.decisionModel)
-    : decisionModel === undefined
-      ? options.jevConfiguration
-      : { ...(options.jevConfiguration ?? MEASURED_JEV_CONFIGURATION), model: decisionModel };
-  // A local server needs no key.
-  const decisionApiKey = local ? '' : requiredKey(options.decisionApiKey, 'TYPESAFE_API_KEY', JEV);
+    : perplexity
+      ? perplexityConfigurationOf(options.decisionModel)
+      : decisionModel === undefined
+        ? options.jevConfiguration
+        : { ...(options.jevConfiguration ?? MEASURED_JEV_CONFIGURATION), model: decisionModel };
+  // A local server needs no key. Each hosted adapter reads the variable of its own key.
+  const decisionApiKey = local ? '' : perplexity ? requiredKey(options.perplexityApiKey, 'PERPLEXITY_API_KEY', PERPLEXITY_PROVIDER) : requiredKey(options.decisionApiKey, 'TYPESAFE_API_KEY', JEV);
   const decisionGate = local ? gateOf(options.decisionBaseUrl) : undefined;
+  // The limit of the rate of Perplexity is that of the organization, so the adapters of the process share one limiter.
+  const perplexityRate = perplexity ? createRateLimiter(PERPLEXITY_RATE.limit, PERPLEXITY_RATE.windowMs, now) : undefined;
   // The fallback makes no reservation of its own. The hook of the caller reserves a call, and without the hook the
   // budget of the process admits none: the fallback then uses its rules only.
   const reserve: ResearchFallback['reserve'] = options.reserveDecisionFallback ?? ((): undefined => undefined);
@@ -507,9 +548,19 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       if (isDeepStrictEqual(sealed, calibration)) return known;
     }
     const primary =
-      local && jevConfiguration !== undefined
-        ? createLocalDecisionProvider(jevConfiguration, calibration, { ledger, now, ...(decisionGate === undefined ? {} : { gate: decisionGate }), ...fetch })
-        : createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(jevConfiguration === undefined ? {} : { configuration: jevConfiguration }), calibration, ...fetch });
+      local && decisionConfiguration !== undefined
+        ? createLocalDecisionProvider(decisionConfiguration, calibration, { ledger, now, ...(decisionGate === undefined ? {} : { gate: decisionGate }), ...fetch })
+        : perplexity
+          ? createPerplexityDecisionProvider({
+              apiKey: decisionApiKey,
+              configuration: decisionConfiguration,
+              calibration,
+              ledger,
+              now,
+              ...(perplexityRate === undefined ? {} : { rateLimiter: perplexityRate }),
+              ...fetch,
+            })
+          : createJevDecisionProvider({ apiKey: decisionApiKey, ledger, now, ...(decisionConfiguration === undefined ? {} : { configuration: decisionConfiguration }), calibration, ...fetch });
     const made = withDecisionFallback({
       primary,
       research: { model: research, reserve },
@@ -544,7 +595,12 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
           ...fetch,
         }));
   // The report writers of the process. The `default` writer is the research model, and the `sota` writer is the frontier model.
-  const calibration = local && jevConfiguration !== undefined ? localDecisionCalibrationOf(jevConfiguration.model) : jevCalibrationOf(jevConfiguration?.model);
+  const calibration =
+    local && decisionConfiguration !== undefined
+      ? localDecisionCalibrationOf(decisionConfiguration.model)
+      : perplexity
+        ? MEASURED_PERPLEXITY_CALIBRATION
+        : jevCalibrationOf(decisionConfiguration?.model);
   const policy =
     options.writerPolicy ??
     writerPolicyOf({ provider: research.provider, model: research.model }, frontier === undefined ? null : { provider: frontier.provider, model: frontier.model }, calibration);

@@ -143,9 +143,10 @@ function settingsOf(partial: Partial<WorkerSettings> | undefined, environment: N
  *
  * 1. The process makes its providers. The mode comes from the deployment setting `PROVIDER_MODE`. An adapter that
  *    cannot start throws before the process opens a queue, and the caller reports the error. In the live mode the
- *    decision provider comes from `DECISION_PROVIDER`, `DECISION_MODEL` and `TYPESAFE_API_KEY` (T109): the process makes
- *    the provider of the calibration of its policy here, so a missing key stops the start. The `sota` report writer
- *    comes from `FRONTIER_PROVIDER`, `FRONTIER_MODEL` and the key of that provider (spec.md §5.3).
+ *    decision provider comes from `DECISION_PROVIDER`, `DECISION_MODEL` and the key of that provider: `TYPESAFE_API_KEY`
+ *    for `jev` (T109), and `PERPLEXITY_API_KEY` for `perplexity`. The process makes the provider of the calibration of
+ *    its policy here, so a missing key stops the start. The `sota` report writer comes from `FRONTIER_PROVIDER`,
+ *    `FRONTIER_MODEL` and the key of that provider (spec.md §5.3).
  * 2. The process makes one pool of connections, one attempt ledger, and one `Absurd` client for each queue. It starts
  *    a worker for each queue that it serves. The client of the queue of the coordinator gets a second pool, with a few
  *    connections of its own: a round of the coordinator holds the row of its run in one connection of the shared pool,
@@ -171,6 +172,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     ofDeployment(given.searchApiKey, 'PARALLEL_API_KEY'),
     ofDeployment(given.exaApiKey, 'EXA_API_KEY'),
     ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey),
+    ofDeployment(given.perplexityApiKey, WORKER_ENVIRONMENT.perplexityApiKey),
     ofDeployment(given.frontierApiKey, WORKER_ENVIRONMENT.frontierApiKey),
   ].filter((secret): secret is string => secret !== undefined && secret !== '');
   const log = options.log ?? consoleLog(secrets);
@@ -194,6 +196,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
     const decisionProvider = ofDeployment(given.decisionProvider, WORKER_ENVIRONMENT.decisionProvider);
     const decisionModel = ofDeployment(given.decisionModel, WORKER_ENVIRONMENT.decisionModel);
     const decisionApiKey = ofDeployment(given.decisionApiKey, WORKER_ENVIRONMENT.decisionApiKey);
+    const perplexityApiKey = ofDeployment(given.perplexityApiKey, WORKER_ENVIRONMENT.perplexityApiKey);
     const inferenceProfile = ofDeployment(given.inferenceProfile, WORKER_ENVIRONMENT.inferenceProfile);
     const frontierProvider = ofDeployment(given.frontierProvider, WORKER_ENVIRONMENT.frontierProvider);
     const frontierModel = ofDeployment(given.frontierModel, WORKER_ENVIRONMENT.frontierModel);
@@ -215,6 +218,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<WorkerHa
       ...(decisionProvider === undefined ? {} : { decisionProvider }),
       ...(decisionModel === undefined ? {} : { decisionModel }),
       ...(decisionApiKey === undefined ? {} : { decisionApiKey }),
+      ...(perplexityApiKey === undefined ? {} : { perplexityApiKey }),
       ...(inferenceProfile === undefined ? {} : { inferenceProfile }),
       ...(frontierProvider === undefined ? {} : { frontierProvider }),
       ...(frontierModel === undefined ? {} : { frontierModel }),

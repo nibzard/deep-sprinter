@@ -222,7 +222,7 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   researchBaseUrl: 'RESEARCH_BASE_URL',
   /** `hosted` or `local`. The profile `local` refuses each hosted model adapter. */
   inferenceProfile: 'INFERENCE_PROFILE',
-  /** The decision provider: `jev` or `systemone`. The worker reads it in the two modes, and `jev` is the value without the variable. */
+  /** The decision provider: `jev`, `perplexity` or `systemone`. The worker reads it in the two modes, and `jev` is the value without the variable. */
   decisionProvider: 'DECISION_PROVIDER',
   /** The base address of the `systemone` server, for example `http://127.0.0.1:8123/v1`. */
   decisionBaseUrl: 'DECISION_BASE_URL',
@@ -232,10 +232,12 @@ export const WORKER_ENVIRONMENT = Object.freeze({
   callBudget: 'WORKER_CALL_BUDGET_MS',
   /** A JSON array of regular expressions. A search result whose link matches one of them gives no source. */
   refusedLinkPatterns: 'SEARCH_REFUSED_LINK_PATTERNS',
-  /** `DECISION_MODEL`. Without the variable, the decision adapter requests the model of the measured configuration. */
+  /** `DECISION_MODEL`. Without the variable, a hosted decision adapter requests the model of its measured configuration. */
   decisionModel: 'DECISION_MODEL',
-  /** The key of the decision provider of the live mode: `TYPESAFE_API_KEY`. */
+  /** The key of Jev, the decision provider `jev`, in the live mode. */
   decisionApiKey: 'TYPESAFE_API_KEY',
+  /** The key of Perplexity, the decision provider `perplexity`, in the live mode. */
+  perplexityApiKey: 'PERPLEXITY_API_KEY',
 });
 
 /** The log that the Absurd client of a queue gets: its messages go to the debug level of the worker. */
