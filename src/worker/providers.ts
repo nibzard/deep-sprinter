@@ -23,6 +23,7 @@ import {
   anthropicModelPrices,
   createAnthropicTextModel,
   createCerebrasResearchModel,
+  createDirectPageReader,
   createExaSearchProvider,
   createFixtureProviders,
   createJevDecisionProvider,
@@ -48,6 +49,7 @@ import {
   type ExaConfiguration,
   type FallbackRecord,
   type JevConfiguration,
+  type PageReader,
   type ParallelConfiguration,
   type PolicyProvider,
   type ProviderAttemptLedger,
@@ -334,6 +336,11 @@ export interface WorkerProviderOptions {
    * JSON, so it has no second judge without this value.
    */
   readonly judge?: WorkerProviders['judge'];
+  /**
+   * The reader of public pages in place of the reader of the process (spec.md §4.4). A test gives a reader that it
+   * controls. Without it, the live mode reads pages with the direct reader, and the fixture mode reads no page.
+   */
+  readonly pages?: PageReader;
   /** A fixture set in place of the default set (fixture mode). Its type is `FixtureSetInput`. */
   readonly fixtures?: unknown;
   /** The documents of the local corpus search provider (fixture mode). Without them: the search adapter of the fixture set. */
@@ -438,6 +445,8 @@ export function fallbackLogFields(record: FallbackRecord): Readonly<Record<strin
  *   `DecisionProvider` only, so the rules of the worker make each other decision. Its policy seals the calibration of
  *   that provider (`FIXTURE_DECISION_CALIBRATION`).
  * - A caller that states `decisions` gives one decision provider to each run, and the process makes none.
+ * - The live mode reads public pages with `createDirectPageReader`, and the attempt ledger of the process records each
+ *   read. The fixture mode reads no page. A caller that states `pages` gives its reader to each run.
  */
 export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
   const { mode, ledger, now } = options;
@@ -467,6 +476,8 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
       mode,
       label: fixture.label,
       retrieval: retrievalOf({ name: corpus === null ? 'fixture' : corpus.provider, search: corpus ?? fixture.search }, undefined, options.retrievalConfiguration, options.refusedLinkPatterns, now, budget),
+      // The fixture mode reads no page: it makes no request that its fixture set does not state.
+      ...(options.pages === undefined ? {} : { pages: options.pages }),
       research: fixture.research,
       decisions,
       decisionsFor: () => decisions,
@@ -616,6 +627,8 @@ export function makeProviders(options: WorkerProviderOptions): WorkerProviders {
     mode,
     label: null,
     retrieval: retrievalOf({ name: search.provider, search }, exa === undefined ? undefined : { name: exa.provider, search: exa }, options.retrievalConfiguration, options.refusedLinkPatterns, now, budget),
+    // The reader of public pages (spec.md §4.4). It reads a page with one direct request, and its attempt has no charge.
+    pages: options.pages ?? createDirectPageReader({ ledger, now, ...fetch }),
     research,
     // The research model answers constrained JSON, so it is the second judge of the worker.
     judge: options.judge ?? research,

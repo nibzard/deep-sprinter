@@ -184,7 +184,10 @@ describe('contracts and module boundaries', () => {
       ['src/worker/lease.ts', 'absurd-sdk'],
     ];
     for (const [file, name] of imports) expect(valueModulesOf(join(root, file)), file).toContain(name);
-    expect(Object.keys(manifest.dependencies)).toEqual(['absurd-sdk', 'pg', 'zod']);
+    // `defuddle` and `linkedom` convert a page to Markdown in the adapter of the direct read.
+    const markdown = valueModulesOf(join(root, 'src/providers/direct/markdown.ts'));
+    expect(['defuddle/node', 'linkedom'].every((name) => markdown.includes(name))).toBe(true);
+    expect(Object.keys(manifest.dependencies)).toEqual(['absurd-sdk', 'defuddle', 'linkedom', 'pg', 'zod']);
   });
 });
 

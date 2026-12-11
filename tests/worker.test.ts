@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import * as nodeTimers from 'node:timers/promises';
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TaskContext, TimeoutError, type WorkerOptions as SdkWorkerOptions } from 'absurd-sdk';
 import pg from 'pg';
-import { PASSAGE_TEXT_CHARS, citationIndexFor, hasUnstorableText, type EvidenceLedger, type ResearchDossier, type SourceCapture, type SourceSnapshot } from '../src/research/evidence/index';
+import { PAGE_PASSAGES, PASSAGE_TEXT_CHARS, citationIndexFor, hasUnstorableText, type EvidenceLedger, type ResearchDossier, type SourceCapture, type SourceSnapshot } from '../src/research/evidence/index';
 import type { ReportChunk } from '../src/research/reports/index';
 import type { ResearchPlan, RunRequestInput } from '../src/research/runs/index';
 import { isTerminalStatus, type ModeTuning, type ResearchRun } from '../src/research/runs/index';
@@ -32,10 +32,12 @@ import {
   SYSTEMONE_PROVIDER,
   ProviderError,
   canonicalizeUrl,
+  createDirectPageReader,
   createRetrievalPolicy,
   excerptSnapshotOf,
   jevCalibrationOf,
   normalizeQuery,
+  retrievedResultsOf,
   selectReportWriter,
   uniqueQueries,
   writeReport,
@@ -45,14 +47,18 @@ import {
   type DecisionFallback,
   type ExtractionInput,
   type FallbackNeed,
+  type PageReader,
+  type PageTransport,
   type ParallelSearchProvider,
   type PlanOptions,
   type ProviderAttemptLedger,
   type ProviderOperation,
+  type RetrievalOutcome,
   type RetrievalRequest,
   type SearchProvider,
   type SearchRequest,
   type SearchResult,
+  type SourceJudgment,
 } from '../src/providers/index';
 import { RESEARCH_MODE_PRESETS, admitRun } from '../src/research/runs/index';
 import { ApiStartError, deploymentConfiguration, startApi } from '../src/api/index';
@@ -102,7 +108,7 @@ import {
   type WorkerSettings,
   type WorkerTaskType,
 } from '../src/worker/index';
-import type { JobHandlerDependencies } from '../src/worker/jobs';
+import { PAGE_READS_PER_BRANCH, PAGE_READS_PER_QUERY, PAGE_STARTS_PER_BRANCH, PAGE_STARTS_PER_QUERY, PAGE_WAIT_MS, type JobHandlerDependencies } from '../src/worker/jobs';
 import { Lease } from '../src/worker/lease';
 import { cancelInQueue, spawnTask } from '../src/worker/reconcile';
 import { TaskParameters } from '../src/worker/pools';
@@ -793,9 +799,9 @@ async function admitJob(run: ResearchRun, taskType: Exclude<WorkerTaskType, 'res
   return { runId: run.id, taskKey, attempt: 1 };
 }
 
-/** A run in research with its plan in the ledger. */
-async function plannedRun(providers: WorkerProviders): Promise<{ run: ResearchRun; plan: ResearchPlan }> {
-  const run = await newRun();
+/** A run in research with its plan in the ledger. `patch` changes the request of the run. */
+async function plannedRun(providers: WorkerProviders, patch: Record<string, unknown> = {}): Promise<{ run: ResearchRun; plan: ResearchPlan }> {
+  const run = await newRun(patch);
   await service.advanceRun(run.id, { to: 'researching' });
   const plan = await providers.research.plan(run.request.topic, callContext(run.id));
   await service.setPlan(run.id, { plan });
@@ -3724,6 +3730,447 @@ describe('the job adapter', () => {
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);
 
+  /** A part of a page in full that states no term of the research of the tests of the pages. It fills almost one passage. */
+  const historyOf = (index: number): string => `Section ${index}\n${'This part of the page describes the history of the company and its products. '.repeat(12).trim()}`;
+  const QUARTER_TITLE = 'Quarterly revenue rises 62% to $57 billion';
+  const OUTLOOK = '## Outlook\n\nThe company expects revenue of $65.0 billion in the next quarter, plus or minus 2%.';
+  /** The start of the page in full: a heading and the sentence that it names. */
+  const HEAD = '# The results of the quarter\n\nThe company makes chips for data centers. Its revenue was $57.0 billion in the quarter.';
+  /** The Markdown of a page in full: its start, three parts without a term of the research, and its outlook. */
+  const PAGE = [HEAD, historyOf(1), historyOf(2), historyOf(3), OUTLOOK].join('\n\n');
+  /** The judgment of a source that helps to answer the question (`yes`) or does not (`no`). `uncertain` states a doubt, and `primary` a primary source. */
+  const relevantSource = (label: 'yes' | 'no', patch: { uncertain?: true; primary?: true } = {}): SourceJudgment => ({
+    source: 'decision_provider',
+    relevance: { decision: { label, score: label === 'yes' ? 0.95 : 0.05, ...(patch.uncertain === undefined ? {} : { uncertain: true }) } },
+    primarySource: { decision: { label: patch.primary === true ? 'yes' : 'no' } },
+  });
+  /** The outcome of a search that gives `results` and makes no attempt of a provider. */
+  const outcomeOf = (results: readonly SearchResult[]): RetrievalOutcome => {
+    const { results: found, refused } = retrievedResultsOf({ provider: 'fixture', retrievedAt: new Date().toISOString(), results });
+    return { results: found, refused, duplicates: 0, attempts: [], durationMs: 1 };
+  };
+  interface PageCall {
+    readonly key: string;
+    readonly sourceId: string;
+    readonly text: string;
+  }
+  /** The outcome of a task of a branch as a record that a test reads. */
+  type BranchResult = Record<string, unknown>;
+
+  test('the branch job reads in full the pages that the decision provider judged relevant, and the extraction reads their passages', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // Five results. The page of the first answers. The second leads to a notice that refuses the client, and the third
+    // to a page that refuses with its status. The fourth is relevant without certainty, and the fifth is not relevant.
+    const results: SearchResult[] = [
+      { url: 'https://news.example.org/quarter', title: QUARTER_TITLE, snippet: 'The company reported revenue of $57.0 billion for the quarter, up 62% from a year ago.' },
+      { url: 'https://guard.example.org/quarter', title: 'Quarterly revenue rises 62% at a site behind a challenge', snippet: 'The snippet of a page behind a challenge of the browser.' },
+      { url: 'https://paywall.example.org/quarter', title: 'Quarterly revenue rises 62%, the analysis of a paid site', snippet: 'The snippet of a page that a paid site gives to a search.' },
+      { url: 'https://doubt.example.org/quarter', title: 'Quarterly revenue rises 62%, a report without a source', snippet: 'The snippet of a page whose relevance is in doubt.' },
+      { url: 'https://history.example.org/company', title: 'The history of the company', snippet: 'The snippet of a page that does not help to answer the question.' },
+    ];
+    const judgments = [relevantSource('yes', { primary: true }), relevantSource('yes'), relevantSource('yes'), relevantSource('yes', { uncertain: true }), relevantSource('no')];
+    /** Each request that the reader made, in their order. */
+    const requested: string[] = [];
+    const network: PageTransport = async (url) => {
+      // Each host states that it has no file of robots, so its rules permit each page.
+      if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+      requested.push(url);
+      return url.includes('paywall.example.org') ? new Response('Forbidden', { status: 403 }) : new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } });
+    };
+    // The page of the second result is a notice. Its title is not the title that the search named.
+    const parse = async (_html: string, url: string): Promise<{ title: string; content: string }> =>
+      url.includes('guard.example.org') ? { title: 'Just a moment...', content: PAGE } : { title: `${QUARTER_TITLE} - Example News`, content: PAGE };
+    let given: ExtractionInput | undefined;
+    const made = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map((_, index) => judgments[index]!) },
+      pages: createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse }),
+    });
+    // The model of the test states one claim. Its quote is in the last passage of the page in full.
+    const research: WorkerProviders['research'] = {
+      ...made.research,
+      extract: async (input: ExtractionInput) => {
+        given = input;
+        const page = input.sources.find((source) => source.captureType === 'full_content') as SourceSnapshot;
+        const last = (input.passages ?? []).filter((passage) => passage.sourceId === page.id).at(-1) as PageCall;
+        return { claims: [{ text: 'The company expects revenue of $65.0 billion in the next quarter.', quote: 'The company expects revenue of $65.0 billion in the next quarter, plus or minus 2%.', sourceId: last.sourceId }] };
+      },
+      analyze: async () => ({ followUpQueries: [], notes: 'The notes of the analysis of the test.' }),
+    };
+    // The search of the test gives the six results for its one query.
+    const retrieval = { ...made.retrieval, retrieve: async () => outcomeOf(results) };
+    const providers: WorkerProviders = { ...made, research, retrieval };
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler, log } = jobHandler('research.branch', providers);
+
+    const task = await runBranch(run, branch, ['revenue of the next quarter'], handler);
+
+    // The judgments selected three pages, and the reads start together. The fourth and the fifth result give no read.
+    // The second and the third result give no page, and no other result of the search takes their places.
+    expect(requested.slice().sort()).toEqual(['https://guard.example.org/quarter', 'https://news.example.org/quarter', 'https://paywall.example.org/quarter']);
+    const result = task.result as BranchResult;
+    expect(result.outcome).toBe('applied');
+    // Five sources give a passage: the page in full with three passages, and four excerpts with one each. The model read
+    // each passage, and it kept its one claim.
+    // The passages of the page: its start, the first part that states no term (the three tie), and its outlook.
+    const passagesOfPage = [HEAD, historyOf(1), OUTLOOK];
+    expect(result).toMatchObject({ sources: 5, judged: 5, reading: { passages: 7, pages: 1, unreadable: 0, read: 7, stated: 1, kept: 1 } });
+    // The source that is relevant without certainty and the source that is not relevant go to the verification.
+    expect(result.review).toHaveLength(2);
+
+    const input = given as ExtractionInput;
+    const page = input.sources.find((source) => source.captureType === 'full_content') as SourceSnapshot;
+    expect(page).toMatchObject({ provider: 'direct', captureType: 'full_content', url: 'https://news.example.org/quarter', canonicalUrl: 'https://news.example.org/quarter', title: `${QUARTER_TITLE} - Example News` });
+    // The page takes the place of its excerpt. It comes first, because the decision provider judged its source a primary source.
+    expect(input.sources).toHaveLength(5);
+    expect(input.sources[0]?.id).toBe(page.id);
+    expect(input.sources.slice(1).map((source) => source.url)).toEqual(results.slice(1).map((result) => result.url));
+    expect(input.sources.some((source) => source.provider !== 'direct' && source.canonicalUrl === 'https://news.example.org/quarter')).toBe(false);
+    // The page gives three passages: its start and the two parts with the best score, in their order in the page. Each is a part of the page.
+    const passages = (input.passages ?? []) as PageCall[];
+    expect(passages.map((passage) => passage.key)).toEqual(passages.map((_, index) => `p${index}`));
+    expect(passages.filter((passage) => passage.sourceId === page.id).map((passage) => passage.text)).toEqual(passagesOfPage);
+    for (const text of passagesOfPage) {
+      expect(PAGE).toContain(text);
+      expect(Array.from(text).length).toBeLessThanOrEqual(PASSAGE_TEXT_CHARS);
+    }
+    expect(passages.filter((passage) => passage.sourceId !== page.id).map((passage) => passage.text)).toEqual(results.slice(1).map((result) => result.snippet));
+
+    const { ledger } = await service.loadRun(run.id);
+    // The batch of the query keeps the excerpt of the result, and the batch of the task states the page in full. The two
+    // captures are two sources of one page, and a client of the run counts that page once.
+    const ofResult = ledger?.sources.filter((source) => source.canonicalUrl === 'https://news.example.org/quarter') ?? [];
+    expect(ofResult.map((source) => source.captureType).sort()).toEqual(['full_content', 'search_excerpt']);
+    expect(ledger?.batchIds).toHaveLength(2);
+    expect(ledger?.sources).toHaveLength(6);
+    expect(new Set(citationIndexFor(ledger?.sources ?? []).filter((citation) => citation.canonicalUrl === 'https://news.example.org/quarter').map((citation) => citation.citationId))).toHaveLength(1);
+    expect(ledger?.passages.filter((passage) => passage.sourceId === page.id).map((passage) => passage.text)).toEqual(passagesOfPage);
+    // The candidate cites the passage of the page that holds its quote, and it names the tier of its source.
+    const [candidate] = ledger?.candidates ?? [];
+    expect(candidate).toMatchObject({ text: 'The company expects revenue of $65.0 billion in the next quarter.', evidence: [{ relation: 'supports', sourceTier: 'primary' }] });
+    expect(ledger?.passages.find((passage) => passage.id === candidate?.evidence[0]?.passageId)).toMatchObject({ sourceId: page.id, text: OUTLOOK });
+    expect(await storedContent(run.id, page.id)).toBe(PAGE);
+    // The ledger of attempts holds the three reads. A read that the page refused is an attempt that failed. The three
+    // reads start together, so their order is not fixed.
+    expect((await attemptsOf(run.id)).filter((attempt) => attempt.provider === 'direct').map((attempt) => attempt.status).sort()).toEqual(['failed', 'succeeded', 'succeeded']);
+    expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a branch reads at most three pages for one search and eight pages for the branch', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // Four results that help to answer the question for each of three queries. Each page answers.
+    const resultsOf = (query: string): SearchResult[] =>
+      Array.from({ length: 4 }, (_, index) => ({ url: `https://${query}-${index}.example.org/story`, title: `The story ${index} of ${query}`, snippet: `The snippet of the story ${index} of ${query} states a revenue of $${index} million.` }));
+    const queries = ['revenue', 'margin', 'outlook'];
+    /** Each request that the reader made, in their order. */
+    const requested: string[] = [];
+    const providers = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes')) },
+      pages: createDirectPageReader({
+        ledger: ledgerOf(),
+        fetch: async (url) => {
+          // Each host states that it has no file of robots, so its rules permit each page.
+          if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+          requested.push(url);
+          return new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } });
+        },
+        lookup: async () => ['93.184.216.34'],
+        parse: async (_html, url) => ({ title: `The story of ${new URL(url).hostname.split('.')[0]}`, content: PAGE }),
+      }),
+    });
+    const retrieval = { ...providers.retrieval, retrieve: async (request: RetrievalRequest) => outcomeOf(resultsOf(request.query)) };
+    const withSearch: WorkerProviders = { ...providers, retrieval };
+    const { run, plan } = await plannedRun(withSearch);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler } = jobHandler('research.branch', withSearch);
+
+    const task = await runBranch(run, branch, queries, handler);
+
+    // Each search selects three of its four pages, so the fourth result of a search gives no read. The three searches
+    // select nine pages. The eighth page is the last that the branch reads, and the search that ends last loses a page.
+    expect(requested).toHaveLength(PAGE_READS_PER_BRANCH);
+    expect(requested.filter((url) => url.includes('-3.')).length).toBe(0);
+    expect(queries.map((query) => requested.filter((url) => url.includes(`.${query}-`) || url.includes(`://${query}-`)).length).sort()).toEqual([PAGE_READS_PER_QUERY - 1, PAGE_READS_PER_QUERY, PAGE_READS_PER_QUERY]);
+    // Each result is one source: eight pages that give three passages each, and four excerpts that give one each.
+    const excerpts = 4 * queries.length - PAGE_READS_PER_BRANCH;
+    expect(task.result).toMatchObject({ sources: 4 * queries.length, judged: 4 * queries.length, review: [], reading: { passages: PAGE_READS_PER_BRANCH * PAGE_PASSAGES + excerpts, pages: PAGE_READS_PER_BRANCH, read: PAGE_READS_PER_BRANCH * PAGE_PASSAGES + excerpts } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a read that gives no page gives its place to the next result of the search', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // Five results that help to answer the question. The first is a file of PDF, the second refuses the client, and the
+    // third is a notice with another title. The fourth and the fifth answer.
+    const results: SearchResult[] = [
+      { url: 'https://file.example.org/quarter', title: `${QUARTER_TITLE}, the filing`, snippet: 'The snippet of a file of PDF.' },
+      { url: 'https://refused.example.org/quarter', title: `${QUARTER_TITLE}, the release`, snippet: 'The snippet of a page that refuses the client.' },
+      { url: 'https://notice.example.org/quarter', title: `${QUARTER_TITLE}, the report`, snippet: 'The snippet of a page behind a challenge of the browser.' },
+      { url: 'https://fourth.example.org/quarter', title: `${QUARTER_TITLE}, the fourth result`, snippet: 'The snippet of the fourth result of the search.' },
+      { url: 'https://fifth.example.org/quarter', title: `${QUARTER_TITLE}, the fifth result`, snippet: 'The snippet of the fifth result of the search.' },
+    ];
+    const network: PageTransport = async (url) => {
+      // Each host states that it has no file of robots, so its rules permit each page.
+      if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+      if (url.includes('file.example.org')) return new Response('%PDF-1.7', { headers: { 'content-type': 'application/pdf' } });
+      return url.includes('refused.example.org')
+        ? new Response('Forbidden', { status: 403 })
+        : new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } });
+    };
+    // The page of the third result is a notice. Its title is not the title that the search named.
+    const parse = async (_html: string, url: string): Promise<{ title: string; content: string }> =>
+      url.includes('notice.example.org') ? { title: 'Just a moment...', content: PAGE } : { title: `${QUARTER_TITLE} - Example News`, content: PAGE };
+    /**
+     * The start and the end of each read of the branch, in their order. The reads that start together reach a page in
+     * no fixed order, so the test reads the calls that the job makes to the reader.
+     */
+    const events: ['start' | 'end', string][] = [];
+    const reader = createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse });
+    const pages: PageReader = {
+      read: (url, context) => {
+        events.push(['start', url]);
+        return reader.read(url, context).then(
+          (page) => {
+            events.push(['end', url]);
+            return page;
+          },
+          (error: unknown) => {
+            events.push(['end', url]);
+            throw error;
+          },
+        );
+      },
+    };
+    let given: ExtractionInput | undefined;
+    const made = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes')) },
+      pages,
+    });
+    const research: WorkerProviders['research'] = {
+      ...made.research,
+      extract: async (input: ExtractionInput) => {
+        given = input;
+        return { claims: [] };
+      },
+      analyze: async () => ({ followUpQueries: [], notes: 'The notes of the analysis of the test.' }),
+    };
+    const retrieval = { ...made.retrieval, retrieve: async () => outcomeOf(results) };
+    const providers: WorkerProviders = { ...made, research, retrieval };
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler, log } = jobHandler('research.branch', providers);
+
+    const task = await runBranch(run, branch, ['revenue of the next quarter'], handler);
+
+    // The three first results start their reads together, before any of them ends, and they give no page. The fourth
+    // result starts its read after the end of one of them, and the fifth result after the end of two. The search has no
+    // third page.
+    const urls = results.map((result) => result.url);
+    expect(events.slice(0, 3)).toEqual(urls.slice(0, 3).map((url) => ['start', url]));
+    /** The count of the reads of the three first results that ended before the read of the result at `url` started. */
+    const endedBefore = (url: string): number =>
+      events.slice(0, events.findIndex(([phase, of]) => phase === 'start' && of === url)).filter(([phase, of]) => phase === 'end' && urls.slice(0, 3).includes(of)).length;
+    expect([endedBefore(urls[3] as string), endedBefore(urls[4] as string)]).toEqual([1, 2]);
+    // Each result gives one read, and each read ends.
+    expect(events.filter(([phase]) => phase === 'start').map(([, url]) => url).sort()).toEqual(urls.slice().sort());
+    expect(events.filter(([phase]) => phase === 'end')).toHaveLength(results.length);
+    // Each result is one source: two pages that give three passages each, and three excerpts that give one each.
+    expect(task.result).toMatchObject({ outcome: 'applied', sources: 5, review: [], reading: { passages: 2 * PAGE_PASSAGES + 3, pages: 2, read: 2 * PAGE_PASSAGES + 3 } });
+    const input = given as ExtractionInput;
+    expect(input.sources.map((source) => `${source.captureType} ${source.url}`).sort()).toEqual(
+      [...results.slice(0, 3).map((result) => `search_excerpt ${result.url}`), ...results.slice(3).map((result) => `full_content ${result.url}`)].sort(),
+    );
+    // The ledger of attempts holds the five reads. The read that the page refused is an attempt that failed.
+    const attempts = (await attemptsOf(run.id)).filter((attempt) => attempt.provider === 'direct');
+    expect(attempts.map((attempt) => attempt.status).sort()).toEqual(['failed', 'succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('two results that lead to one page in full give that page one time', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // The address of the second result leads to the page of the first result.
+    const results: SearchResult[] = [
+      { url: 'https://news.example.org/quarter', title: QUARTER_TITLE, snippet: 'The company reported revenue of $57.0 billion for the quarter, up 62% from a year ago.' },
+      { url: 'https://mirror.example.org/quarter', title: `${QUARTER_TITLE}, a copy`, snippet: 'The snippet of a copy of the page.' },
+    ];
+    const network: PageTransport = async (url) => {
+      // Each host states that it has no file of robots, so its rules permit each page.
+      if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+      return url.startsWith('https://mirror.example.org/')
+        ? new Response(null, { status: 301, headers: { location: results[0]?.url ?? '' } })
+        : new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } });
+    };
+    const providers = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes')) },
+      pages: createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse: async () => ({ title: `${QUARTER_TITLE} - Example News`, content: PAGE }) }),
+    });
+    const retrieval = { ...providers.retrieval, retrieve: async () => outcomeOf(results) };
+    const withSearch: WorkerProviders = { ...providers, retrieval };
+    const { run, plan } = await plannedRun(withSearch);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler, log } = jobHandler('research.branch', withSearch);
+
+    const task = await runBranch(run, branch, ['revenue of the next quarter'], handler);
+
+    // The first result that gives the page keeps it. The second result keeps its excerpt, so the batch of the task
+    // states the page in full one time.
+    expect(task.result).toMatchObject({ outcome: 'applied', sources: 2, reading: { passages: PAGE_PASSAGES + 1, pages: 1, read: PAGE_PASSAGES + 1 } });
+    const { ledger } = await service.loadRun(run.id);
+    // The batch of the query states the two excerpts, and the batch of the task states the page in full.
+    expect(ledger?.sources.map((source) => source.captureType).sort()).toEqual(['full_content', 'search_excerpt', 'search_excerpt']);
+    expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('a search starts at most six reads, and a branch at most sixteen', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    // Eight results that help to answer the question for each of three queries. The first five refuse the client, and
+    // the last three answer.
+    const resultsOf = (query: string): SearchResult[] =>
+      Array.from({ length: 8 }, (_, index) => ({ url: `https://${query}-${index}.example.org/story`, title: `The story ${index} of ${query}`, snippet: `The snippet of the story ${index} of ${query} states a revenue of $${index} million.` }));
+    const queries = ['revenue', 'margin', 'outlook'];
+    /** Each request of a page that the reader made, in their order. */
+    const requested: string[] = [];
+    const made = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes')) },
+      pages: createDirectPageReader({
+        ledger: ledgerOf(),
+        fetch: async (url) => {
+          // Each host states that it has no file of robots, so its rules permit each page.
+          if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+          requested.push(url);
+          return Number(/-(\d)\.example\.org/.exec(url)?.[1]) < 5
+            ? new Response('Forbidden', { status: 403 })
+            : new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } });
+        },
+        lookup: async () => ['93.184.216.34'],
+        parse: async (_html, url) => ({ title: `The story of ${new URL(url).hostname.split('.')[0]}`, content: PAGE }),
+      }),
+    });
+    // The searches end one after the other: a search waits until the reads of the searches before it started. Each
+    // search starts all its reads before the next search selects its pages, so the count of the branch is exact.
+    const retrieval = {
+      ...made.retrieval,
+      retrieve: async (request: RetrievalRequest) => {
+        while (requested.length < PAGE_STARTS_PER_QUERY * queries.indexOf(request.query)) await Bun.sleep(2);
+        return outcomeOf(resultsOf(request.query));
+      },
+    };
+    const withSearch: WorkerProviders = { ...made, retrieval };
+    const { run, plan } = await plannedRun(withSearch);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler } = jobHandler('research.branch', withSearch);
+
+    const task = await runBranch(run, branch, queries, handler);
+
+    // The first search starts six reads: five pages that refuse the client, and one that answers. Its last two results
+    // give no read. The second search does the same. The third search gets the last four reads of the branch, and each
+    // of its pages that it reads refuses the client.
+    expect(queries.map((query) => requested.filter((url) => url.includes(`://${query}-`)).length)).toEqual([PAGE_STARTS_PER_QUERY, PAGE_STARTS_PER_QUERY, PAGE_STARTS_PER_BRANCH - 2 * PAGE_STARTS_PER_QUERY]);
+    expect(requested).toHaveLength(PAGE_STARTS_PER_BRANCH);
+    // Each result is one source: two pages that give three passages each, and 22 excerpts that give one each.
+    const excerpts = 8 * queries.length - 2;
+    expect(task.result).toMatchObject({ sources: 8 * queries.length, reading: { passages: 2 * PAGE_PASSAGES + excerpts, pages: 2, read: 2 * PAGE_PASSAGES + excerpts } });
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  /**
+   * A branch of one search with three pages that do not answer and a fourth that answers. `researchDeadlineMs` is the
+   * time of the research of its run. The result states the record of the task, the requests of the pages of the reader,
+   * the passages that the extraction got, and the time of the task.
+   */
+  const branchOnSlowPages = async (researchDeadlineMs: number): Promise<{ task: StoredTask; requested: readonly string[]; passages: readonly string[]; elapsed: number }> => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const results: SearchResult[] = [
+      { url: 'https://slow.example.org/quarter', title: QUARTER_TITLE, snippet: 'The snippet of a page that answers slowly.' },
+      { url: 'https://slow2.example.org/quarter', title: QUARTER_TITLE, snippet: 'The snippet of the second page that answers slowly.' },
+      { url: 'https://slow3.example.org/quarter', title: QUARTER_TITLE, snippet: 'The snippet of the third page that answers slowly.' },
+      { url: 'https://fourth.example.org/quarter', title: QUARTER_TITLE, snippet: 'The snippet of a page that answers.' },
+    ];
+    /** Each request of a page that the reader made, in their order. */
+    const requested: string[] = [];
+    // A page that does not answer. Its read ends when the signal of the call fires, as the read of the runtime does.
+    // Each host states that it has no file of robots.
+    const network: PageTransport = (url, init) => {
+      if (url.endsWith('/robots.txt')) return Promise.resolve(new Response('none', { status: 404 }));
+      requested.push(url);
+      return url.includes('slow')
+        ? new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('The call ended.', 'AbortError')), { once: true });
+          })
+        : Promise.resolve(new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } }));
+    };
+    let given: ExtractionInput | undefined;
+    const made = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes')) },
+      pages: createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse: async () => ({ title: QUARTER_TITLE, content: PAGE }) }),
+    });
+    const research: WorkerProviders['research'] = {
+      ...made.research,
+      extract: async (input: ExtractionInput) => {
+        given = input;
+        return { claims: [] };
+      },
+      analyze: async () => ({ followUpQueries: [], notes: 'The notes of the analysis of the test.' }),
+    };
+    const retrieval = { ...made.retrieval, retrieve: async () => outcomeOf(results) };
+    const providers: WorkerProviders = { ...made, research, retrieval };
+    const { run, plan } = await plannedRun(providers, { harness: { type: 'massively_parallel', researchDeadlineMs } });
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler } = jobHandler('research.branch', providers);
+
+    const started = Date.now();
+    const task = await runBranch(run, branch, ['revenue of the next quarter'], handler);
+    const elapsed = Date.now() - started;
+
+    // No attempt of a read stays open.
+    const reads = await admin.query<{ status: string; code: string | null; ended: string | null }>(
+      "select status, error->>'code' as code, ended_at_ms::text as ended from provider_attempts where run_id = $1 and provider = 'direct'",
+      [run.id],
+    );
+    expect(reads.rows.map((row) => ({ status: row.status, code: row.code, ended: row.ended !== null }))).toEqual([
+      { status: 'failed', code: 'cancelled', ended: true },
+      { status: 'failed', code: 'cancelled', ended: true },
+      { status: 'failed', code: 'cancelled', ended: true },
+    ]);
+    await service.cancelRun(OWNER, run.id);
+    // The three reads took the three places of the search, so the fourth result gave no read.
+    expect(requested).toHaveLength(3);
+    return { task, requested, passages: ((given as ExtractionInput).passages ?? []).map((passage) => passage.text), elapsed };
+  };
+
+  test('a page that is not in before the wait of the branch ends stays an excerpt, and the task ends its reads', async () => {
+    const { task, passages, elapsed } = await branchOnSlowPages(30_000);
+
+    // The branch waited for the pages for the time of its wait. Then it went on with the excerpts of the results.
+    expect(elapsed).toBeGreaterThanOrEqual(PAGE_WAIT_MS);
+    expect(task.result).toMatchObject({ outcome: 'applied', reading: { passages: 4, pages: 0, read: 4 } });
+    expect(passages).toEqual([
+      'The snippet of a page that answers slowly.',
+      'The snippet of the second page that answers slowly.',
+      'The snippet of the third page that answers slowly.',
+      'The snippet of a page that answers.',
+    ]);
+  }, DATABASE);
+
+  test('a branch does not wait for its pages in the time that its batch and its extraction need before the end of the research', async () => {
+    // The research of the run ends three seconds after the creation of the run. When the searches of the branch end,
+    // the branch has less time left than its reserve and its full wait.
+    const { task, passages, elapsed } = await branchOnSlowPages(3_000);
+
+    // The branch did not wait for the time of its wait. The extraction got the excerpts, as the pages did not answer.
+    expect(elapsed).toBeLessThan(PAGE_WAIT_MS);
+    expect(task.result).toMatchObject({ outcome: 'applied', reading: { passages: 4, pages: 0, read: 4 } });
+    expect(passages).toHaveLength(4);
+  }, DATABASE);
+
   test('the branch job reads the passages and states the claims that the tuning values of the run set', async () => {
     const providers = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
     // The deployment seals its tuning values into each run that it admits.
@@ -4772,9 +5219,9 @@ describe('the evidence batch above the limit of the store', () => {
     const found = result.sources as number;
     expect(found).toBeGreaterThan(3);
     // The task has one passage for each source that it found. One is unreadable, and the extraction read two of the
-    // others: the limit of the run. The model stated two claims, and the task kept one: the quote of the other is not
-    // in the passage that it cites.
-    expect(result.reading).toEqual({ passages: found, unreadable: 1, read: 2, stated: 2, kept: 1 });
+    // others: the limit of the run. The mode of the fixtures has no reader of pages, so the task read no page in full.
+    // The model stated two claims, and the task kept one: the quote of the other is not in the passage that it cites.
+    expect(result.reading).toEqual({ passages: found, pages: 0, unreadable: 1, read: 2, stated: 2, kept: 1 });
     expect(result.accepted).toMatchObject({ candidates: 1 });
     expect(result.outcome).toBe('applied');
     expect(log.text()).not.toContain('"level":"error"');

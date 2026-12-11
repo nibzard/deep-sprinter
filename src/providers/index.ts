@@ -304,6 +304,7 @@ export * from './call';
 export * from './call-context';
 export * from './cerebras';
 export * from './decisions';
+export * from './direct';
 export * from './errors';
 export * from './exa';
 export * from './fixture';

@@ -6,6 +6,8 @@ import {
   coverageState,
   excerptOccurs,
   hasUnstorableText,
+  searchTermsOf,
+  selectPassages,
   storableText,
   unstorableTextPath,
   type AcceptedCounts,
@@ -36,8 +38,10 @@ import {
 import {
   contradictsByRule,
   PROVIDER_LIMITS,
+  createSourceSnapshot,
   dependenceByScreen,
   excerptSnapshotOf,
+  isNamedPage,
   isStorableContent,
   normalizeQuery,
   ProviderError,
@@ -48,6 +52,7 @@ import {
   type DependenceJudgment,
   type ExtractionResult,
   type PlanOptions,
+  type PageReader,
   type PlanResult,
   type ReportWriter,
   type ReportWriters,
@@ -99,6 +104,12 @@ export interface WorkerProviders {
    * result.
    */
   readonly retrieval: RetrievalPolicy;
+  /**
+   * The reader of public pages (spec.md §4.4). A branch reads a page in full when a judgment of the decision provider
+   * states that the page helps to answer the question. `undefined` when the process has no reader: each source then
+   * gives its search excerpt only.
+   */
+  readonly pages?: PageReader;
   readonly research: ResearchModel;
   /**
    * The decisions of the process for a run of the calibration of its policy (`writerPolicy`): the fixture decision
@@ -149,6 +160,32 @@ const NO_COUNTS: AcceptedCounts = Object.freeze({ sources: 0, passages: 0, candi
  * branch start together. The pool of the process bounds the branch tasks that run at the same time.
  */
 export const BRANCH_SEARCH_CONCURRENCY = 4;
+/**
+ * The pages that a branch reads in full: at the most `PAGE_READS_PER_QUERY` pages for one search, and at the most
+ * `PAGE_READS_PER_BRANCH` pages for one branch. The rank of a branch puts a primary source first, and the primary
+ * sources of many subjects are files that the reader does not read, or pages that refuse a client that is not a
+ * browser. Thus a read that gives no page gives the place of its result to the next result of the search: a search
+ * starts at the most `PAGE_STARTS_PER_QUERY` reads, and a branch at the most `PAGE_STARTS_PER_BRANCH` reads. Each read
+ * is a request to a site that the research does not own. The decisions of Jev of 2026-12-10 found 40 % of the results
+ * of a search relevant with certainty, thus a search rarely has more pages than its limit.
+ */
+export const PAGE_READS_PER_QUERY = 3;
+export const PAGE_READS_PER_BRANCH = 8;
+export const PAGE_STARTS_PER_QUERY = 6;
+export const PAGE_STARTS_PER_BRANCH = 16;
+/**
+ * The longest time that a branch waits for the pages that its searches selected. The count starts when the last search
+ * of the branch ends. Each read starts when the judgments of its search are in, thus most pages are in when the count
+ * starts. A page that needs more time stays an excerpt.
+ */
+export const PAGE_WAIT_MS = 1_500;
+/**
+ * The time before the end of the research of the run in which a branch does not wait for its pages. The batch of the
+ * task and its extraction need that time: an extraction took 0.9 to 1.6 seconds in the runs of 2026-12-10. A branch
+ * of a Fast run that starts after the second plan of the run has about three seconds for its pages, its batch, its
+ * extraction and its analysis.
+ */
+const PAGE_RESERVE_MS = 2_000;
 /** The supported claims of the run that a branch compares with each of its passages to find a candidate contradiction. */
 const COMPARED_CLAIMS = 200;
 /** The time window of one batch of the events `report.delta` (spec.md §8.2: batches of 50 to 150 ms). */
@@ -160,6 +197,8 @@ const REPAIR_MARGIN_MS = 2_000;
 
 /** The identifier of the branch of the speculative search of a run (spec.md §4.2). */
 export const SPECULATIVE_BRANCH_ID = 'speculative';
+/** The adapter and the operation that state the capture of a page that a branch read in full. */
+const PAGE_SITE = { provider: 'direct', operation: 'extract' } as const;
 
 /** `true` when each text of a source snapshot can go to the store as it is. The ledger refuses the other snapshots. */
 function storableSnapshot(snapshot: SourceSnapshot): boolean {
@@ -426,6 +465,8 @@ interface Found {
   readonly result: RetrievedResult;
   /** `true` when the snippet of the result is at another link too (spec.md §4.4). */
   readonly repeated: boolean;
+  /** The capture of the full content of the page, when the branch read it. It takes the place of the excerpt. */
+  full?: SourceCapture;
 }
 
 /**
@@ -481,10 +522,17 @@ function rankOf(sourceId: string, repeated: ReadonlySet<string>, judged: Readonl
  * answer that depend on each other, such as a syndicated copy or a derivative report (spec.md §4.5). The adapters of
  * the search providers state no group. A process without the judgment records the sources as the adapters state them.
  *
+ * The decision provider judges the relevance of each result of a search. When the process has a reader of pages, a
+ * branch reads in full the pages of the results that are relevant with certainty (spec.md §4.4). Each read starts when
+ * the judgments of its search are in, and the branch waits for the pages before its extraction. A read that gives no
+ * page gives the place of its result to the next result of its search. The batch of the task states each page in the
+ * place of the excerpt of its result, with the passages that `selectPassages` chooses. The excerpts stay in the batches
+ * of the queries. A result whose read gave no page in time keeps its excerpt.
+ *
  * A task that ends after the research of its run stopped (spec.md §4.6: "late results logged for diagnostics only")
  * succeeds with the outcome `late`. The task record keeps what the task did, and the dossier does not change.
  */
-const branchJob: Job = async ({ run, task, operations, providers, call }) => {
+const branchJob: Job = async ({ run, task, operations, providers, call, now }) => {
   const input = branchInputOf(task);
   const timeWindow = providers.mode === 'live' ? researchTimeWindow(run.request.topic, run.createdAt) : undefined;
   const queries = plannedQueries(input, input.queryPurposes ?? []);
@@ -519,6 +567,32 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const retrieval: RetrievalAttempt[] = [];
   /** `true` when the ledger refused a batch because the dossier of the run is frozen. */
   let frozen = false;
+  /** Each result of the searches of the branch. A result whose page the branch read in full holds the capture of that page. */
+  const hits: Found[] = [];
+  /** The reads of the pages of the branch that continue. */
+  const pageReads: Promise<void>[] = [];
+  /** The canonical links of the pages that the searches of the branch selected for a read. A branch reads a page one time. */
+  const selectedPages = new Set<string>();
+  /** The identifiers of the pages in full that the branch keeps. Two results can lead to one page, and the first result that gives it keeps it. */
+  const keptPages = new Set<string>();
+  /** The pages in full that the branch has, the reads that it started, and the reads that continue. */
+  let branchPages = 0;
+  let branchStarts = 0;
+  let branchRunning = 0;
+  /** Its abort ends the reads that continue: when the batch of the task takes no page after its wait, and when the task ends. */
+  const pageStop = new AbortController();
+  /** The identifier of the excerpt of each page that the branch read in full, by the identifier of its capture. */
+  const excerptOf = new Map<string, string>();
+  /**
+   * The identifier that names a source in the judgments and in the flags of the branch. A page that the branch read in
+   * full has the judgments of its excerpt, because the decision provider judged the excerpt.
+   */
+  const sourceKey = (sourceId: string): string => excerptOf.get(sourceId) ?? sourceId;
+  /** Ends the reads of the pages that continue, so that the task ends with no call in flight. */
+  const endPageReads = async (): Promise<void> => {
+    pageStop.abort();
+    await Promise.all(pageReads);
+  };
 
   /** The result of a task that ended after the research of its run stopped. It states what the task did until then. */
   const unfinished = (outcome: 'late' | 'budget', notes: string): Readonly<Record<string, unknown>> => ({
@@ -580,7 +654,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
 
   /** The sources in the rank of the branch. The sort is stable, so sources of the same rank keep their order. */
   const orderSources = (items: readonly SourceCapture[]): SourceCapture[] =>
-    items.slice().sort((left, right) => rankOf(left.snapshot.id, repeated, judged) - rankOf(right.snapshot.id, repeated, judged));
+    items.slice().sort((left, right) => rankOf(sourceKey(left.snapshot.id), repeated, judged) - rankOf(sourceKey(right.snapshot.id), repeated, judged));
 
   /**
    * The independence groups that a judgment of dependence stated for the sources of the branch, by the identifier of
@@ -686,21 +760,114 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
 
   /**
    * The capture of a result with the independence group of its source: the group of its adapter, or the group that a
-   * judgment of dependence stated. The group changes no identifier of a source.
+   * judgment of dependence stated. The group changes no identifier of a source. A page that the branch read in full
+   * gives its capture in the place of the excerpt of the result.
    */
   const captureOf = (item: Found): SourceCapture => {
-    const group = groups.get(item.capture.snapshot.id);
-    const { result } = item;
-    return group === undefined
-      ? item.capture
-      : {
-          snapshot: excerptSnapshotOf(
-            result,
-            { runId: run.id, retrievedAt: result.retrievedAt, provider: result.provider, independenceGroup: group },
-            { provider: result.provider, operation: 'search' },
-          ),
-          content: result.snippet,
+    const { capture, result } = item;
+    const group = groups.get(capture.snapshot.id);
+    const page = item.full;
+    if (page === undefined) {
+      return group === undefined
+        ? capture
+        : {
+            snapshot: excerptSnapshotOf(
+              result,
+              { runId: run.id, retrievedAt: result.retrievedAt, provider: result.provider, independenceGroup: group },
+              { provider: result.provider, operation: 'search' },
+            ),
+            content: result.snippet,
+          };
+    }
+    if (group === undefined) return page;
+    const { snapshot } = page;
+    return {
+      snapshot: createSourceSnapshot(
+        {
+          runId: run.id,
+          url: snapshot.url,
+          title: snapshot.title,
+          retrievedAt: snapshot.retrievedAt,
+          ...(snapshot.publishedAt === undefined ? {} : { publishedAt: snapshot.publishedAt }),
+          provider: snapshot.provider,
+          captureType: snapshot.captureType,
+          content: page.content,
+          independenceGroup: group,
+        },
+        PAGE_SITE,
+      ),
+      content: page.content,
+    };
+  };
+
+  /** `true` when the decision provider judged the source relevant with certainty. */
+  const relevant = (item: Found): boolean => {
+    const decision = judged.get(item.capture.snapshot.id)?.relevance.decision;
+    return decision?.label === 'yes' && decision.uncertain !== true;
+  };
+
+  /**
+   * Starts the read in full of the pages that the judgments of one answer selected (spec.md §4.4). A repetition of
+   * another answer stays an excerpt. The results are in the rank of the branch. A read that gives no page gives the
+   * place of its result to the next result of the answer: a read that fails, a read that the reader cannot make, a
+   * read that finds a page with another title than the page that the search named, and a read that finds a page that
+   * the branch has. The excerpt stays in each case.
+   */
+  const readPages = (items: readonly Found[]): void => {
+    const reader = providers.pages;
+    if (reader === undefined) return;
+    const rank = (first: Found, second: Found): number =>
+      rankOf(first.capture.snapshot.id, repeated, judged) - rankOf(second.capture.snapshot.id, repeated, judged);
+    const selected = items.filter((item) => !item.repeated && relevant(item)).sort(rank);
+    let next = 0;
+    let searchStarts = 0;
+    let searchRunning = 0;
+    let searchPages = 0;
+    /** `true` while the search and the branch have a read to spare, and each has a place for a page. */
+    const hasRoom = (): boolean =>
+      searchStarts < PAGE_STARTS_PER_QUERY && searchPages + searchRunning < PAGE_READS_PER_QUERY &&
+      branchPages + branchRunning < PAGE_READS_PER_BRANCH && branchStarts < PAGE_STARTS_PER_BRANCH;
+    const start = (): void => {
+      while (next < selected.length && hasRoom()) {
+        const item = selected[next];
+        const excerpt = item.capture.snapshot;
+        next += 1;
+        if (selectedPages.has(excerpt.canonicalUrl)) continue;
+        selectedPages.add(excerpt.canonicalUrl);
+        searchStarts += 1;
+        searchRunning += 1;
+        branchStarts += 1;
+        branchRunning += 1;
+        const context = call();
+        const signal = AbortSignal.any([context.signal, pageStop.signal]);
+        /** Counts the end of a read, keeps its page, and starts the reads that its end makes room for. */
+        const settled = (page: SourceCapture | undefined): void => {
+          searchRunning -= 1;
+          branchRunning -= 1;
+          // The batch of the task takes no page after its wait, so a read that ends then gives no page and starts no read.
+          if (signal.aborted) return;
+          if (page !== undefined) {
+            searchPages += 1;
+            branchPages += 1;
+            keptPages.add(page.snapshot.id);
+            item.full = page;
+            excerptOf.set(page.snapshot.id, excerpt.id);
+          }
+          start();
         };
+        const read = reader.read(excerpt.url, { ...context, signal }).then(
+          (page) => {
+            const kept = page !== undefined && !keptPages.has(page.snapshot.id) && isNamedPage(excerpt.title, page.snapshot.title) && readableCapture(page) ? page : undefined;
+            settled(kept);
+          },
+          () => {
+            settled(undefined);
+          },
+        );
+        pageReads.push(read);
+      }
+    };
+    start();
   };
 
   const search = async (planned: PlannedQuery, index: number): Promise<void> => {
@@ -733,6 +900,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     // The batch of the query states its sources in the rank of the branch. A repetition of another answer is a
     // repetition here too.
     for (const item of items) if (item.repeated) repeated.add(item.capture.snapshot.id);
+    hits.push(...items);
+    // The pages that the judgments selected are read while the other queries search.
+    readPages(items);
     const sources = orderSources(items.map(captureOf));
     const passages = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: passageTextOf(content) }));
     foundSources.push(...sources);
@@ -769,31 +939,56 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
 
   // The research of the run stopped while the task searched. The extraction and the analysis would make calls for a
   // dossier that is frozen, so the task ends here with what it found.
-  if (frozen) return late();
-  if ((await operations.loadRun(run.id)).run.status !== 'researching') return late();
+  if (frozen || (await operations.loadRun(run.id)).run.status !== 'researching') {
+    await endPageReads();
+    return late();
+  }
 
   const firstFailure = failures.findIndex((error) => error !== undefined);
-  if (found.length === 0 && refusedByBudget > 0) return budget();
+  if (found.length === 0 && refusedByBudget > 0) {
+    await endPageReads();
+    return budget();
+  }
   if (found.length === 0 && firstFailure !== -1) {
     // Each query failed. The task fails with the error of the first one, and the coordinator decides on a new attempt.
+    await endPageReads();
     throw failures[firstFailure];
   }
 
+  // The reads of the pages started when the judgments of their searches were in. The branch waits for the pages for at
+  // the most `PAGE_WAIT_MS`, and not in the last `PAGE_RESERVE_MS` of the research of the run. The batch of the task
+  // takes no page after that, so the reads that continue end here. A page that is not in then stays an excerpt.
+  const waitFor = Math.max(0, Math.min(PAGE_WAIT_MS, call().deadlineMs - PAGE_RESERVE_MS - now()));
+  let wait: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(pageReads), new Promise<void>((resolve) => { wait = setTimeout(resolve, waitFor); })]);
+  clearTimeout(wait);
+  pageStop.abort();
+
   // The text of each passage goes with the sources. A source snapshot has no text, and a hosted model reads no store.
-  // The model reads only a passage of a source whose capture the ledger and the store accept (`readableCapture`). Each
-  // passage is the start of the captured content, within the limit of the ledger, and a hosted model has a higher
-  // limit for the text of a passage. The result of the task names each value that the ledger did not accept.
+  // The model reads only a passage of a source whose capture the ledger and the store accept (`readableCapture`).
+  // Each passage is within the limit of the ledger, and a hosted model has a higher limit for the text of a passage.
+  // The result of the task names each value that the ledger did not accept.
   // The searches of two queries can find one source. The ledger keeps it once, by its canonical link and the hash of
   // its content.
   // The queries ended together, so the order of `found` is the order in which they ended. The batch of the claims
-  // keeps the order of the queries, and it has one passage for each source: the first that a query found. The search
-  // of another query, or another result, can name a source again. The key of a passage counts from the start of the
-  // batch.
+  // keeps the order of the queries. The search of another query, or another result, can name a source again. The key
+  // of a passage counts from the start of the batch.
   const ordered = found.slice().sort((first, second) => first.index - second.index);
   // The batch of the claims states each source in the rank of the branch: a source of a primary source comes first,
-  // and a repetition comes last. The first passage that a query found stays the passage of its source.
-  const sources = orderSources(uniqueSources(ordered.flatMap((item) => item.sources)));
-  const passages: PassageInput[] = sources.map(({ snapshot, content }, index) => ({ key: `p${index}`, sourceId: snapshot.id, text: passageTextOf(content) }));
+  // and a repetition comes last. The first passage that a query found stays the passage of its source. A page that
+  // the branch read in full takes the place of its excerpt: it gives the passages that `selectPassages` chooses, and
+  // each other source gives the start of its captured content.
+  const read = new Set(hits.filter((item) => item.full !== undefined).map((item) => item.capture.snapshot.canonicalUrl));
+  const sources = orderSources([
+    ...uniqueSources(ordered.flatMap((item) => item.sources)).filter((source) => !read.has(source.snapshot.canonicalUrl)),
+    ...hits.filter((item) => item.full !== undefined).map(captureOf),
+  ]);
+  const terms = searchTermsOf([run.request.topic, input.objective, ...(input.gap === undefined ? [] : [input.gap]), ...input.queries]);
+  const passages: PassageInput[] = [];
+  for (const { snapshot, content } of sources) {
+    const texts = snapshot.captureType === 'full_content' ? selectPassages(content, terms) : [passageTextOf(content)];
+    for (const text of texts) passages.push({ key: `p${passages.length}`, sourceId: snapshot.id, text });
+  }
   const readableIds = new Set(sources.filter(readableCapture).map(({ snapshot }) => snapshot.id));
   const readable = passages.filter((passage) => readableIds.has(passage.sourceId));
   // The extraction reads at most `extractionPassages` passages of the tuning values of the run, and it gets only the
@@ -819,7 +1014,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
             objective: input.gap ?? input.objective,
             requiredQuestions,
             ...(timeWindow === undefined ? {} : { timeWindow }),
-            sources: extractionPassages.map(({ sourceId }) => sourceById.get(sourceId)!),
+            // A page gives more than one passage, and the extraction gets its source one time.
+            sources: [...extractionSources].map((sourceId) => sourceById.get(sourceId)!),
             passages: extractionPassages,
             maxClaims: extractionClaims,
           },
@@ -828,20 +1024,27 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
           if (isBudgetRefusal(error)) return null;
           throw error;
         });
-  if (extraction === null) return budget();
-  const passageOf = new Map(passages.map((passage) => [passage.sourceId, passage.key]));
+  if (extraction === null) {
+    await endPageReads();
+    return budget();
+  }
   // The decision provider judged the cited source as the origin of what it states, and its judgment is certain at the
   // threshold. The link then states the tier `primary`.
   const primary = new Set(sources.map(({ snapshot }) => snapshot.id).filter((id) => {
-    const judgment = judged.get(id)?.primarySource.decision;
+    const judgment = judged.get(sourceKey(id))?.primarySource.decision;
     return judgment?.label === 'yes' && judgment.uncertain !== true;
   }));
-  const readableBySource = new Map(extractionPassages.map((passage) => [passage.sourceId, passage.text]));
-  const checked = extraction.claims.filter((claim) => {
-    const text = readableBySource.get(claim.sourceId);
-    return (text === undefined || excerptOccurs(claim.quote, text)) &&
-      (timeWindow === undefined || claim.eventTime !== undefined && timeInResearchWindow(claim.eventTime, timeWindow));
-  });
+  /** The passages of each source that the extraction read. */
+  const readPassages = new Map<string, PassageInput[]>();
+  for (const passage of extractionPassages) readPassages.set(passage.sourceId, [...(readPassages.get(passage.sourceId) ?? []), passage]);
+  /** The first passage that the extraction read and that holds the quote of the claim. */
+  const cited = (claim: ExtractionResult['claims'][number]): PassageInput | undefined =>
+    readPassages.get(claim.sourceId)?.find(({ text }) => excerptOccurs(claim.quote, text));
+  const checked = extraction.claims.filter(
+    (claim) =>
+      (cited(claim) !== undefined || !readPassages.has(claim.sourceId)) &&
+      (timeWindow === undefined || claim.eventTime !== undefined && timeInResearchWindow(claim.eventTime, timeWindow)),
+  );
   const candidates: CandidateClaimInput[] = checked.map((claim, index) => ({
     key: `c${index}`,
     text: claim.text,
@@ -849,7 +1052,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     requiredQuestionIds: (claim.requiredQuestionIds ?? (providers.mode === 'fixture' ? [...requiredIds] : []))
       .filter((id) => requiredIds.has(id)),
     ...(claim.eventTime === undefined ? {} : { asOf: claim.eventTime }),
-    evidence: [{ passageKey: extractionSources.has(claim.sourceId) ? passageOf.get(claim.sourceId) ?? '' : '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
+    evidence: [{ passageKey: extractionSources.has(claim.sourceId) ? cited(claim)?.key ?? '' : '', relation: 'supports', ...(primary.has(claim.sourceId) ? { sourceTier: 'primary' as const } : {}) }],
   }));
   // A candidate claim names a passage of its own batch. The batch of the task states each passage again: the ledger
   // knows that passage, and it links the claim to it. The counts and the rejections of this batch are those of the
@@ -866,7 +1069,10 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
       if (isFrozen(error)) return null;
       throw error;
     });
-  if (recorded === null) return late();
+  if (recorded === null) {
+    await endPageReads();
+    return late();
+  }
   let analysisError: Readonly<Record<string, unknown>> | undefined;
   const analysis =
     input.speculative === true
@@ -897,16 +1103,17 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
   const supported = (ledger?.claims ?? []).filter((claim) => claim.status === 'supported').slice(0, COMPARED_CLAIMS);
   const review: ReviewFlag[] = sources
     .filter(({ snapshot, content }) => {
-      const relevance = judged.get(snapshot.id)?.relevance.decision;
-      const unjudged = relevance === undefined && judgeFailed && !unreadable.has(snapshot.id);
+      const id = sourceKey(snapshot.id);
+      const relevance = judged.get(id)?.relevance.decision;
+      const unjudged = relevance === undefined && judgeFailed && !unreadable.has(id);
       const ambiguous = unjudged || relevance?.label === 'no' || relevance?.uncertain === true;
-      const contradiction = !hasUnstorableText(content) && supported.some((claim) => contradictsByRule(claim.text, passageTextOf(content)));
+      const contradiction = !hasUnstorableText(content) && passages.some(({ sourceId, text }) => sourceId === snapshot.id && supported.some((claim) => contradictsByRule(claim.text, text)));
       return ambiguous || contradiction || input.adversarial === true;
     })
     .map(({ snapshot }) => ({ source: snapshot.id, questions: [...(input.requiredQuestionIds ?? [])] }));
   // The store cannot keep a text with U+0000 or a lone surrogate, and the result of the task goes to the store. Such a
   // follow-up query and such notes stay out of the result.
-  return {
+  const result: Readonly<Record<string, unknown>> = {
     round: input.round,
     sources: new Set(sources.map(({ snapshot }) => snapshot.id)).size,
     outcome: analysis === null ? 'budget' : recorded.outcome,
@@ -920,8 +1127,10 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     rejected: recorded.rejected.map(({ path, code }: EvidenceRejection) => ({ path, code })),
     // What became of the evidence that the searches found. A reader of the task sees where the task lost some: a
     // passage that no model can read, a passage above the limit of one extraction, and a claim that the task dropped.
+    // `pages` counts the pages that the branch read in full.
     reading: {
       passages: passages.length,
+      pages: read.size,
       unreadable: passages.length - readable.length,
       read: extractionPassages.length,
       stated: extraction.claims.length,
@@ -936,6 +1145,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call }) => {
     retrieval,
     failedQueries,
   };
+  await endPageReads();
+  return result;
 };
 
 function contextSummaryOf(input: {

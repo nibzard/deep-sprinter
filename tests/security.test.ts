@@ -1426,8 +1426,8 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
   test('the code gives the research no capability beyond a call to a provider: no shell, no evaluation and no execution of code', () => {
     const server = sourceFiles('src', ['.ts']);
     expect(server.length).toBeGreaterThan(50);
-    // A call to the network is in one of the six adapters of a hosted provider, or in the local adapters, as the
-    // default transport.
+    // A call to the network is in one of the six adapters of a hosted provider, in the local adapter as the default
+    // transport, or in the adapter of the direct read (spec.md §4.4).
     // `fetch(` as a call: the name is whole, and it is not a member that ends with `fetch`, such as `refetch(`.
     const fetchCalls = server.flatMap((file) =>
       codeLines(file.text).filter((line) => /(?<![A-Za-z0-9_])fetch\(/.test(line)).map((line) => ({ path: file.path, line })),
@@ -1435,6 +1435,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
     expect(fetchCalls.map((call) => call.path).sort()).toEqual([
       'src/providers/anthropic/index.ts',
       'src/providers/cerebras/index.ts',
+      'src/providers/direct/index.ts',
       'src/providers/exa/index.ts',
       'src/providers/jev/index.ts',
       'src/providers/local/index.ts',
@@ -1442,17 +1443,27 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
       'src/providers/perplexity/index.ts',
     ]);
     for (const call of fetchCalls) expect(call.line).toContain('options.fetch ?? ((endpoint, init) => globalThis.fetch(endpoint, init))');
-    // No process, no evaluation of code, no thread and no parser of a language of a script.
+    // One module of the server uses the adapter of the direct read: the job of a branch. It gives the adapter the
+    // address of a result of a search that the decision provider judged relevant, and no address of a retrieved text.
+    const readers = server.filter((file) => /\bproviders\.pages\b|\breader\.read\([^)]/.test(codeLines(file.text).join('\n')));
+    expect(readers.map((file) => file.path)).toEqual(['src/worker/jobs.ts']);
+    // No process, no evaluation of code, no thread and no parser of a language of a script. The pool that parses a
+    // page for the adapter of the direct read has threads of the runtime: its two modules import `node:worker_threads`
+    // in one line each, and they use no other capability of this list.
     const dangerous = /child_process|Bun\.spawn|\beval\(|new Function\(|node:vm|node:worker_threads|\bshelljs\b|\bjsdom\b|\bcheerio\b/;
-    const offenders = server.filter((file) => codeLines(file.text).some((line) => dangerous.test(line)));
+    const parseThreads = ['src/providers/direct/parse-pool.ts', 'src/providers/direct/parse-worker.ts'];
+    const threadImport = /^import \{ (?:Worker|parentPort) \} from 'node:worker_threads';$/;
+    expect(server.filter((file) => parseThreads.includes(file.path)).map((file) => file.path).sort()).toEqual(parseThreads);
+    const offenders = server.filter((file) => codeLines(file.text).some((line) => dangerous.test(line) && !(parseThreads.includes(file.path) && threadImport.test(line))));
     expect(offenders.map((file) => file.path)).toEqual([]);
     // `CodeExecutor` is a port without an adapter: nothing in the code runs code for the research.
     const executors = server.filter((file) => /implements CodeExecutor|: CodeExecutor\s*=|satisfies CodeExecutor/.test(codeLines(file.text).join('\n')));
     expect(executors.map((file) => file.path)).toEqual([]);
     expect(server.filter((file) => file.text.includes('export interface CodeExecutor')).map((file) => file.path)).toEqual(['src/providers/index.ts']);
-    // `steel` and `direct` are names of a provider in the contract of the evidence, but no adapter and no call
-    // exists for them: no file of the adapters makes one, and no file of the server calls a client of Steel.
-    const adapters = sourceFiles('src/providers', ['.ts']).filter((file) => /create(Steel|Direct)\w*\(|class \w*(Steel|Direct)\w*\b/.test(codeLines(file.text).join('\n')));
+    // `steel` is a name of a provider in the contract of the evidence, but no adapter and no call exists for it: no
+    // file of the adapters makes one, and no file of the server calls a client of Steel. `direct` is the name of the
+    // provider of the direct read, and its adapter is in `src/providers/direct`.
+    const adapters = sourceFiles('src/providers', ['.ts']).filter((file) => /createSteel\w*\(|class \w*Steel\w*\b/.test(codeLines(file.text).join('\n')));
     expect(adapters.map((file) => file.path)).toEqual([]);
     expect(listFiles(join(ROOT, 'src', 'providers'), ['.ts']).map((path) => path.split('providers')[1]!.split(sep)[1])).not.toContain('steel');
     expect(server.filter((file) => /BROWSERLESS|STEEL_API_KEY|steel\.com|browserbase/i.test(file.text)).map((file) => file.path)).toEqual([]);
@@ -1473,7 +1484,7 @@ describe('T055 §11 criterion 4: retrieved content and model output are untruste
   });
 });
 
-describe('T055 §11 criterion 5: no retrieved URL reaches a fetch, and follow-up queries have guardrails', () => {
+describe('T055 §11 criterion 5: no retrieved URL reaches a fetch without the checks of a source, and follow-up queries have guardrails', () => {
   test('a link that is not a public address of the web without credentials is not a source', () => {
     const refused: readonly [string, string][] = [
       ['javascript:alert(document.domain)', 'a scheme that runs script'],
