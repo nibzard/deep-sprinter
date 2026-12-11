@@ -13,7 +13,7 @@ export const PAGE_CONTENT_CHARS = 40_000;
  */
 const MIN_PAGE_CHARS = 500;
 
-/** The main content of one page as Markdown. */
+/** The content of one document as a page gives it to a capture: the main content of an HTML page as Markdown, or the text of a document of PDF. */
 export interface PageMarkdown {
   readonly title: string;
   readonly content: string;

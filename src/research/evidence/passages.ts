@@ -129,7 +129,7 @@ function windowsOf(content: string, limit: number): string[] {
 }
 
 /** How much a part of a page states the research: its terms, its figures and its place at the start of the page. */
-function scoreOf(text: string, terms: readonly RegExp[], first: boolean): number {
+export function scoreOf(text: string, terms: readonly RegExp[], first: boolean): number {
   const lower = text.toLowerCase();
   let score = terms.reduce((sum, term) => sum + (term.test(lower) ? 1 : 0), 0);
   score += FIGURE_WEIGHT * Math.min(lower.match(FIGURE)?.length ?? 0, FIGURE_CAP);

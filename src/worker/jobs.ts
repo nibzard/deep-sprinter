@@ -536,6 +536,9 @@ const branchJob: Job = async ({ run, task, operations, providers, call, now }) =
   const input = branchInputOf(task);
   const timeWindow = providers.mode === 'live' ? researchTimeWindow(run.request.topic, run.createdAt) : undefined;
   const queries = plannedQueries(input, input.queryPurposes ?? []);
+  // The texts of the research of the branch. They give the terms that choose the passages of a page, and each read states
+  // them for a document that is longer than the content that a capture keeps.
+  const texts = [run.request.topic, input.objective, ...(input.gap === undefined ? [] : [input.gap]), ...input.queries];
   // A delivery that comes after a crash reads the mark of the first delivery before it makes a call.
   const { ledger } = await operations.loadRun(run.id);
   if (run.status !== 'researching' || ledger?.dossier != null) return { round: input.round, sources: 0, outcome: 'late', accepted: NO_COUNTS, rejected: [], followUpQueries: [], notes: '', skipped: 0, duplicates: 0, refusedByBudget: 0, retrieval: [], failedQueries: [] };
@@ -855,7 +858,8 @@ const branchJob: Job = async ({ run, task, operations, providers, call, now }) =
           }
           start();
         };
-        const read = reader.read(excerpt.url, { ...context, signal }).then(
+        // The read states the title that the search gave and the texts of the research. A document of PDF reads them.
+        const read = reader.read(excerpt.url, { ...context, signal }, { title: excerpt.title, texts }).then(
           (page) => {
             const kept = page !== undefined && !keptPages.has(page.snapshot.id) && isNamedPage(excerpt.title, page.snapshot.title) && readableCapture(page) ? page : undefined;
             settled(kept);
@@ -983,7 +987,7 @@ const branchJob: Job = async ({ run, task, operations, providers, call, now }) =
     ...uniqueSources(ordered.flatMap((item) => item.sources)).filter((source) => !read.has(source.snapshot.canonicalUrl)),
     ...hits.filter((item) => item.full !== undefined).map(captureOf),
   ]);
-  const terms = searchTermsOf([run.request.topic, input.objective, ...(input.gap === undefined ? [] : [input.gap]), ...input.queries]);
+  const terms = searchTermsOf(texts);
   const passages: PassageInput[] = [];
   for (const { snapshot, content } of sources) {
     const texts = snapshot.captureType === 'full_content' ? selectPassages(content, terms) : [passageTextOf(content)];

@@ -1,15 +1,18 @@
-// ABOUTME: A pool of threads that parse HTML pages to Markdown, so that the thread of the worker process stays free for its calls.
-// ABOUTME: A parse takes the processor for tenths of a second. The pool gives each page to a free thread and keeps the other pages in a queue.
+// ABOUTME: A pool of threads that turn HTML pages and documents of PDF into the Markdown that the research reads, so that the thread of the worker process stays free for its calls.
+// ABOUTME: A parse takes the processor for tenths of a second. The pool gives each document to a free thread and keeps the other documents in a queue.
 import { Worker } from 'node:worker_threads';
 import type { PageMarkdown } from './markdown';
+import type { PageRequest } from './pdf';
 
-/** The number of threads of the pool. Each thread parses one page at a time. */
+/** The number of threads of the pool. Each thread reads one document at a time. */
 export const PARSE_THREADS = 4;
+
+/** The document that a thread reads: a page of HTML, or a document of PDF with the request of its read. */
+export type ParseInput = { readonly html: string; readonly url: string } | { readonly pdf: Uint8Array; readonly request: PageRequest };
 
 interface ParseJob {
   readonly id: number;
-  readonly html: string;
-  readonly url: string;
+  readonly input: ParseInput;
   readonly signal: AbortSignal | undefined;
   readonly onAbort: () => void;
   resolve(page: PageMarkdown | undefined): void;
@@ -28,7 +31,7 @@ interface ParseThread {
 }
 
 const CLOSED = 'The pool of parse threads is closed.';
-const ENDED = 'The parse thread ended before it parsed the page.';
+const ENDED = 'The parse thread ended before it read the document.';
 
 /** The error that ends a parse whose signal fired. The reason of the signal is that error when it is one. */
 function endedBy(signal: AbortSignal): unknown {
@@ -53,12 +56,24 @@ export class ParsePool {
    * thread that parses the page ends, so that a page that takes too long holds no thread.
    */
   parse(html: string, url: string, signal?: AbortSignal): Promise<PageMarkdown | undefined> {
+    return this.read({ html, url }, signal);
+  }
+
+  /**
+   * Reads one document of PDF to text. The promise gives the text of the document as the Markdown of a page, or
+   * `undefined` when the document gives no text that a reader can use. `signal` ends the read as it ends a parse.
+   */
+  pdf(bytes: Uint8Array, request: PageRequest, signal?: AbortSignal): Promise<PageMarkdown | undefined> {
+    return this.read({ pdf: bytes, request }, signal);
+  }
+
+  private read(input: ParseInput, signal?: AbortSignal): Promise<PageMarkdown | undefined> {
     if (this.closed) return Promise.reject(new Error(CLOSED));
     if (signal?.aborted) return Promise.reject(endedBy(signal));
-    // The threads start at the first page, so that a process that reads no page starts none.
+    // The threads start at the first document, so that a process that reads no page starts none.
     if (this.threads.length === 0) this.threads.push(...Array.from({ length: this.size }, () => this.spawn()));
     return new Promise<PageMarkdown | undefined>((resolve, reject) => {
-      const job: ParseJob = { id: this.nextId++, html, url, signal, onAbort: () => this.end(job), resolve, reject };
+      const job: ParseJob = { id: this.nextId++, input, signal, onAbort: () => this.end(job), resolve, reject };
       signal?.addEventListener('abort', job.onAbort, { once: true });
       const free = this.threads.find((thread) => thread.job === undefined);
       if (free === undefined) this.queue.push(job);
@@ -78,18 +93,19 @@ export class ParsePool {
 
   private spawn(): ParseThread {
     const thread: ParseThread = { worker: new Worker(new URL('./parse-worker.ts', import.meta.url)), job: undefined };
-    // A thread keeps its process alive while it runs. The threads of the pool do not: the process ends when its own work ends.
-    thread.worker.unref();
     // An error that the thread does not catch ends the thread. The end of the thread does the rest.
     thread.worker.on('error', () => undefined);
     thread.worker.on('message', (message: ParseMessage) => this.answered(thread, message));
     thread.worker.on('exit', () => this.exited(thread));
+    // Call `unref` after attaching listeners because `on('message')` references the thread again.
+    thread.worker.unref();
     return thread;
   }
 
   private start(thread: ParseThread, job: ParseJob): void {
+    // The job of the thread is set after the message: a message that the thread cannot take leaves the thread free.
+    thread.worker.postMessage({ id: job.id, ...job.input });
     thread.job = job;
-    thread.worker.postMessage({ id: job.id, html: job.html, url: job.url });
   }
 
   private answered(thread: ParseThread, message: ParseMessage): void {

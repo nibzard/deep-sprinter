@@ -6,6 +6,7 @@ import {
   InMemoryProviderAttemptLedger,
   PAGE_MAX_BYTES,
   PAGE_READ_MS,
+  PDF_MAX_BYTES,
   ProviderError,
   canonicalizeUrl,
   contentHashOf,
@@ -14,17 +15,21 @@ import {
   isNamedPage,
   sourceIdOf,
   type CallContext,
+  type PageRequest,
   type PageTransport,
   type ProviderError as ProviderErrorType,
 } from '../src/providers/index';
 import { PAGE_CONTENT_CHARS, markdownOf, readableMarkdown } from '../src/providers/direct/markdown';
+import { pdfOf } from '../src/providers/direct/pdf';
 import { ParsePool } from '../src/providers/direct/parse-pool';
 import { NO_ACCESS, NO_RULES, pathOfLink, permits, robotsRulesOf } from '../src/providers/direct/robots';
 import { PAGE_PASSAGES, searchTermsOf, selectPassages } from '../src/research/evidence/index';
 import { PASSAGE_TEXT_CHARS } from '../src/research/evidence/ledger';
+import { pdfDocument } from './support/pdf';
 
 const RUN_ID = 'run_direct_test';
 const PAGE_URL = 'https://news.example.org/stories/quarter';
+const PDF_URL = 'https://news.example.org/files/requirements.pdf';
 const ROBOTS_URL = 'https://news.example.org/robots.txt';
 const PAGE_TITLE = 'Quarterly revenue rises 62% to $57 billion';
 const PUBLIC_ADDRESS = '93.184.216.34';
@@ -69,6 +74,12 @@ const publicLookup = (): { lookup: (hostname: string) => Promise<readonly string
   return { hosts, lookup: async (hostname) => { hosts.push(hostname); return [PUBLIC_ADDRESS]; } };
 };
 const parsed = (content: string, title: string = PAGE_TITLE) => ({ content, title });
+/** The request of the read of a document of PDF: the title that the search gave, and no text of a research. */
+const PDF_REQUEST: PageRequest = { title: 'The title that the search gave', texts: [] };
+/** A line of a page of PDF that fills the measure of the page. */
+const pdfLine = (name: string, index: number): string => `${name} line ${index + 1} states that the board of the company must have a majority of directors with no material relationship.`;
+/** A paragraph of a page of PDF: `count` lines that fill the measure of the page, then a short last line. */
+const pdfParagraph = (name: string, count: number): string[] => [...Array.from({ length: count }, (_, index) => pdfLine(name, index)), `${name} paragraph ends here.`];
 
 async function errorOf(call: () => Promise<unknown>): Promise<ProviderErrorType> {
   try {
@@ -237,6 +248,95 @@ describe('the passages of a page', () => {
   });
 });
 
+describe('the text of a document of PDF', () => {
+  const request = (texts: readonly string[] = []): PageRequest => ({ ...PDF_REQUEST, texts });
+  /** The numbers of the pages that the content of a document keeps. */
+  const pagesOf = (content: string): number[] => [...content.matchAll(/^## Page (\d+)$/gm)].map((match) => Number(match[1]));
+
+  test('a document gives the text of its pages, and the lines of a paragraph make one part', async () => {
+    const bytes = pdfDocument({
+      title: 'The title in the metadata of the document',
+      pages: [['Requirements for Public Company Boards', ...pdfParagraph('First', 5)], [...pdfParagraph('Second', 4)]],
+    });
+    const size = bytes.byteLength;
+
+    const page = await pdfOf(bytes, request(['requirements of the board']));
+
+    // The reader keeps the caller buffer intact, keeps the title that the search gave, and puts a heading on each page.
+    expect(bytes.byteLength).toBe(size);
+    expect(page?.title).toBe(PDF_REQUEST.title);
+    expect(page?.content).toBe(
+      ['## Page 1', `Requirements for Public Company Boards ${pdfParagraph('First', 5).join(' ')}`, '## Page 2', pdfParagraph('Second', 4).join(' ')].join('\n\n'),
+    );
+    // Each page gives one window of the text, so the passages are the two pages with their headings.
+    const passages = selectPassages(page?.content ?? '', searchTermsOf(['requirements of the board']));
+    expect(passages).toHaveLength(2);
+    expect(passages[0]?.startsWith('## Page 1\n\n')).toBe(true);
+    expect(passages[1]?.startsWith('## Page 2\n\n')).toBe(true);
+    for (const passage of passages) expect(page?.content).toContain(passage);
+  });
+
+  test('a document of one page has no heading of a page, and a word that the end of a line divides stays one word', async () => {
+    const divided = Array.from({ length: 4 }, (_, index) => pdfLine('tion between the parts of a company', index));
+    const page = await pdfOf(pdfDocument({ pages: [['The competi-', ...divided, 'A short end.']] }), request());
+    expect(page?.content).toBe(`The competi-${divided.join(' ')} A short end.`);
+    expect(page?.content).not.toContain('## Page');
+  });
+
+  test('the header and the footer that occur on each page of a long document stay out, and a table of contents stays out', async () => {
+    const names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'];
+    const pages = names.map((name, index) => [
+      'Board requirements',
+      ...pdfParagraph(name, 3),
+      `Page ${index + 1} of 6`,
+      String(index + 1),
+    ]);
+    pages[1] = ['Table of Contents', 'INTRODUCTION ....................................................... 1', 'THE ROLE OF DIRECTORS ................................................ 2', 'THE AUDIT COMMITTEE ……………………………………… 7'];
+
+    const page = await pdfOf(pdfDocument({ pages }), request());
+
+    // The five pages with text give their paragraph, with no header, no footer and no number of page. The page of the
+    // table of contents has no text that a reader can use, so the content does not keep it.
+    expect(pagesOf(page?.content ?? '')).toEqual([1, 3, 4, 5, 6]);
+    expect(page?.content).toContain(`## Page 3\n\n${pdfParagraph('Gamma', 3).join(' ')}`);
+    expect(page?.content).not.toMatch(/Board requirements|of 6|INTRODUCTION|\.{5,}|…{3,}|Table of Contents/);
+    // A number of four digits is no number of page: it stays.
+    expect(await pdfOf(pdfDocument({ pages: [['2026', ...pdfParagraph('Year', 3)], pdfParagraph('Next', 3)] }), request())).toMatchObject({
+      content: `## Page 1\n\n2026 ${pdfParagraph('Year', 3).join(' ')}\n\n## Page 2\n\n${pdfParagraph('Next', 3).join(' ')}`,
+    });
+  });
+
+  test('a long document keeps its start and the pages that state the most terms of the research, in the order of the document and within the limit of the content', async () => {
+    // Sixty pages of 1,500 code points each: more text than a capture keeps. Each page has a distinct letter tag so no
+    // body line repeats across pages, and each page states `company`. Two pages state `margin` and `dividend` also.
+    const pages = Array.from({ length: 60 }, (_, index) => {
+      const name = `${String.fromCharCode(65 + Math.floor(index / 26))}${String.fromCharCode(65 + (index % 26))}`;
+      return index === 29 || index === 44 ? [pdfLine(`${name} margin dividend`, 0), pdfLine(`${name} margin dividend`, 1), ...pdfParagraph(name, 10)] : pdfParagraph(name, 12);
+    });
+
+    const page = await pdfOf(pdfDocument({ pages }), request(['the margin and the dividend of the company']));
+
+    const kept = pagesOf(page?.content ?? '');
+    // The start and the two pages with the most terms are in the content. The pages with one term fill the rest of the
+    // room in the order of the document, so the last pages stay out.
+    expect(kept).toEqual(expect.arrayContaining([1, 30, 45]));
+    expect(kept.length).toBeLessThan(60);
+    expect(kept.length).toBeGreaterThan(20);
+    expect(kept).toEqual(kept.slice().sort((first, second) => first - second));
+    expect(Array.from(page?.content ?? '').length).toBeLessThanOrEqual(PAGE_CONTENT_CHARS);
+  });
+
+  test('a document with no text that a reader can use gives no text', async () => {
+    // A page that an image fills, a file that is not a document of PDF, and a text that is shorter than a page.
+    expect(await pdfOf(pdfDocument({ pages: [[]] }), request())).toBeUndefined();
+    expect(await pdfOf(new TextEncoder().encode('<html><body>A page of HTML.</body></html>'), request())).toBeUndefined();
+    expect(await pdfOf(pdfDocument({ pages: [['Only a few words.']] }), request())).toBeUndefined();
+    // A cover with no text before the pages with text stays out of the content.
+    const cover = await pdfOf(pdfDocument({ pages: [[], pdfParagraph('Start', 3), pdfParagraph('Next', 3)] }), request());
+    expect(pagesOf(cover?.content ?? '')).toEqual([2, 3]);
+  });
+});
+
 describe('the rules of robots of a host', () => {
   // The example of RFC 9309, §5.1. The line ends are CRLF, as a host states them, and the last group is empty.
   const FILE = [
@@ -364,6 +464,23 @@ describe('the pool of parse threads', () => {
     await pool.close();
     // A closed pool parses no page.
     await expect(pool.parse(HTML, PAGE_URL)).rejects.toThrow('closed');
+  }, 30_000);
+
+  test('the pool reads documents of PDF in its threads, and a document without text gives `undefined`', async () => {
+    const pool = new ParsePool(2);
+    const documents = [
+      pdfDocument({ title: 'The title in the metadata of the document', pages: [pdfParagraph('First', 3), pdfParagraph('Second', 3)] }),
+      pdfDocument({ pages: [pdfParagraph('Third', 5)] }),
+    ];
+    const read = await Promise.all(documents.map((bytes) => pool.pdf(bytes, PDF_REQUEST)));
+    expect(read).toEqual(await Promise.all(documents.map((bytes) => pdfOf(bytes, PDF_REQUEST))));
+    expect(read.map((page) => page?.title)).toEqual([PDF_REQUEST.title, PDF_REQUEST.title]);
+    expect(read[0]?.content).toContain('## Page 2');
+    // A document without text gives `undefined`.
+    expect(await pool.pdf(pdfDocument({ pages: [[]] }), PDF_REQUEST)).toBeUndefined();
+    await pool.close();
+    // A closed pool reads no document.
+    await expect(pool.pdf(documents[0]!, PDF_REQUEST)).rejects.toThrow('closed');
   }, 30_000);
 
   test('a thread answers a page that it cannot parse with the message of the error, and the thread stays', async () => {
@@ -709,5 +826,67 @@ describe('the adapter of the direct read', () => {
     // The ledger keeps no answer of the read: a page can change, and a second read makes a second attempt.
     await reader.read(PAGE_URL, context());
     expect(await ledger.listAttempts(RUN_ID)).toHaveLength(2);
+  }, 30_000);
+
+  test('the adapter reads a document of PDF, and the capture keeps the title that the search gave', async () => {
+    const ledger = new InMemoryProviderAttemptLedger();
+    const bytes = pdfDocument({ title: 'The title in the metadata of the document', pages: [pdfParagraph('First', 3), pdfParagraph('Second', 3)] });
+    const network = clientOf(() => new Response(bytes, { headers: { 'content-type': 'application/pdf' } }));
+    const reads: { size: number; request: PageRequest }[] = [];
+    const reader = createDirectPageReader({
+      ledger,
+      now: () => NOW_MS,
+      fetch: network.fetch,
+      lookup: async () => [PUBLIC_ADDRESS],
+      readPdf: async (pdf, request) => {
+        reads.push({ size: pdf.byteLength, request });
+        return parsed(`${pdf.byteLength} bytes of PDF`, request.title);
+      },
+    });
+
+    const capture = await reader.read(PDF_URL, context(), { title: 'The title that the search gave', texts: ['requirements of the board'] });
+
+    expect(capture?.snapshot).toMatchObject({ url: PDF_URL, title: 'The title that the search gave', provider: 'direct', captureType: 'full_content' });
+    expect(capture?.snapshot.publishedAt).toBeUndefined();
+    expect(capture?.content).toBe(`${bytes.byteLength} bytes of PDF`);
+    expect(reads).toEqual([{ size: bytes.byteLength, request: { title: 'The title that the search gave', texts: ['requirements of the board'] } }]);
+    // The request of a page asks for a document of PDF as it asks for HTML.
+    expect(new Headers(network.pages[0]?.init.headers).get('accept')).toContain('application/pdf');
+    expect(await ledger.listAttempts(RUN_ID)).toMatchObject([{ provider: 'direct', operation: 'extract', status: 'succeeded', charge: { kind: 'estimated', costMicroUsd: 0 } }]);
+  });
+
+  test('a document of PDF can be larger than a page of HTML, and each stays unread above its limit', async () => {
+    const read = async (type: string, size: number): Promise<string | undefined> => {
+      const network = clientOf(() => new Response(new Uint8Array(size), { headers: { 'content-type': type } }));
+      const capture = await createDirectPageReader({
+        fetch: network.fetch,
+        lookup: async () => [PUBLIC_ADDRESS],
+        parse: async () => parsed('x', 'a page of HTML'),
+        readPdf: async (bytes) => parsed('x', `a document of ${bytes.byteLength} bytes`),
+      }).read(PDF_URL, context());
+      return capture?.snapshot.title;
+    };
+    expect(await read('application/pdf', PAGE_MAX_BYTES + 1)).toBe(`a document of ${PAGE_MAX_BYTES + 1} bytes`);
+    expect(await read('application/pdf', PDF_MAX_BYTES)).toBe(`a document of ${PDF_MAX_BYTES} bytes`);
+    expect(await read('application/pdf', PDF_MAX_BYTES + 1)).toBeUndefined();
+    expect(await read('text/html', PAGE_MAX_BYTES + 1)).toBeUndefined();
+    // A content that is neither HTML nor PDF stays unread.
+    expect(await read('application/zip', 1_000)).toBeUndefined();
+  });
+
+  test('the adapter without a reader of PDF uses the pool of threads', async () => {
+    const bytes = pdfDocument({ pages: [pdfParagraph('First', 3), pdfParagraph('Second', 3)] });
+    const pdf = (): Response => new Response(bytes, { headers: { 'content-type': 'application/pdf' } });
+    const network = clientOf((_url, _init, index) => (index === 2 ? new Response('not a document of PDF', { headers: { 'content-type': 'application/pdf' } }) : pdf()));
+    const reader = createDirectPageReader({ fetch: network.fetch, lookup: async () => [PUBLIC_ADDRESS], parse: async () => parsed('x') });
+
+    const capture = await reader.read(PDF_URL, context(), PDF_REQUEST);
+
+    expect(capture?.snapshot.title).toBe(PDF_REQUEST.title);
+    expect(capture?.content).toBe((await pdfOf(bytes, PDF_REQUEST))?.content);
+    // A read that states no title gives the capture the host of its link.
+    expect((await reader.read(PDF_URL, context()))?.snapshot.title).toBe('news.example.org');
+    // A file that states the type of a PDF and is not a document gives no page.
+    expect(await reader.read(PDF_URL, context(), PDF_REQUEST)).toBeUndefined();
   }, 30_000);
 });

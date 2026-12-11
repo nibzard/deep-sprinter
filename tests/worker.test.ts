@@ -64,6 +64,7 @@ import { RESEARCH_MODE_PRESETS, admitRun } from '../src/research/runs/index';
 import { ApiStartError, deploymentConfiguration, startApi } from '../src/api/index';
 import { researchEndOf } from '../src/worker/research-loop';
 import { createSequentialRunLoop } from '../src/worker/sequential-loop';
+import { pdfDocument } from './support/pdf';
 import {
   InMemoryRunStore,
   ServiceError,
@@ -3902,8 +3903,8 @@ describe('the job adapter', () => {
 
   test('a read that gives no page gives its place to the next result of the search', async () => {
     const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
-    // Five results that help to answer the question. The first is a file of PDF, the second refuses the client, and the
-    // third is a notice with another title. The fourth and the fifth answer.
+    // Five results that help to answer the question. The first is a scanned PDF without text, the second refuses the
+    // client, and the third is a notice with another title. The fourth and the fifth answer.
     const results: SearchResult[] = [
       { url: 'https://file.example.org/quarter', title: `${QUARTER_TITLE}, the filing`, snippet: 'The snippet of a file of PDF.' },
       { url: 'https://refused.example.org/quarter', title: `${QUARTER_TITLE}, the release`, snippet: 'The snippet of a page that refuses the client.' },
@@ -3927,11 +3928,11 @@ describe('the job adapter', () => {
      * no fixed order, so the test reads the calls that the job makes to the reader.
      */
     const events: ['start' | 'end', string][] = [];
-    const reader = createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse });
+    const reader = createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'], parse, readPdf: async () => undefined });
     const pages: PageReader = {
-      read: (url, context) => {
+      read: (url, context, request) => {
         events.push(['start', url]);
-        return reader.read(url, context).then(
+        return reader.read(url, context, request).then(
           (page) => {
             events.push(['end', url]);
             return page;
@@ -4023,6 +4024,84 @@ describe('the job adapter', () => {
     const { ledger } = await service.loadRun(run.id);
     // The batch of the query states the two excerpts, and the batch of the task states the page in full.
     expect(ledger?.sources.map((source) => source.captureType).sort()).toEqual(['full_content', 'search_excerpt', 'search_excerpt']);
+    expect(log.text()).not.toContain('error');
+    await service.cancelRun(OWNER, run.id);
+  }, DATABASE);
+
+  test('the branch job reads a document of PDF in full with the parse pool, keeps the title of the search, and selects its passages', async () => {
+    const base = makeProviders({ mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now });
+    const pdfUrl = 'https://filings.example.org/quarterly-report.pdf';
+    const searchTitle = 'Acme Quarterly Filing 2026';
+    const quote = 'The company expects revenue of $65.0 billion in the next quarter, plus or minus 2%.';
+    const filler = (label: string): string[] =>
+      Array.from({ length: 5 }, (_, index) => `${label} paragraph ${index + 1} describes the manufacturing facilities and regional offices of Acme in detail for readers.`);
+    const bytes = pdfDocument({
+      title: 'Microsoft Word - draft',
+      pages: [
+        ['Acme Corporation Quarterly Filing', 'Overview of operations', ...filler('Alpha'), 'Overview ends here.', 'Page 1 of 4'],
+        ['Acme Corporation Quarterly Filing', 'Operations history', ...filler('Beta'), 'History ends here.', 'Page 2 of 4'],
+        ['Acme Corporation Quarterly Filing', 'Supply chain notes', ...filler('Gamma'), 'Notes end here.', 'Page 3 of 4'],
+        ['Acme Corporation Quarterly Filing', 'Financial outlook', quote, ...filler('Delta'), 'Outlook ends here.', 'Page 4 of 4'],
+      ],
+    });
+    const results: SearchResult[] = [
+      { url: pdfUrl, title: searchTitle, snippet: 'The snippet of the quarterly filing of Acme.' },
+    ];
+    const network: PageTransport = async (url) => {
+      if (url.endsWith('/robots.txt')) return new Response('none', { status: 404 });
+      return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'application/pdf' } });
+    };
+    let given: ExtractionInput | undefined;
+    const made = makeProviders({
+      mode: 'fixture', environment: 'test', ledger: ledgerOf(), now: Date.now,
+      decisions: { ...base.decisions, judgeSources: async ({ sources }) => sources.map(() => relevantSource('yes', { primary: true })) },
+      pages: createDirectPageReader({ ledger: ledgerOf(), fetch: network, lookup: async () => ['93.184.216.34'] }),
+    });
+    const research: WorkerProviders['research'] = {
+      ...made.research,
+      extract: async (input: ExtractionInput) => {
+        given = input;
+        const page = input.sources.find((source) => source.captureType === 'full_content') as SourceSnapshot;
+        const outlook = (input.passages ?? []).find((passage) => passage.sourceId === page.id && passage.text.includes(quote)) as PageCall;
+        return { claims: [{ text: 'Acme expects revenue of $65.0 billion in the next quarter.', quote, sourceId: outlook.sourceId }] };
+      },
+      analyze: async () => ({ followUpQueries: [], notes: 'The notes of the analysis of the test.' }),
+    };
+    const retrieval = { ...made.retrieval, retrieve: async () => outcomeOf(results) };
+    const providers: WorkerProviders = { ...made, research, retrieval };
+    const { run, plan } = await plannedRun(providers);
+    const branch = plan.branches[0] as ResearchPlan['branches'][0];
+    const { handler, log } = jobHandler('research.branch', providers);
+
+    const task = await runBranch(run, branch, ['revenue of the next quarter'], handler);
+
+    expect(task.result).toMatchObject({ outcome: 'applied', sources: 1, judged: 1, reading: { passages: PAGE_PASSAGES, pages: 1, unreadable: 0, read: PAGE_PASSAGES, stated: 1, kept: 1 } });
+    const input = given as ExtractionInput;
+    const page = input.sources.find((source) => source.captureType === 'full_content') as SourceSnapshot;
+    // The full capture replaces the excerpt, keeps the title that the search gave, and sets no date from PDF metadata.
+    expect(input.sources).toHaveLength(1);
+    expect(page).toMatchObject({ provider: 'direct', captureType: 'full_content', url: pdfUrl, canonicalUrl: pdfUrl, title: searchTitle });
+    expect(page.publishedAt).toBeUndefined();
+    const passages = (input.passages ?? []) as PageCall[];
+    expect(passages).toHaveLength(PAGE_PASSAGES);
+    expect(passages[0]?.text.startsWith('## Page 1\n\n')).toBe(true);
+    expect(passages.some((passage) => passage.text.startsWith('## Page 4\n\n') && passage.text.includes(quote))).toBe(true);
+    for (const passage of passages) expect(passage.text).not.toMatch(/Acme Corporation Quarterly Filing|Page \d of 4/);
+
+    const { ledger } = await service.loadRun(run.id);
+    expect(ledger?.sources.map((source) => source.captureType).sort()).toEqual(['full_content', 'search_excerpt']);
+    const [candidate] = ledger?.candidates ?? [];
+    expect(candidate).toMatchObject({ text: 'Acme expects revenue of $65.0 billion in the next quarter.', evidence: [{ relation: 'supports', sourceTier: 'primary' }] });
+    const cited = ledger?.passages.find((passage) => passage.id === candidate?.evidence[0]?.passageId);
+    expect(cited?.sourceId).toBe(page.id);
+    expect(cited?.text).toContain('## Page 4');
+    expect(cited?.text).toContain(quote);
+    const content = await storedContent(run.id, page.id);
+    expect(content).toContain('## Page 4');
+    expect(content).not.toMatch(/Acme Corporation Quarterly Filing|Page \d of 4/);
+    expect((await ledgerOf().listAttempts(run.id)).filter((attempt) => attempt.provider === 'direct')).toMatchObject([
+      { provider: 'direct', operation: 'extract', status: 'succeeded', charge: { kind: 'estimated', costMicroUsd: 0 } },
+    ]);
     expect(log.text()).not.toContain('error');
     await service.cancelRun(OWNER, run.id);
   }, DATABASE);

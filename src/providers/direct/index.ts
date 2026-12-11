@@ -1,5 +1,5 @@
 // ABOUTME: The adapter that reads one public page with a direct request and gives its main content as Markdown (spec.md §4.4).
-// ABOUTME: It reads public pages of HTML only, it respects the rules of robots of each host, it bounds the time and the size of a read, and the attempt ledger records each read.
+// ABOUTME: It reads public pages of HTML and documents of PDF, it respects the rules of robots of each host, it bounds the time and the size of a read, and the attempt ledger records each read.
 import { lookup } from 'node:dns/promises';
 import { isNonPublicHost } from '../../research/evidence/links';
 import type { SourceCapture } from '../../research/evidence/types';
@@ -12,9 +12,15 @@ import type { CallContext } from '../index';
 import { createSourceSnapshot, isSourceLink, isoTimeOf, pageTitleOf } from '../sources';
 import { markdownOf, type PageMarkdown } from './markdown';
 import { ParsePool } from './parse-pool';
+import type { PageRequest } from './pdf';
 import { NO_ACCESS, NO_RULES, pathOfLink, permits, PRODUCT_TOKEN, robotsRulesOf, type RobotsRules } from './robots';
 
+export type { PageRequest };
+
 const SITE = { provider: 'direct', operation: 'extract' } as const satisfies ProviderCallSite;
+
+/** A read that states no request: the page of a caller that knows no title and no text of a research. */
+const NO_REQUEST: PageRequest = Object.freeze({ title: '', texts: [] });
 
 /**
  * The reader of public pages: the optional adapter of a direct read (spec.md §4.4). The research reads a page in full
@@ -22,17 +28,20 @@ const SITE = { provider: 'direct', operation: 'extract' } as const satisfies Pro
  */
 export interface PageReader {
   /**
-   * Reads one public page and gives its capture of the full content: the main content of the page as Markdown, without
-   * its navigation and its advertisements.
+   * Reads one public page and gives its capture of the full content: the main content of an HTML page as Markdown,
+   * without its navigation and its advertisements, or the text of a document of PDF.
    *
    * The result is `undefined` when the adapter does not read the page, and the research keeps the search excerpt of
    * the source: the link is not a public page of the web, the rules of robots of its host do not permit the read or
    * they state a time between two requests that did not pass, the page answers with another status than a success or
-   * with a content that is not HTML, the page is larger than its limit, its content is too short to be a page, or the
-   * read ends at its time limit or by a cancellation. A repeated delivery of a task reads its pages again: a page can
-   * change, and a read has no charge.
+   * with a content that is neither HTML nor PDF, the page is larger than its limit, its content is too short to be a
+   * page, or the read ends at its time limit or by a cancellation. A repeated delivery of a task reads its pages
+   * again: a page can change, and a read has no charge.
+   *
+   * `request` states the title that the search gave and the texts of the research. A document of PDF reads it. An HTML
+   * page has its own title and its main content fits in a capture, so it needs no request.
    */
-  read(url: string, context: CallContext): Promise<SourceCapture | undefined>;
+  read(url: string, context: CallContext, request?: PageRequest): Promise<SourceCapture | undefined>;
 }
 
 export interface DirectPageReaderOptions {
@@ -46,6 +55,8 @@ export interface DirectPageReaderOptions {
   readonly lookup?: (hostname: string) => Promise<readonly string[]>;
   /** Parses one HTML page to Markdown. Without it, the adapter uses the pool of parse threads. A test can give a function. */
   readonly parse?: (html: string, url: string, signal?: AbortSignal) => Promise<PageMarkdown | undefined>;
+  /** Reads one document of PDF to text. Without it, the adapter uses the pool of parse threads. A test can give a function. */
+  readonly readPdf?: (bytes: Uint8Array, request: PageRequest, signal?: AbortSignal) => Promise<PageMarkdown | undefined>;
 }
 
 /**
@@ -56,13 +67,18 @@ export interface DirectPageReaderOptions {
 const USER_AGENT = 'Mozilla/5.0 (compatible; deep-sprinter/0.1)';
 const REQUEST_HEADERS = Object.freeze({
   'user-agent': USER_AGENT,
-  accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+  accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
   'accept-language': 'en-US,en;q=0.9',
 });
 /** The longest time of one read, with its redirects and its parse. A read that needs more time ends, and the page stays an excerpt. */
 export const PAGE_READ_MS = 2_500;
-/** The most bytes of one page. A larger page stays an excerpt: its parse would take the processor for a long time. */
+/** The most bytes of one page of HTML. A larger page stays an excerpt: its parse would take the processor for a long time. */
 export const PAGE_MAX_BYTES = 2_000_000;
+/**
+ * The most bytes of one document of PDF. A larger document stays an excerpt. A document of PDF holds more pages than
+ * an HTML page, and its text is longer. The extraction of the text of a document of 6 MB and 48 pages takes 30 milliseconds.
+ */
+export const PDF_MAX_BYTES = 10_000_000;
 /** The most redirects that one read follows. */
 const MAX_REDIRECTS = 3;
 /** The most redirects that the request of the file of robots of a host follows. RFC 9309, §2.3.1.2 asks for at least five. */
@@ -75,6 +91,7 @@ const ROBOTS_CACHE_MS = 3_600_000;
 const ROBOTS_RETRY_MS = 60_000;
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const HTML_TYPES: readonly string[] = ['text/html', 'application/xhtml+xml'];
+const PDF_TYPES: readonly string[] = ['application/pdf'];
 const CHARSET = /charset=["']?([\w-]+)/i;
 // A word of a title: three or more letters, or a number, or an acronym in capital letters.
 const TITLE_WORD = /\p{L}{3,}|\p{N}{2,}|[A-Z]{2,}/gu;
@@ -96,11 +113,10 @@ export function isNamedPage(expected: string, title: string): boolean {
 // The outcomes of a read that state that the adapter does not read the page. They are no failure of the research.
 const NOT_READ: ReadonlySet<string> = new Set(['timeout', 'cancelled', 'provider_rejected', 'authentication_failed', 'rate_limited', 'provider_unavailable', 'invalid_response']);
 
-interface FetchedPage {
-  /** The address of the page at the end of its redirects. */
-  readonly url: string;
-  readonly html: string;
-}
+/** The document that a read found: an HTML page as text, or the bytes of a document of PDF. */
+type FetchedPage =
+  | { readonly kind: 'html'; readonly url: string; readonly html: string }
+  | { readonly kind: 'pdf'; readonly url: string; readonly pdf: Uint8Array };
 
 /** A request of one page: its address, the init of the request and the answer of the client. */
 export type PageTransport = (url: string, init: RequestInit) => Promise<Response>;
@@ -176,6 +192,10 @@ export function createDirectPageReader(options: DirectPageReaderOptions = {}): P
   const parse = options.parse ?? ((html: string, url: string, signal?: AbortSignal): Promise<PageMarkdown | undefined> => {
     pool ??= new ParsePool();
     return pool.parse(html, url, signal);
+  });
+  const readPdf = options.readPdf ?? ((bytes: Uint8Array, request: PageRequest, signal?: AbortSignal): Promise<PageMarkdown | undefined> => {
+    pool ??= new ParsePool();
+    return pool.pdf(bytes, request, signal);
   });
   const reservation = Object.freeze({ costMicroUsd: 0, requests: 1 });
 
@@ -302,12 +322,17 @@ export function createDirectPageReader(options: DirectPageReaderOptions = {}): P
         throw refused(response.status);
       }
       const contentType = response.headers.get('content-type') ?? '';
-      if (!HTML_TYPES.some((type) => contentType.toLowerCase().includes(type))) {
+      const type = contentType.toLowerCase();
+      if (HTML_TYPES.some((html) => type.includes(html))) {
+        const bytes = await bodyOf(response, PAGE_MAX_BYTES);
+        return bytes === undefined ? undefined : { kind: 'html', url: url.href, html: textOf(bytes, contentType) };
+      }
+      if (!PDF_TYPES.some((pdf) => type.includes(pdf))) {
         await discard(response);
         return undefined;
       }
-      const bytes = await bodyOf(response, PAGE_MAX_BYTES);
-      return bytes === undefined ? undefined : { url: url.href, html: textOf(bytes, contentType) };
+      const bytes = await bodyOf(response, PDF_MAX_BYTES);
+      return bytes === undefined ? undefined : { kind: 'pdf', url: url.href, pdf: bytes };
     }
     return undefined;
   }
@@ -330,7 +355,7 @@ export function createDirectPageReader(options: DirectPageReaderOptions = {}): P
   }
 
   return Object.freeze({
-    async read(url: string, context: CallContext): Promise<SourceCapture | undefined> {
+    async read(url: string, context: CallContext, request?: PageRequest): Promise<SourceCapture | undefined> {
       let link: URL;
       try {
         link = new URL(url);
@@ -342,7 +367,8 @@ export function createDirectPageReader(options: DirectPageReaderOptions = {}): P
       try {
         const { page } = await caller(context, { ...SITE, reservation, timeoutMs: PAGE_READ_MS }, async (signal) => {
           const fetched = await fetchPage(link, signal);
-          const markdown = fetched === undefined ? undefined : await parse(fetched.html, fetched.url, signal);
+          const markdown =
+            fetched === undefined ? undefined : fetched.kind === 'pdf' ? await readPdf(fetched.pdf, request ?? NO_REQUEST, signal) : await parse(fetched.html, fetched.url, signal);
           return {
             value: { page: fetched === undefined || markdown === undefined ? null : captureOf(fetched.url, markdown, context.runId) },
             estimatedCostMicroUsd: 0,
