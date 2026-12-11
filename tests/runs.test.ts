@@ -1521,7 +1521,8 @@ describe('stop reasons: acceptance 8', () => {
     // The contract publishes each stop reason of a run.
     expect([...STOP_REASONS]).toEqual([...RUN_STOP_REASONS]);
     const inSchema: string[] = [...STOP_REASONS];
-    const inOpenapi: string[] = openapiDocument.components.schemas.StopReason.enum;
+    // The sort is on a copy: the API serves the document of its module, and the order of its values is a part of the contract.
+    const inOpenapi: string[] = [...openapiDocument.components.schemas.StopReason.enum];
     expect(inSchema.sort()).toEqual(inOpenapi.sort());
   });
 
