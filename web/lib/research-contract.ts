@@ -149,6 +149,22 @@ export type RunCoverage = {
   missing: number;
 };
 
+export type RunUsageBreakdownItem = {
+  provider: string;
+  operation: string;
+  model?: string;
+  attempts: number;
+  succeeded: number;
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  reportedCostUsd: number;
+  estimatedCostUsd: number;
+  uncertainCostUsd: number;
+  pendingReservationCostUsd: number;
+};
+
 export type RunUsage = {
   inputTokens: number;
   outputTokens: number;
@@ -159,6 +175,7 @@ export type RunUsage = {
   pendingReservationCostUsd: number;
   sources: number;
   models: Record<string, unknown>;
+  breakdown?: Array<RunUsageBreakdownItem>;
 };
 
 export type RunStats = {

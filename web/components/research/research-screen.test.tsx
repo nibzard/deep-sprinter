@@ -445,6 +445,94 @@ test('shows the cost of the run from the snapshot, reads it again while the run 
   await waitFor(() => expect(cost()).toBe('$0.1214 + up to $0.0169'));
 }, 10_000);
 
+test('expands and collapses the cost breakdown by work stage after a run finishes', async () => {
+  const stream = runStream();
+  const breakdown = [
+    {
+      provider: 'cerebras', operation: 'extract_claims', model: 'qwen-3.8-27b',
+      attempts: 6, succeeded: 4, failed: 2,
+      inputTokens: 48_898, outputTokens: 4_212, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0.05469, uncertainCostUsd: 0.03889, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'cerebras', operation: 'synthesize', model: 'qwen-3.8-27b',
+      attempts: 2, succeeded: 2, failed: 0,
+      inputTokens: 22_456, outputTokens: 7_056, cacheReadTokens: 10_240,
+      reportedCostUsd: 0, estimatedCostUsd: 0.03275, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'parallel', operation: 'search',
+      attempts: 16, succeeded: 16, failed: 0,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0.016, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'direct', operation: 'extract',
+      attempts: 31, succeeded: 15, failed: 16,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+  ];
+  const finalSnapshot = snapshot({
+    status: 'completed',
+    timings: { queued: 112, researching: 7_967, synthesizing: 3_631, verifying: 5_114 },
+    usage: {
+      inputTokens: 71_354, outputTokens: 11_268, cacheReadTokens: 10_240,
+      reportedCostUsd: 0, estimatedCostUsd: 0.10344, uncertainCostUsd: 0.03889, pendingReservationCostUsd: 0,
+      sources: 157, models: {}, breakdown,
+    },
+  });
+  let finished = false;
+  mockRun((url) => {
+    if (url === `/api${runPath}/stream?after=0`) return stream.response();
+    if (url === `/api${runPath}`) return Response.json(finished ? finalSnapshot : { ...finalSnapshot, status: 'running' });
+    if (url === `/api${runPath}/report`) {
+      return Response.json({ runId: queued.id, artifactId: 'art_1', version: 1, verificationStatus: 'verified', report: '# Final answer\n\nAll checked.' });
+    }
+    return undefined;
+  });
+  const view = render(<ResearchScreen />);
+  await view.findByRole('option', { name: 'SOTA' });
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }));
+
+  // While the run is live, Cost is plain text and cannot expand yet.
+  await waitFor(() => expect(view.getByText('Cost').nextElementSibling?.textContent).toBe('$0.1034 + up to $0.0389'));
+  expect(view.queryByRole('button', { name: /\$0\.1034/ }) === null).toBe(true);
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+
+  // After the report and run complete, Cost becomes a button and the breakdown stays hidden by default.
+  finished = true;
+  stream.emit(
+    eventOf(2, 'report.completed', { artifactId: 'art_1', version: 1, revised: false, verificationStatus: 'verified' }),
+    eventOf(3, 'run.terminal', { status: 'completed' }),
+  );
+  await view.findByText('Research complete');
+  const toggle = await view.findByRole('button', { name: /\$0\.1034/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+
+  // Clicking Cost expands the breakdown with budget share, tokens, timings, and work stages.
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const panel = view.getByRole('region', { name: 'Run cost breakdown' });
+  const text = panel.textContent ?? '';
+  expect(text).toContain('$0.1034 of $0.3500 (30%)');
+  expect(text).toContain('71.4k in · 11.3k out · 10.2k cached');
+  expect(text).toContain('Research 8.0s · Write 3.6s · Verify 5.1s');
+  expect(text).toContain('Claim extraction');
+  expect(text).toContain('4 ok, 2 failed');
+  expect(text).toContain('Report writing');
+  expect(text).toContain('Web search');
+  expect(text).toContain('Page and PDF reading');
+  expect(text).toContain('Uncertain spend (+ up to $0.0389)');
+
+  // Clicking Cost again collapses the breakdown.
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+}, 10_000);
+
 function draftEvents(): ResearchEvent[] {
   return [
     eventOf(1, 'run.started', { startedAt: at }),

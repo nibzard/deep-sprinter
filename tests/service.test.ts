@@ -1469,6 +1469,12 @@ describe('the research service', () => {
         inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
         reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0.0005, pendingReservationCostUsd: 0,
         sources: 0, models: { model: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } },
+        breakdown: [{
+          provider: 'fixture', operation: 'plan', model: 'model',
+          attempts: 2, succeeded: 0, failed: 2,
+          inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+          reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0.0005, pendingReservationCostUsd: 0,
+        }],
       });
       expect((await r.service.listRuns(OWNER)).runs[0]?.usage.uncertainCostUsd).toBe(0.0005);
     });

@@ -193,9 +193,17 @@ export interface ProviderUsageBreakdown extends UsageTotals {
   readonly model?: string;
 }
 
+export interface OperationUsageBreakdown extends UsageTotals {
+  readonly provider: string;
+  readonly operation: ProviderOperation;
+  readonly model?: string;
+}
+
 export interface UsageSummary extends UsageTotals {
   /** One entry for each provider and model, in the order of the first attempt. */
   readonly byProvider: readonly ProviderUsageBreakdown[];
+  /** One entry for each provider, operation and model, in the order of the first attempt. */
+  readonly byOperation: readonly OperationUsageBreakdown[];
 }
 
 /** Sums the attempts. A pending attempt adds to no charge and no token count. */
@@ -241,9 +249,10 @@ export function usageTotalsOf(attempts: readonly ProviderAttempt[]): UsageTotals
   return totals;
 }
 
-/** Sums the attempts of a run, as a whole and for each provider and model. */
+/** Sums the attempts of a run, as a whole, for each provider and model, and for each operation. */
 export function usageSummaryOf(attempts: readonly ProviderAttempt[]): UsageSummary {
   const groups = new Map<string, { provider: string; model?: string; attempts: ProviderAttempt[] }>();
+  const opGroups = new Map<string, { provider: string; operation: ProviderOperation; model?: string; attempts: ProviderAttempt[] }>();
   for (const attempt of attempts) {
     const key = attempt.model === undefined ? attempt.provider : `${attempt.provider}\n${attempt.model}`;
     const group = groups.get(key);
@@ -254,11 +263,30 @@ export function usageSummaryOf(attempts: readonly ProviderAttempt[]): UsageSumma
         attempts: [attempt],
       });
     } else group.attempts.push(attempt);
+
+    const opKey = attempt.model === undefined ? `${attempt.provider}\n${attempt.operation}` : `${attempt.provider}\n${attempt.operation}\n${attempt.model}`;
+    const opGroup = opGroups.get(opKey);
+    if (opGroup === undefined) {
+      opGroups.set(opKey, {
+        provider: attempt.provider,
+        operation: attempt.operation,
+        ...(attempt.model === undefined ? {} : { model: attempt.model }),
+        attempts: [attempt],
+      });
+    } else opGroup.attempts.push(attempt);
   }
   const byProvider = [...groups.values()].map((group) =>
     Object.freeze({ provider: group.provider, ...('model' in group ? { model: group.model } : {}), ...usageTotalsOf(group.attempts) }),
   );
-  return Object.freeze({ ...usageTotalsOf(attempts), byProvider: Object.freeze(byProvider) });
+  const byOperation = [...opGroups.values()].map((group) =>
+    Object.freeze({
+      provider: group.provider,
+      operation: group.operation,
+      ...('model' in group ? { model: group.model } : {}),
+      ...usageTotalsOf(group.attempts),
+    }),
+  );
+  return Object.freeze({ ...usageTotalsOf(attempts), byProvider: Object.freeze(byProvider), byOperation: Object.freeze(byOperation) });
 }
 
 function freezeRecord<T>(value: T): T {

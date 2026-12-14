@@ -292,6 +292,11 @@ test('a reservation that ended before its request counts no search, as a call th
   expect((await openService().getRun('budget-owner', id)).usage).toEqual({
     inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
     reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0002, sources: 0, models: {},
+    breakdown: [{
+      provider: 'fixture', operation: 'search', attempts: 4, succeeded: 0, failed: 2,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0002,
+    }],
   });
 });
 
