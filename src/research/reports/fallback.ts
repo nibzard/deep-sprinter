@@ -195,6 +195,7 @@ export function frameFromDossier(dossier: ResearchDossier): ReportFrame {
     sources: sourcesFromDossier(dossier).map((source) => (primary.has(source.citationId) ? { ...source, primary: true } : source)),
     caveats: caveatsFromDossier(dossier),
     stopReason: dossier.stopReason,
+    coverageComplete: dossier.coverage.length > 0 && dossier.coverage.every((entry) => entry.state === 'covered'),
   };
 }
 

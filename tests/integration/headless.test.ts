@@ -216,7 +216,7 @@ describe('the headless workflow: the API, one worker and no web client', () => {
     expect([capabilities.body.writerModes, capabilities.body.sotaAvailable]).toEqual([['default'], false]);
     expect(capabilities.body.defaultWriterLabel.length).toBeGreaterThan(0);
     expect(capabilities.body.limits).toEqual({
-      fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 8_000 },
+      fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 15_000 },
       deep: { maxCostUsd: 1.5, maxWallClockMs: 120_000, evidenceDeadlineMs: 20_000 },
     });
 
@@ -480,7 +480,7 @@ describe('a deployment with the largest wall-clock limit that the entry accepts'
     expect([capabilities.status, capabilities.body.limits]).toEqual([
       200,
       {
-        fast: { maxCostUsd: 0.35, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: 8_000 },
+        fast: { maxCostUsd: 0.35, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: 15_000 },
         deep: { maxCostUsd: 1.5, maxWallClockMs: MAX_WALL_CLOCK_MS, evidenceDeadlineMs: 20_000 },
       },
     ]);

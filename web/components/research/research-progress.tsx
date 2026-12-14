@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ResearchClient } from '../../lib/research-client';
-import type { RunPhase, RunUsage } from '../../lib/research-contract';
+import type { ResearchRun, RunPhase, RunUsage, RunUsageBreakdownItem } from '../../lib/research-contract';
 import type { ResearchState } from '../../lib/research-state';
 import { Findings } from './findings';
 import { ReportPanel, reportCaveats } from './report-panel';
@@ -70,30 +70,32 @@ export function usdLabel(value: number): string {
   return `$${value.toFixed(4)}`;
 }
 
-/**
- * The charge of the run. The events of the run state no charge: only the snapshot has it. The part reads the snapshot
- * when the page shows the run, then every `COST_REFRESH_MS` while the page follows the run, and once more when the
- * follow ends. A read that fails changes nothing: the part states the last charge that the API gave.
- */
-function Cost({ runId, followed, getRun }: { runId: string | null; followed: boolean; getRun: ResearchClient['getRun'] }): ReactElement {
-  const [usage, setUsage] = useState<RunUsage | null>(null);
-  useEffect(() => {
-    if (runId === null) return;
-    const controller = new AbortController();
-    // A read that ends after this effect ended changes nothing.
-    let latest = true;
-    const read = (): void => {
-      void getRun(runId, controller.signal).then(
-        (run) => { if (latest) setUsage(run.usage); },
-        () => undefined,
-      );
-    };
-    read();
-    if (!followed) return () => { latest = false; controller.abort(); };
-    const timer = window.setInterval(read, COST_REFRESH_MS);
-    return () => { latest = false; controller.abort(); window.clearInterval(timer); };
-  }, [runId, followed, getRun]);
-  if (runId === null || usage === null) return <>—</>;
+function workLabelOf(item: RunUsageBreakdownItem): string {
+  switch (item.operation) {
+    case 'plan': return 'Research planning';
+    case 'search': return 'Web search';
+    case 'extract': return item.provider === 'direct' ? 'Page and PDF reading' : 'Document extraction';
+    case 'extract_claims': return 'Claim extraction';
+    case 'analyze': return 'Branch analysis';
+    case 'classify': return 'Question classification';
+    case 'judge': return 'Evidence and citation checks';
+    case 'score': return 'Source scoring';
+    case 'synthesize': return 'Report writing';
+    default: return item.operation;
+  }
+}
+
+function tokenLabel(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
+}
+
+function durationLabel(ms: number): string {
+  return `${(ms / 1_000).toFixed(1)}s`;
+}
+
+function CostValue({ usage }: { usage: RunUsage }): ReactElement {
   return (
     <>
       {usdLabel(usage.estimatedCostUsd)}
@@ -103,6 +105,110 @@ function Cost({ runId, followed, getRun }: { runId: string | null; followed: boo
         </span>
       )}
     </>
+  );
+}
+
+/** The expandable budget and work breakdown shown when the user clicks Cost after a run finishes. */
+function CostBreakdown({ run }: { run: ResearchRun }): ReactElement {
+  const { usage, limits, timings } = run;
+  const rows = usage.breakdown ?? [];
+  const totalKnown = usage.estimatedCostUsd;
+  const totalExposure = totalKnown + usage.uncertainCostUsd;
+  const budgetPct = limits.maxCostUsd > 0 ? Math.min(100, Math.round((totalKnown / limits.maxCostUsd) * 100)) : 0;
+  const stageParts: string[] = [];
+  if (timings.researching !== undefined) stageParts.push(`Research ${durationLabel(timings.researching)}`);
+  if (timings.synthesizing !== undefined) stageParts.push(`Write ${durationLabel(timings.synthesizing)}`);
+  if (timings.verifying !== undefined) stageParts.push(`Verify ${durationLabel(timings.verifying)}`);
+  const hasTokens = usage.inputTokens + usage.outputTokens > 0;
+
+  return (
+    <div id="cost-breakdown" className="cost-breakdown" role="region" aria-label="Run cost breakdown">
+      <div className="cost-summary">
+        <div>
+          <span className="cost-summary-label">Budget</span>
+          <span className="cost-summary-value">
+            {usdLabel(totalKnown)} of {usdLabel(limits.maxCostUsd)} ({budgetPct}%)
+          </span>
+        </div>
+        {hasTokens && (
+          <div>
+            <span className="cost-summary-label">Tokens</span>
+            <span className="cost-summary-value">
+              {tokenLabel(usage.inputTokens)} in · {tokenLabel(usage.outputTokens)} out
+              {usage.cacheReadTokens > 0 ? ` · ${tokenLabel(usage.cacheReadTokens)} cached` : ''}
+            </span>
+          </div>
+        )}
+        {stageParts.length > 0 && (
+          <div>
+            <span className="cost-summary-label">Stages</span>
+            <span className="cost-summary-value">{stageParts.join(' · ')}</span>
+          </div>
+        )}
+      </div>
+      {rows.length === 0 ? (
+        <p className="cost-empty">No per-stage provider breakdown was recorded for this run.</p>
+      ) : (
+        <div className="cost-table-wrap">
+          <table className="cost-table">
+            <thead>
+              <tr>
+                <th scope="col">Work</th>
+                <th scope="col" className="num">Calls</th>
+                <th scope="col" className="num">Tokens</th>
+                <th scope="col" className="num">Budget</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const rowExposure = row.estimatedCostUsd + row.uncertainCostUsd;
+                const share = totalKnown > 0 ? Math.round((row.estimatedCostUsd / totalKnown) * 100) : 0;
+                const barWidth = totalExposure > 0 ? Math.min(100, Math.round((rowExposure / totalExposure) * 100)) : 0;
+                const meta = row.model ? `${row.provider} · ${row.model}` : row.provider;
+                return (
+                  <tr key={`${row.provider}:${row.operation}:${row.model ?? ''}`}>
+                    <td>
+                      <span className="cost-work-name">{workLabelOf(row)}</span>
+                      <span className="cost-work-meta">{meta}</span>
+                    </td>
+                    <td className="num">
+                      <span>{row.attempts}</span>
+                      {row.failed > 0 && (
+                        <span className="cost-sub">{row.succeeded} ok, {row.failed} failed</span>
+                      )}
+                    </td>
+                    <td className="num">
+                      {row.inputTokens + row.outputTokens > 0
+                        ? `${tokenLabel(row.inputTokens)} / ${tokenLabel(row.outputTokens)}`
+                        : '—'}
+                    </td>
+                    <td className="num cost-budget-cell">
+                      <div className="cost-budget-line">
+                        <span>{usdLabel(row.estimatedCostUsd)}</span>
+                        {totalKnown > 0 && <span className="cost-share">{share}%</span>}
+                      </div>
+                      {row.uncertainCostUsd > 0 && (
+                        <span className="cost-sub">+ up to {usdLabel(row.uncertainCostUsd)}</span>
+                      )}
+                      {barWidth > 0 && (
+                        <span className="cost-bar" aria-hidden="true">
+                          <span style={{ width: `${barWidth}%` }} />
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {usage.uncertainCostUsd > 0 && (
+        <p className="cost-footnote">
+          Uncertain spend (+ up to {usdLabel(usage.uncertainCostUsd)}) reserves budget for timed-out or interrupted calls that stated no final charge.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -146,6 +252,42 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
   const draft = state.phase === 'live' || state.phase === 'cancelled' ? state.draft : null;
   const hasSidebar = draft !== null && state.findings.length > 0;
   const tone = progressTone(state, busy, unavailableSince !== null, error);
+  const followed = busy && state.phase === 'live';
+  const [runDetail, setRunDetail] = useState<ResearchRun | null>(null);
+  const [costOpen, setCostOpen] = useState(false);
+
+  // Read the run snapshot for cost and breakdown while live, and once more when the run ends.
+  useEffect(() => {
+    setCostOpen(false);
+    if (state.runId === null) {
+      setRunDetail(null);
+      return;
+    }
+    const runId = state.runId;
+    const controller = new AbortController();
+    let latest = true;
+    const read = (): void => {
+      void getRun(runId, controller.signal).then(
+        (run) => { if (latest) setRunDetail(run); },
+        () => undefined,
+      );
+    };
+    read();
+    if (!followed) return () => { latest = false; controller.abort(); };
+    const timer = window.setInterval(read, COST_REFRESH_MS);
+    return () => { latest = false; controller.abort(); window.clearInterval(timer); };
+  }, [state.runId, followed, getRun]);
+
+  const usage = state.runId !== null && runDetail?.id === state.runId ? runDetail.usage : null;
+  const finished = !followed && (
+    report !== null
+    || state.status === 'completed'
+    || state.status === 'partial'
+    || state.status === 'failed'
+    || state.status === 'cancelled'
+  );
+  const canExpandCost = finished && runDetail !== null && usage !== null;
+
   return (
     <section className="research-progress" aria-labelledby="progress-heading">
       <div className="progress-header" data-tone={tone}>
@@ -174,9 +316,28 @@ export function ResearchProgress({ state, busy, error, unavailableSince, cancelP
           <div><dt>Distinct sources examined</dt><dd>{state.status === null ? '—' : state.stats.sourcesExamined}</dd></div>
           <div>
             <dt>Cost</dt>
-            <dd><Cost runId={state.runId} followed={busy && state.phase === 'live'} getRun={getRun} /></dd>
+            <dd>
+              {usage === null ? '—' : canExpandCost ? (
+                <button
+                  type="button"
+                  className="cost-toggle"
+                  aria-expanded={costOpen}
+                  aria-controls="cost-breakdown"
+                  title={costOpen ? 'Hide cost breakdown' : 'Show cost breakdown by work stage'}
+                  onClick={() => setCostOpen((open) => !open)}
+                >
+                  <CostValue usage={usage} />
+                  <svg className="cost-chevron" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12">
+                    <path d="M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              ) : (
+                <CostValue usage={usage} />
+              )}
+            </dd>
           </div>
         </dl>
+        {canExpandCost && costOpen && <CostBreakdown run={runDetail} />}
         {unavailableSince !== null && (
           <p className="progress-error" role="alert">
             Could not reach the research API. This page tries again. The elapsed time stopped at the last update.

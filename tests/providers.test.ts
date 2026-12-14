@@ -1349,7 +1349,11 @@ describe('provider adapters', () => {
         excessMicroUsd: 20,
       };
       expect(usageTotalsOf(attempts)).toEqual(expected);
-      expect(usageSummaryOf(attempts)).toEqual({ ...expected, byProvider: [{ provider: 'probe', ...expected }] });
+      expect(usageSummaryOf(attempts)).toEqual({
+        ...expected,
+        byProvider: [{ provider: 'probe', ...expected }],
+        byOperation: [{ provider: 'probe', operation: 'search', ...expected }],
+      });
       // A pending attempt adds to no charge.
       expect(expected.reportedCostMicroUsd + expected.estimatedCostMicroUsd + expected.uncertainCostMicroUsd).toBe(200);
     });
@@ -1364,12 +1368,12 @@ describe('provider adapters', () => {
       expect(uncertain.excessMicroUsd).toBe(0);
     });
 
-    test('the usage of a run is also totalled for each provider and model', () => {
+    test('the usage of a run is also totalled for each provider, model and operation', () => {
       const attempts: ProviderAttempt[] = [
         attemptOf({ id: 'att_1', provider: 'fixture', operation: 'search', charge: { kind: 'reported', costMicroUsd: 1_000 }, reservation: { costMicroUsd: 1_000, requests: 1 } }),
         attemptOf({ id: 'att_2', provider: 'fixture', operation: 'plan', model: 'fixture-research', charge: { kind: 'estimated', costMicroUsd: 200 }, usage: { inputTokens: 11, outputTokens: 197 }, reservation: { costMicroUsd: 3_048, requests: 1 } }),
         attemptOf({ id: 'att_3', provider: 'local_corpus', operation: 'search', charge: { kind: 'none', costMicroUsd: 0 }, reservation: { costMicroUsd: 0, requests: 1 } }),
-        attemptOf({ id: 'att_4', provider: 'fixture', operation: 'plan', model: 'fixture-research', charge: { kind: 'estimated', costMicroUsd: 57 }, usage: { inputTokens: 7, outputTokens: 53 }, reservation: { costMicroUsd: 3_048, requests: 1 } }),
+        attemptOf({ id: 'att_4', provider: 'fixture', operation: 'extract_claims', model: 'fixture-research', charge: { kind: 'estimated', costMicroUsd: 57 }, usage: { inputTokens: 7, outputTokens: 53 }, reservation: { costMicroUsd: 3_048, requests: 1 } }),
       ];
       const summary = usageSummaryOf(attempts);
       expect(summary.byProvider.map((group) => [group.provider, group.model, group.attempts, group.reportedCostMicroUsd, group.estimatedCostMicroUsd])).toEqual([
@@ -1377,15 +1381,22 @@ describe('provider adapters', () => {
         ['fixture', 'fixture-research', 2, 0, 257],
         ['local_corpus', undefined, 1, 0, 0],
       ]);
+      expect(summary.byOperation.map((group) => [group.provider, group.operation, group.model, group.attempts, group.reportedCostMicroUsd, group.estimatedCostMicroUsd])).toEqual([
+        ['fixture', 'search', undefined, 1, 1_000, 0],
+        ['fixture', 'plan', 'fixture-research', 1, 0, 200],
+        ['local_corpus', 'search', undefined, 1, 0, 0],
+        ['fixture', 'extract_claims', 'fixture-research', 1, 0, 57],
+      ]);
       expect(summary.byProvider[1]).toMatchObject({ inputTokens: 18, outputTokens: 250, reservedMicroUsd: 6_096 });
       expect(summary.byProvider[0]).not.toHaveProperty('model');
       expect(Object.isFrozen(summary.byProvider)).toBe(true);
+      expect(Object.isFrozen(summary.byOperation)).toBe(true);
     });
 
     test('the totals of no attempt are zero', () => {
       const zero = { attempts: 0, pending: 0, succeeded: 0, failed: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reservedMicroUsd: 0, reportedCostMicroUsd: 0, estimatedCostMicroUsd: 0, uncertainCostMicroUsd: 0, pendingReservationMicroUsd: 0, excessMicroUsd: 0 };
       expect(usageTotalsOf([])).toEqual(zero);
-      expect(usageSummaryOf([])).toEqual({ ...zero, byProvider: [] });
+      expect(usageSummaryOf([])).toEqual({ ...zero, byProvider: [], byOperation: [] });
     });
 
     test('money is an integer count of micro-USD that changes to USD without a rounding difference', () => {

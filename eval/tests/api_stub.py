@@ -41,7 +41,7 @@ import urllib.parse
 RUNS = "/v1/research-runs"
 PROBLEM_TYPE = "https://durable-researcher.local/problems"
 TERMINAL = ("completed", "partial", "failed", "cancelled")
-FAST = {"maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000}
+FAST = {"maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 15000}
 DEEP = {"maxCostUsd": 1.5, "maxWallClockMs": 120000, "evidenceDeadlineMs": 20000}
 LIMITS = {"fast": FAST, "deep": DEEP}
 """ The prompts of which the create request makes the run, then gives a problem of 500 or above: `(code, status, detail)`. """
@@ -218,7 +218,7 @@ class ApiStub:
         limits = {
             "maxBranches": harness.get("maxBranches", 16),
             "maxSearchRequests": harness.get("maxSearchRequests", 24),
-            "researchDeadlineMs": harness.get("researchDeadlineMs", 8000),
+            "researchDeadlineMs": harness.get("researchDeadlineMs", 15000),
             "maxCostUsd": self.enforced_cost if self.enforced_cost is not None else harness.get("maxCostUsd", 0.35),
             "maxWallClockMs": harness.get("maxWallClockMs", 60000),
         }

@@ -195,7 +195,7 @@ describe('presets: acceptance 6', () => {
       maxBranches: 16,
       maxSearchRequests: 24,
       maxSearchRoundsPerBranch: 2,
-      evidenceDeadlineMs: 8_000,
+      evidenceDeadlineMs: 15_000,
       maxWallClockMs: 60_000,
       maxCostUsd: 0.35,
     },
@@ -752,7 +752,7 @@ describe('admission: acceptance 3', () => {
           limits: {
             maxBranches: 16,
             maxSearchRequests: 24,
-            researchDeadlineMs: 8_000,
+            researchDeadlineMs: 15_000,
             maxCostUsd: 0.35,
             maxWallClockMs: 60_000,
             maxSearchRoundsPerBranch: 2,

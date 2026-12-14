@@ -130,7 +130,7 @@ class ServiceBatchTests(unittest.TestCase):
             sidecar = self.sidecar(output, result["id"])
             # The run on the service got the prompt and the settings of the request. Only the prompt differs per task.
             self.assertEqual(sidecar["run_status"], result["run_status"])
-            self.assertEqual(sidecar["limits"], {"maxBranches": 16, "maxSearchRequests": 24, "researchDeadlineMs": 8000, "maxCostUsd": 0.35, "maxWallClockMs": 60000})
+            self.assertEqual(sidecar["limits"], {"maxBranches": 16, "maxSearchRequests": 24, "researchDeadlineMs": 15000, "maxCostUsd": 0.35, "maxWallClockMs": 60000})
             self.assertEqual(sidecar["stop"], None)
             # The answer states `usage`, `timings` and `coverage` of the run, and the sidecar keeps them.
             usage = sidecar["usage"]
@@ -160,7 +160,7 @@ class ServiceBatchTests(unittest.TestCase):
         self.assertEqual([(entry["task"], entry["status"], entry["reason"] == result["reason"]) for entry, result in zip(summary["unfinished"], results)], [("draco:d-0", "partial", True), ("draco:d-1", "partial", True), ("draco:d-2", "failed", True)])
         run = json.loads((output / batch.RUN_FILE).read_text(encoding="utf-8"))
         self.assertEqual((run["system"]["api_origin"], run["system"]["openapi_version"], run["writer_label"], run["writer_mode"]), (origin, "1.0.0", "operations", "default"))
-        self.assertEqual(run["ceiling_limits"], {"maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000})
+        self.assertEqual(run["ceiling_limits"], {"maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 15000})
         self.assertEqual(run["build"], {"source": "option", "commit": "service-test", "dirty": None, "changes": None, "changes_sha256": None})
 
     def test_the_options_lower_the_limits_that_the_service_enforces_on_a_run(self):

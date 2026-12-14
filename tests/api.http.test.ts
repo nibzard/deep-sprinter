@@ -963,6 +963,12 @@ describe('the /v1 HTTP endpoints on the research service', () => {
           // The known charge (`estimatedCostUsd`) holds the reported charge. The call in flight is a pending reservation.
           reportedCostUsd: 0.0004, estimatedCostUsd: 0.0004, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0005, sources: 1,
           models: { model: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0 } },
+          breakdown: [{
+            provider: 'fixture', operation: 'plan', model: 'model',
+            attempts: 2, succeeded: 1, failed: 0,
+            inputTokens: 7, outputTokens: 3, cacheReadTokens: 0,
+            reportedCostUsd: 0.0004, estimatedCostUsd: 0.0004, uncertainCostUsd: 0, pendingReservationCostUsd: 0.0005,
+          }],
         },
         stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
         phase: null,

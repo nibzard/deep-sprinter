@@ -126,15 +126,9 @@ const INTERRUPTED_TEXT = [
   'Fast providers make each research run cheaper in three ways [S1] [S2], because caching cuts the',
 ].join('\n');
 
-const UNCHECKED_BANNER =
-  '> **Unverified draft.** The claim and citation checks have not finished for this text. Read it as a draft, not as a verified report.';
 const UNCHECKED_CAVEAT = '- The claim and citation checks have not finished for this text, so no statement in this report is checked.';
-const DEGRADED_BANNER =
-  '> **Degraded report.** The selected writer did not write this report. A fallback built it from the evidence that the research captured, and it has no synthesis.';
 const DEGRADED_CAVEAT =
   '- The selected writer did not write this report. A fallback built it from the evidence that the research captured, and it has no synthesis.';
-const PARTIAL_BANNER =
-  '> **Partial report.** The claim and citation checks found material statements that the cited evidence does not support or contradicts. The section "Caveats" lists them.';
 const NOT_WRITTEN = '_Not written. Report writing stopped before this part of the report._';
 const CUT = '*[Report writing was interrupted here. The text above is not complete.]*';
 const INTERRUPTED_LIMITATION = 'Report writing was interrupted, so the text of the report is not complete.';
@@ -445,15 +439,12 @@ describe('verification status: acceptance 2', () => {
     const artifact = artifactOf(pending);
     expect(artifact.verificationStatus).toBe('partial');
     expect(artifact.revised).toBe(false);
-    expect(artifact.markdown).toContain(UNCHECKED_BANNER);
     expect(artifact.markdown).toContain(UNCHECKED_CAVEAT);
-    expect(artifact.markdown).not.toContain(PARTIAL_BANNER);
-    // A fallback with a pending result has the two labels, and the degraded notice comes first.
+    expect(artifact.markdown).toContain(`${TITLE}\n\n## Executive summary`);
+    // A fallback with a pending result has the two labels, and the degraded caveat comes first in Caveats.
     expect(reportLabels({ ...pending, origin: 'fallback' })).toEqual(['degraded', 'unverified']);
-    expect(artifactOf({ ...pending, origin: 'fallback' }).markdown).toContain(`${TITLE}\n\n${DEGRADED_BANNER}\n\n${UNCHECKED_BANNER}\n\n## Executive summary`);
-    expect(artifactOf({ ...pending, origin: 'fallback', verification: finished(COMPLETE_TEXT, [claim(SUMMARY_SENTENCE)]) }).markdown).toContain(
-      `${DEGRADED_BANNER}\n\n${PARTIAL_BANNER}\n\n## Executive summary`,
-    );
+    expect(sectionsOf(artifactOf({ ...pending, origin: 'fallback' }).markdown)[REPORT_HEADINGS.caveats]).toContain(`${DEGRADED_CAVEAT}\n${UNCHECKED_CAVEAT}`);
+    expect(artifactOf({ ...pending, origin: 'fallback' }).markdown).toContain(`${TITLE}\n\n## Executive summary`);
   });
 
   test('a result that arrives later replaces the result before it', () => {
@@ -469,14 +460,14 @@ describe('verification status: acceptance 2', () => {
     expect(verificationStatus(broken)).toBe('unverified');
   });
 
-  test('an unresolved material unsupported claim makes the report partial, with a banner and a caveat for each claim', () => {
+  test('an unresolved material unsupported claim makes the report partial, with a caveat for each claim', () => {
     const unsupported = draft({ verification: finished(COMPLETE_TEXT, [claim(SUMMARY_SENTENCE), claim(ANSWER_SENTENCE)]) });
     expect(verificationStatus(unsupported)).toBe('partial');
     expect(reportLabels(unsupported)).toEqual([]);
     const artifact = artifactOf(unsupported);
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).toContain(PARTIAL_BANNER);
-    expect(artifact.markdown).not.toContain(UNCHECKED_BANNER);
+    expect(artifact.markdown).toContain(`${TITLE}\n\n## Executive summary`);
+    expect(artifact.markdown).not.toContain(UNCHECKED_CAVEAT);
     const caveats = sectionsOf(artifact.markdown)[REPORT_HEADINGS.caveats];
     expect(caveats).toBe(
       [
@@ -496,7 +487,6 @@ describe('verification status: acceptance 2', () => {
     // A minor claim that stays open does not make the report partial.
     const minor = artifactOf(draft({ verification: finished(COMPLETE_TEXT, [claim(ANALYSIS_SENTENCE, 'unsupported', { material: false })]) }));
     expect(minor.verificationStatus).toBe('verified');
-    expect(minor.markdown).not.toContain(PARTIAL_BANNER);
   });
 
   test('a claim that the pass hedged or removed does not block verification, and the report counts the claims', () => {
@@ -564,17 +554,13 @@ describe('interrupted drafts: acceptance 3', () => {
     expect(reportLabels({ ...value, origin: 'fallback' })).toEqual(['degraded', 'unverified']);
   });
 
-  test('the artifact of an interrupted draft is partial, it has the banner of an unverified draft and it marks the cut', () => {
+  test('the artifact of an interrupted draft is partial, lists the caveats at the end and marks the cut', () => {
     const artifact = artifactOf(interrupted(), interruptedFrame());
     expect(artifact.verificationStatus).toBe('partial');
     expect(artifact.revised).toBe(false);
     expect(artifact.markdown).toBe(
       [
         TITLE,
-        '',
-        UNCHECKED_BANNER,
-        '',
-        `> **Limited coverage.** ${INTERRUPTED_LIMITATION} ${DEADLINE_LIMITATION}`,
         '',
         '## Executive summary',
         '',
@@ -617,10 +603,8 @@ describe('interrupted drafts: acceptance 3', () => {
     expect(reportLabels(value)).toEqual([]);
     const artifact = artifactOf(value, frame());
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).not.toContain(UNCHECKED_BANNER);
     expect(artifact.markdown).not.toContain(UNCHECKED_CAVEAT);
-    // The report says that it is not complete, with a banner and with a section.
-    expect(artifact.markdown).toContain(`> **Limited coverage.** ${INTERRUPTED_LIMITATION}`);
+    // The report states in its limitation section and cut mark that it is not complete.
     expect(sectionsOf(artifact.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${INTERRUPTED_LIMITATION}`);
     expect(artifact.markdown).toContain(CUT);
   });
@@ -656,16 +640,16 @@ describe('interrupted drafts: acceptance 3', () => {
     const artifact = artifactOf(interrupted({ text }), frame());
     expect(artifact.markdown).not.toContain('2024-01-01');
     expect(artifact.markdown).toContain('## Direct answer\n\n' + NOT_WRITTEN + '\n\n## After\n\nText [S2].');
-    expect(artifact.markdown).toContain(`> **Limited coverage.** ${INTERRUPTED_LIMITATION}\n\n## Executive summary\n\nPrices fell [S10].`);
+    expect(artifact.markdown).toContain(`${TITLE}\n\n## Executive summary\n\nPrices fell [S10].`);
+    expect(sectionsOf(artifact.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${INTERRUPTED_LIMITATION}`);
   });
 
   test('an interrupted draft without a title gets the question as its title', () => {
     const text = INTERRUPTED_TEXT.replace(`${TITLE}\n\n`, '');
     const artifact = artifactOf(interrupted({ text }), frame({ question: 'Why is inference so *cheap* `now`? [S99]' }));
-    expect(artifact.markdown.split('\n').slice(0, 3)).toEqual(['# Why is inference so \\*cheap\\* \\`now\\`? \\[S99\\]', '', UNCHECKED_BANNER]);
-    // The content of the title section runs to the next heading, so it has the two banners.
+    expect(artifact.markdown.split('\n').slice(0, 3)).toEqual(['# Why is inference so \\*cheap\\* \\`now\\`? \\[S99\\]', '', '## Executive summary']);
     expect(sectionsOf(artifact.markdown, 1)).toEqual({
-      'Why is inference so \\*cheap\\* \\`now\\`? \\[S99\\]': `${UNCHECKED_BANNER}\n\n> **Limited coverage.** ${INTERRUPTED_LIMITATION}`,
+      'Why is inference so \\*cheap\\* \\`now\\`? \\[S99\\]': '',
     });
   });
 
@@ -1001,8 +985,8 @@ describe('fallback reports: acceptance 4', () => {
     // Before the checks, the report is unverified, so its artifact is partial.
     const before = artifactOf(unchecked.value);
     expect(before.verificationStatus).toBe('partial');
-    expect(before.markdown).toContain(DEGRADED_BANNER);
-    expect(before.markdown).toContain(UNCHECKED_BANNER);
+    expect(sectionsOf(before.markdown)[REPORT_HEADINGS.caveats]).toContain(DEGRADED_CAVEAT);
+    expect(sectionsOf(before.markdown)[REPORT_HEADINGS.caveats]).toContain(UNCHECKED_CAVEAT);
     // An index that does not resolve each citation of the report fails the citation checks.
     const incomplete = [sourcesFromDossier(dossier())[0]];
     const failing = withVerification(unchecked.value, citationVerification(unchecked.value, incomplete));
@@ -1021,10 +1005,6 @@ describe('fallback reports: acceptance 4', () => {
     expect(built.value.markdown).toBe(
       [
         `# ${FALLBACK_TITLE}`,
-        '',
-        DEGRADED_BANNER,
-        '',
-        `> **Limited coverage.** ${BUDGET_LIMITATION}`,
         '',
         '## Executive summary',
         '',
@@ -1072,7 +1052,6 @@ describe('fallback reports: acceptance 4', () => {
         '',
       ].join('\n'),
     );
-    expect(built.value.markdown).not.toContain(UNCHECKED_BANNER);
     expect(built.value.markdown).not.toContain(UNCHECKED_CAVEAT);
   });
 
@@ -1126,7 +1105,17 @@ describe('fallback reports: acceptance 4', () => {
       sources: sourcesFromDossier(dossier()),
       caveats: caveatsFromDossier(dossier()),
       stopReason: 'budget',
+      coverageComplete: false,
     });
+    const coveredDossier = dossier({
+      coverage: [
+        { requiredQuestionId: 'q_price', state: 'covered' },
+        { requiredQuestionId: 'q_limits', state: 'covered' },
+        { requiredQuestionId: 'q_region', state: 'covered' },
+      ],
+    });
+    expect(frameFromDossier(coveredDossier).coverageComplete).toBe(true);
+    expect(frameFromDossier(dossier({ coverage: [] })).coverageComplete).toBe(false);
   });
 
   test('the caveats leave out an unresolved item that states a fact that the line of the coverage or of a contested claim states', () => {
@@ -1314,21 +1303,30 @@ describe('final artifact: acceptance 5', () => {
     expect(artifact.markdown).not.toContain('javascript:');
   });
 
-  test('the artifact states a coverage limitation when the research was interrupted or budget-limited', () => {
+  test('the artifact states a coverage limitation when the research was interrupted or stopped with incomplete coverage', () => {
     const interrupted = draft({ completion: 'interrupted', text: INTERRUPTED_TEXT });
     const limited = artifactOf(interrupted, frame({ stopReason: 'budget' }));
-    expect(limited.markdown).toContain(`> **Limited coverage.** ${INTERRUPTED_LIMITATION} ${BUDGET_LIMITATION}`);
+    expect(limited.markdown).not.toContain('**Limited coverage.**');
     expect(sectionsOf(limited.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${INTERRUPTED_LIMITATION}\n- ${BUDGET_LIMITATION}`);
-    // A report that is otherwise verified says that the research stopped at the spend limit.
+    // A report that is otherwise verified states the spend limit in its limitation section when coverage is not complete.
     const budget = artifactOf(checkedDraft(), frame({ stopReason: 'budget' }));
     expect(budget.verificationStatus).toBe('verified');
-    expect(budget.markdown).toContain(`> **Limited coverage.** ${BUDGET_LIMITATION}`);
+    expect(budget.markdown).not.toContain('**Limited coverage.**');
     expect(sectionsOf(budget.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${BUDGET_LIMITATION}`);
     for (const stopReason of ['budget', 'deadline', 'user_finalize', 'degraded'] as const) {
       const artifact = artifactOf(checkedDraft(), frame({ stopReason }));
       expect(sectionsOf(artifact.markdown)[REPORT_HEADINGS.coverageLimitation], stopReason).toBe(`- ${LIMITATIONS[stopReason]}`);
-      expect(artifact.markdown, stopReason).toContain(`> **Limited coverage.** ${LIMITATIONS[stopReason]}`);
     }
+    // When every required question is covered, stopping at a deadline, spend or client limit does not flag coverage as limited.
+    for (const stopReason of ['budget', 'deadline', 'user_finalize'] as const) {
+      const covered = artifactOf(checkedDraft(), frame({ stopReason, coverageComplete: true }));
+      expect(REPORT_HEADINGS.coverageLimitation in sectionsOf(covered.markdown), stopReason).toBe(false);
+    }
+    // Degraded fallback results and interrupted report writing still state their limitation even when coverage is complete.
+    const coveredDegraded = artifactOf(checkedDraft(), frame({ stopReason: 'degraded', coverageComplete: true }));
+    expect(sectionsOf(coveredDegraded.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${LIMITATIONS.degraded}`);
+    const coveredInterrupted = artifactOf(interrupted, frame({ stopReason: 'deadline', coverageComplete: true }));
+    expect(sectionsOf(coveredInterrupted.markdown)[REPORT_HEADINGS.coverageLimitation]).toBe(`- ${INTERRUPTED_LIMITATION}`);
     // A stop reason that says that the evidence was adequate limits nothing.
     for (const stopReason of ['sufficient', 'low_expected_value', undefined] as const) {
       const artifact = artifactOf(checkedDraft(), frame({ stopReason }));
@@ -1350,6 +1348,10 @@ describe('final artifact: acceptance 5', () => {
       expect(coverageLimitationsFor(stopReason, 'complete'), stopReason).toEqual(expected[stopReason] === undefined ? [] : [expected[stopReason]]);
       expect(coverageLimitationsFor(stopReason, 'interrupted'), stopReason).toEqual(
         expected[stopReason] === undefined ? ['interrupted'] : ['interrupted', expected[stopReason]],
+      );
+      expect(coverageLimitationsFor(stopReason, 'complete', true), `${stopReason} covered`).toEqual(stopReason === 'degraded' ? ['degraded'] : []);
+      expect(coverageLimitationsFor(stopReason, 'interrupted', true), `${stopReason} interrupted covered`).toEqual(
+        stopReason === 'degraded' ? ['interrupted', 'degraded'] : ['interrupted'],
       );
       seen.push(...coverageLimitationsFor(stopReason, 'interrupted'));
     }
@@ -1584,9 +1586,9 @@ describe('final artifact: acceptance 5', () => {
   });
 
   test('the title is the first heading when it has level 1, and the question is the title otherwise', () => {
-    // Text before the title stays before the title, and the notices follow the title.
+    // Text before the title stays before the title, and the body follows the title directly.
     const preamble = artifactOf(draft({ text: `<!-- writer notes -->\n\n${COMPLETE_TEXT}`, verification: { status: 'pending' } }));
-    expect(preamble.markdown.startsWith(`<!-- writer notes -->\n\n${TITLE}\n\n${UNCHECKED_BANNER}`)).toBe(true);
+    expect(preamble.markdown.startsWith(`<!-- writer notes -->\n\n${TITLE}\n\n## Executive summary`)).toBe(true);
     // A heading in a code block is not the title.
     const code = `# Not the title\n\n${COMPLETE_TEXT.replace(`${TITLE}\n\n`, '')}`.replace('# Not the title', '```\n# Not the title\n```');
     const outlineOfCode = reportSections(artifactOf(draft({ text: code })).markdown).map((section) => section.heading);
@@ -1594,7 +1596,7 @@ describe('final artifact: acceptance 5', () => {
     expect(outlineOfCode).not.toContain('Not the title');
     // The first heading of another level is not the title, and a later heading of level 1 stays a section.
     const later = artifactOf(draft({ text: `## Scope\n\nNarrow [S1].\n\n## Executive summary\n\nSummary [S2].\n\n## Direct answer\n\nAnswer [S1].\n\n# Appendix\n\nMore [S1].` }));
-    expect(later.markdown.startsWith(`# ${QUESTION}\n\n${UNCHECKED_BANNER}\n\n## Scope\n\nNarrow [S1].`)).toBe(true);
+    expect(later.markdown.startsWith(`# ${QUESTION}\n\n## Scope\n\nNarrow [S1].`)).toBe(true);
     expect(later.markdown).toContain('# Appendix\n\nMore [S1].');
     // A heading of level 1 that names a required section is that section, so the question is the title.
     const sectionFirst = '# Executive summary\n\nSummary [S1].\n\n## Direct answer\n\nAnswer [S2].';
@@ -1603,7 +1605,7 @@ describe('final artifact: acceptance 5', () => {
     expect(named.markdown.startsWith(`# ${QUESTION}\n\n# Executive summary\n\nSummary [S1].`)).toBe(true);
     // A heading without text is not the title.
     const empty = artifactOf(draft({ text: `#\n${COMPLETE_TEXT}` }));
-    expect(empty.markdown.startsWith(`# ${QUESTION}\n\n${UNCHECKED_BANNER}\n\n#\n${TITLE}`)).toBe(true);
+    expect(empty.markdown.startsWith(`# ${QUESTION}\n\n#\n${TITLE}`)).toBe(true);
     // The title is safe when the question has markup.
     const question = 'What is `code` *here*? [S99] <b>x</b>';
     const safe = artifactOf(draft({ text: COMPLETE_TEXT.replace(`${TITLE}\n\n`, '') }), frame({ question }));
@@ -1631,14 +1633,14 @@ describe('final artifact: acceptance 5', () => {
     // Each line stays in the report as text.
     for (const line of ['#Topic', '####### Not a heading']) {
       const artifact = artifactOf(draft({ text: `${line}\n\n${untitled}` }));
-      expect(artifact.markdown.startsWith(`# ${QUESTION}\n\n${UNCHECKED_BANNER}\n\n${line}\n\n## Executive summary`), line).toBe(true);
+      expect(artifact.markdown.startsWith(`# ${QUESTION}\n\n${line}\n\n## Executive summary`), line).toBe(true);
       expect(reportSections(artifact.markdown).every((section) => section.level <= 6), line).toBe(true);
     }
     // Blank lines at the start of a draft are not a part of the report, and text before the title stays before it.
     const leading = artifactOf(draft({ text: `\n\n${untitled}` }));
-    expect(leading.markdown.startsWith(`# ${QUESTION}\n\n${UNCHECKED_BANNER}\n\n## Executive summary`)).toBe(true);
+    expect(leading.markdown.startsWith(`# ${QUESTION}\n\n## Executive summary`)).toBe(true);
     const noted = artifactOf(draft({ text: `\n\n<!-- writer notes -->\n\n${COMPLETE_TEXT}` }));
-    expect(noted.markdown.startsWith(`<!-- writer notes -->\n\n${TITLE}\n\n${UNCHECKED_BANNER}`)).toBe(true);
+    expect(noted.markdown.startsWith(`<!-- writer notes -->\n\n${TITLE}\n\n## Executive summary`)).toBe(true);
     // A question with spaces around it has none in its title.
     const around = artifactOf(draft({ text: untitled }), frame({ question: '  What is the price?  ' }));
     expect(around.markdown.split('\n')[0]).toBe('# What is the price?');
@@ -1745,13 +1747,11 @@ describe('final artifact: acceptance 5', () => {
             // The status of the artifact is the status of the domain. No other path gives `verified`.
             expect(artifact.verificationStatus === 'verified', label).toBe(verificationStatus(value) === 'verified');
             expect(ReportArtifactSchema.safeParse(artifact).success, label).toBe(true);
-            // Each label and each limit of the draft is in the artifact, and nothing else is.
-            expect(artifact.markdown.includes(DEGRADED_BANNER), label).toBe(labels.includes('degraded'));
+            // Each caveat and each limit of the draft is in the trailing sections, with no top blockquote banner.
+            expect(artifact.markdown.startsWith(`${TITLE}\n\n## Executive summary`), label).toBe(true);
             expect(sections[REPORT_HEADINGS.caveats]?.includes(DEGRADED_CAVEAT), label).toBe(labels.includes('degraded'));
-            expect(artifact.markdown.includes(UNCHECKED_BANNER), label).toBe(labels.includes('unverified'));
             expect(sections[REPORT_HEADINGS.caveats]?.includes(UNCHECKED_CAVEAT), label).toBe(labels.includes('unverified'));
-            expect(artifact.markdown.includes(PARTIAL_BANNER), label).toBe(claims.length > 0);
-            expect(artifact.markdown.includes('**Limited coverage.**'), label).toBe(sentences.length > 0);
+            expect(/The cited evidence (does not support|contradicts) this statement:/.test(sections[REPORT_HEADINGS.caveats] ?? ''), label).toBe(claims.length > 0);
             const limitation: string | undefined = sentences.length === 0 ? undefined : sentences.map((sentence) => `- ${sentence}`).join('\n');
             expect(sections[REPORT_HEADINGS.coverageLimitation] === limitation, `${label}: ${sections[REPORT_HEADINGS.coverageLimitation]}`).toBe(true);
             expect(artifact.markdown.includes(CUT), label).toBe(completion === 'interrupted');

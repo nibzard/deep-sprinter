@@ -179,6 +179,8 @@ export interface ReportFrame {
   readonly caveats: readonly string[];
   /** Why the research stopped. A run that failed or that was cancelled before research stopped has no stop reason. */
   readonly stopReason?: RunStopReason;
+  /** True when the dossier covers every required question. A stop at a time or budget limit then leaves no coverage gap. */
+  readonly coverageComplete?: boolean;
 }
 
 /** The parts of a report that the writer writes (spec.md §2.3). A complete draft has the executive summary and the direct answer. The title is in the draft, or the artifact takes it from the question. */

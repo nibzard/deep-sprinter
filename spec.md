@@ -87,6 +87,8 @@ The final artifact is a versioned Markdown document with:
 
 Report structure adapts to the question; do not force every report into an identical template. Recommendations are grounded in the evidence and clearly distinguished from facts. The final model should synthesize rather than concatenate worker outputs. Final report download uses the persisted, verified version, not an unverified partial stream.
 
+**Note 2026-12-11 (report caveats and coverage limitations).** Caveats and coverage limitations appear at the end of the report (`## Caveats` and `## Coverage limitation`, and the UI footer below the report) rather than stacked above the executive summary. When the dossier covers every required question (`partial = 0` and `missing = 0`), stopping at a time, budget, or client limit does not add a coverage limitation; an interrupted draft or a degraded fallback still records one.
+
 ### 2.4 Research modes and targets
 
 The following are proposed engineering defaults, not measured SLAs or provider quotas. Tune with real workloads and negotiated capacity.
@@ -110,6 +112,8 @@ The following are proposed engineering defaults, not measured SLAs or provider q
 The report latency targets apply to Qwen. Measure and publish report latency separately for SOTA. Both modes use the same run limits. Targets assume sufficient provider capacity and evidence. To hit the ≤ 3 s first-useful-finding target, the coordinator executes the initial speculative search directly on startup (avoiding extra child-queue hop latency) and may emit a clearly labeled preliminary card after extraction and excerpt validation while entailment checking upgrades or retracts it in place. Deep mode's 12–24 initial / 64 max branches and 3 rounds assume sufficient per-run concurrency headroom; under shared multi-run pool load, the scheduler trims breadth and follow-up rounds to respect the 20 s evidence cutoff. Within the synthesis + verification budget, reserve an explicit verification window before admitting more research work or starting long-form drafting. Budget expiry is not evidence completeness; return a qualified partial report where justified. Unusually complex queries may need more time or a different research strategy. If the selected writer or verifier cannot finish within the remaining hard wall-clock limit, finalize a clearly labeled partial result or fail explicitly rather than silently presenting an unfinished draft as complete.
 
 `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS` sets the “Synthesis + verification time budget” of a deployment. README.md, “Tuning variables of a mode”, has that variable and the other values that a deployment sets for the work of a run of a mode. Two of them, `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` and `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS`, set the reservation of the call of the report writer. The finalization reserve of §7.3 is at least that reservation and the charge of the checks of the report.
+
+**Note 2026-12-11 (Fast evidence-collection deadline).** Fast mode raises the default evidence-collection time budget from 8 s to 15 s (`RESEARCH_FAST_EVIDENCE_DEADLINE_MS=15000`) so branches that read full HTML pages and PDFs can finish claim extraction and analysis without timing out at 8 s.
 
 ## 3. System architecture
 
@@ -592,6 +596,8 @@ Treat advertised Cerebras single-stream decode speed as a provider benchmark, no
 
 If synthesis was interrupted, an optional persisted partial draft must be labeled unverified until checked. A partial terminal result is not equivalent to a successfully verified complete report. A fallback report generated from evidence must be explicitly identified as degraded and satisfy the same citation checks before being called verified.
 
+**Note 2026-12-14 (the reason of a run without evidence).** A run without meaningful evidence fails with a reason for a user. When each task of the research ended with an error of a call that its provider did not complete (the provider rejected the call, refused its credentials, limited its rate, was unavailable, did not answer in time, or gave an unusable answer), the providers are the cause. The reason then states that a provider did not complete the calls of the research. It does not state that the research found no meaningful evidence. A limit that stopped the research stays the cause that the reason states. When no task of the research ended, or when at least one ended well, the reason states the evidence.
+
 ## 8. Persistence and event streaming
 
 ### 8.1 Minimal storage model
@@ -1032,7 +1038,7 @@ RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT=32
 RESEARCH_MAX_SEARCH_INFLIGHT=64
 RESEARCH_MAX_DECISION_INFLIGHT=64
 RESEARCH_MAX_SYNTHESIS_INFLIGHT=4
-RESEARCH_FAST_EVIDENCE_DEADLINE_MS=8000
+RESEARCH_FAST_EVIDENCE_DEADLINE_MS=15000
 RESEARCH_DEEP_EVIDENCE_DEADLINE_MS=20000
 RESEARCH_FAST_WALL_CLOCK_MS=60000
 RESEARCH_DEEP_WALL_CLOCK_MS=120000

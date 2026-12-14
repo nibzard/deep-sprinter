@@ -30,7 +30,7 @@ export function snapshot(overrides: Partial<ResearchRun> = {}): ResearchRun {
     eventWatermark: 0,
     findings: [],
     stats: { activeBranches: 0, sourcesExamined: 0, findings: 0 },
-    limits: { maxBranches: 16, maxSearchRequests: 24, researchDeadlineMs: 8_000, maxCostUsd: 0.35, maxWallClockMs: 60_000 },
+    limits: { maxBranches: 16, maxSearchRequests: 24, researchDeadlineMs: 15_000, maxCostUsd: 0.35, maxWallClockMs: 60_000 },
     timings: { queued: 500, researching: 2_000 },
     coverage: { requiredQuestions: 0, covered: 0, partial: 0, missing: 0 },
     usage: {

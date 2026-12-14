@@ -21,7 +21,7 @@ const capabilities: RunCapabilities = {
   writerModes: ['default', 'sota'],
   sotaAvailable: true,
   limits: {
-    fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 8_000 },
+    fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 15_000 },
     deep: { maxCostUsd: 1.5, maxWallClockMs: 120_000, evidenceDeadlineMs: 20_000 },
   },
 };
@@ -445,6 +445,94 @@ test('shows the cost of the run from the snapshot, reads it again while the run 
   await waitFor(() => expect(cost()).toBe('$0.1214 + up to $0.0169'));
 }, 10_000);
 
+test('expands and collapses the cost breakdown by work stage after a run finishes', async () => {
+  const stream = runStream();
+  const breakdown = [
+    {
+      provider: 'cerebras', operation: 'extract_claims', model: 'qwen-3.8-27b',
+      attempts: 6, succeeded: 4, failed: 2,
+      inputTokens: 48_898, outputTokens: 4_212, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0.05469, uncertainCostUsd: 0.03889, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'cerebras', operation: 'synthesize', model: 'qwen-3.8-27b',
+      attempts: 2, succeeded: 2, failed: 0,
+      inputTokens: 22_456, outputTokens: 7_056, cacheReadTokens: 10_240,
+      reportedCostUsd: 0, estimatedCostUsd: 0.03275, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'parallel', operation: 'search',
+      attempts: 16, succeeded: 16, failed: 0,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0.016, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+    {
+      provider: 'direct', operation: 'extract',
+      attempts: 31, succeeded: 15, failed: 16,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0, uncertainCostUsd: 0, pendingReservationCostUsd: 0,
+    },
+  ];
+  const finalSnapshot = snapshot({
+    status: 'completed',
+    timings: { queued: 112, researching: 7_967, synthesizing: 3_631, verifying: 5_114 },
+    usage: {
+      inputTokens: 71_354, outputTokens: 11_268, cacheReadTokens: 10_240,
+      reportedCostUsd: 0, estimatedCostUsd: 0.10344, uncertainCostUsd: 0.03889, pendingReservationCostUsd: 0,
+      sources: 157, models: {}, breakdown,
+    },
+  });
+  let finished = false;
+  mockRun((url) => {
+    if (url === `/api${runPath}/stream?after=0`) return stream.response();
+    if (url === `/api${runPath}`) return Response.json(finished ? finalSnapshot : { ...finalSnapshot, status: 'running' });
+    if (url === `/api${runPath}/report`) {
+      return Response.json({ runId: queued.id, artifactId: 'art_1', version: 1, verificationStatus: 'verified', report: '# Final answer\n\nAll checked.' });
+    }
+    return undefined;
+  });
+  const view = render(<ResearchScreen />);
+  await view.findByRole('option', { name: 'SOTA' });
+  submitRun(view);
+  stream.emit(eventOf(1, 'run.started', { startedAt: at }));
+
+  // While the run is live, Cost is plain text and cannot expand yet.
+  await waitFor(() => expect(view.getByText('Cost').nextElementSibling?.textContent).toBe('$0.1034 + up to $0.0389'));
+  expect(view.queryByRole('button', { name: /\$0\.1034/ }) === null).toBe(true);
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+
+  // After the report and run complete, Cost becomes a button and the breakdown stays hidden by default.
+  finished = true;
+  stream.emit(
+    eventOf(2, 'report.completed', { artifactId: 'art_1', version: 1, revised: false, verificationStatus: 'verified' }),
+    eventOf(3, 'run.terminal', { status: 'completed' }),
+  );
+  await view.findByText('Research complete');
+  const toggle = await view.findByRole('button', { name: /\$0\.1034/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+
+  // Clicking Cost expands the breakdown with budget share, tokens, timings, and work stages.
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const panel = view.getByRole('region', { name: 'Run cost breakdown' });
+  const text = panel.textContent ?? '';
+  expect(text).toContain('$0.1034 of $0.3500 (30%)');
+  expect(text).toContain('71.4k in · 11.3k out · 10.2k cached');
+  expect(text).toContain('Research 8.0s · Write 3.6s · Verify 5.1s');
+  expect(text).toContain('Claim extraction');
+  expect(text).toContain('4 ok, 2 failed');
+  expect(text).toContain('Report writing');
+  expect(text).toContain('Web search');
+  expect(text).toContain('Page and PDF reading');
+  expect(text).toContain('Uncertain spend (+ up to $0.0389)');
+
+  // Clicking Cost again collapses the breakdown.
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(view.queryByRole('region', { name: 'Run cost breakdown' }) === null).toBe(true);
+}, 10_000);
+
 function draftEvents(): ResearchEvent[] {
   return [
     eventOf(1, 'run.started', { startedAt: at }),
@@ -551,7 +639,11 @@ test('shows the limit that stopped the research of a partially covered run with 
   const view = render(<ResearchScreen />);
   const panel = await view.findByRole('region', { name: 'Research report' });
   // A limit that stopped the research states the cause of the gap. The sentence of the gap alone says less.
-  expect(within(panel).getByRole('status').textContent).toBe(deadlineCaveat);
+  const status = within(panel).getByRole('status');
+  const documentRegion = within(panel).getByRole('region', { name: 'Report content' });
+  expect(status.textContent).toBe(deadlineCaveat);
+  // The caveat notice renders at the bottom of the report panel, after the document body.
+  expect(documentRegion.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0);
   expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
   expect(view.queryByText('Research complete')).toBeNull();
 });
@@ -632,28 +724,36 @@ test('states each cause of a partial report when its coverage and its verificati
   expect(restored).toBe(`${coverageCaveat} ${verificationCaveat}`);
 });
 
-test('states the time limit that stopped the research of a partial run when its coverage has no gap, before and after a reload', async () => {
+test('does not claim limited coverage when a time limit stopped the run after covering every required question', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'verified', stopReason: 'deadline', reason: fallbackReason,
   });
-  expect(followed).toBe(deadlineCaveat);
-  expect(restored).toBe(deadlineCaveat);
+  expect(followed).toBe(fallbackReason);
+  expect(restored).toBe(fallbackReason);
 });
 
-test('states the limit of work or spend that stopped the research of a partial run when its coverage has no gap, before and after a reload', async () => {
+test('does not claim limited coverage when a spend limit stopped the run after covering every required question', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'verified', stopReason: 'budget', reason: fallbackReason,
   });
-  expect(followed).toBe(budgetCaveat);
-  expect(restored).toBe(budgetCaveat);
+  expect(followed).toBe(fallbackReason);
+  expect(restored).toBe(fallbackReason);
 });
 
-test('states the time limit of the research beside the cause of the verification, when a limit stopped the run and its checks changed the summary', async () => {
+test('states only the verification caveat when a time limit stopped the run after covering every required question and checks changed the summary', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'partial', stopReason: 'deadline', reason: claimsReason,
   });
-  expect(followed).toBe(`${deadlineCaveat} ${verificationCaveat}`);
-  expect(restored).toBe(`${deadlineCaveat} ${verificationCaveat}`);
+  expect(followed).toBe(verificationCaveat);
+  expect(restored).toBe(verificationCaveat);
+});
+
+test('states the spend limit when a budget limit stopped the run with a gap in its coverage, before and after a reload', async () => {
+  const [followed, restored] = await bannerOfEachPage({
+    coverage: gapCoverage, verificationStatus: 'verified', stopReason: 'budget', reason: gapReason,
+  });
+  expect(followed).toBe(budgetCaveat);
+  expect(restored).toBe(budgetCaveat);
 });
 
 test('says that the report is partial when the service gives no cause and the coverage is complete', async () => {

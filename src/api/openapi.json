@@ -77,7 +77,7 @@
                   "writerModes": ["default"],
                   "sotaAvailable": false,
                   "limits": {
-                    "fast": { "maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000 },
+                    "fast": { "maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 15000 },
                     "deep": { "maxCostUsd": 1.5, "maxWallClockMs": 120000, "evidenceDeadlineMs": 20000 }
                   }
                 }
@@ -1017,6 +1017,39 @@
           "missing": { "type": "integer", "minimum": 0 }
         }
       },
+      "RunUsageBreakdownItem": {
+        "type": "object",
+        "description": "Spend, token counts and call counts for one provider, operation and model.",
+        "required": [
+          "provider",
+          "operation",
+          "attempts",
+          "succeeded",
+          "failed",
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
+          "reportedCostUsd",
+          "estimatedCostUsd",
+          "uncertainCostUsd",
+          "pendingReservationCostUsd"
+        ],
+        "properties": {
+          "provider": { "type": "string", "minLength": 1 },
+          "operation": { "type": "string", "minLength": 1 },
+          "model": { "type": "string", "minLength": 1 },
+          "attempts": { "type": "integer", "minimum": 0 },
+          "succeeded": { "type": "integer", "minimum": 0 },
+          "failed": { "type": "integer", "minimum": 0 },
+          "inputTokens": { "type": "integer", "minimum": 0 },
+          "outputTokens": { "type": "integer", "minimum": 0 },
+          "cacheReadTokens": { "type": "integer", "minimum": 0 },
+          "reportedCostUsd": { "type": "number", "minimum": 0 },
+          "estimatedCostUsd": { "type": "number", "minimum": 0 },
+          "uncertainCostUsd": { "type": "number", "minimum": 0 },
+          "pendingReservationCostUsd": { "type": "number", "minimum": 0 }
+        }
+      },
       "RunUsage": {
         "type": "object",
         "description": "Usage summary of the run. `estimatedCostUsd` is the sum of `reportedCostUsd` and the charges that are only estimated. `uncertainCostUsd` and `pendingReservationCostUsd` are not parts of that sum. The budget of the run counts the four sums.",
@@ -1064,6 +1097,11 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Usage for each model. The keys are model identifiers."
+          },
+          "breakdown": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RunUsageBreakdownItem" },
+            "description": "Spend and call counts grouped by provider, operation and model."
           }
         }
       },

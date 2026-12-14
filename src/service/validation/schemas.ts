@@ -291,6 +291,20 @@ export const RunCoverageSchema = z.strictObject({
   missing: CountSchema,
 });
 
+/** One row of the usage breakdown of a run, grouped by provider, operation and model. */
+export const RunUsageBreakdownItemSchema = RunTokenUsageSchema.extend({
+  provider: z.string().min(1),
+  operation: z.string().min(1),
+  model: z.string().min(1).optional(),
+  attempts: CountSchema,
+  succeeded: CountSchema,
+  failed: CountSchema,
+  reportedCostUsd: z.number().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative(),
+  uncertainCostUsd: z.number().nonnegative(),
+  pendingReservationCostUsd: z.number().nonnegative(),
+});
+
 /** `RunUsage` in the `/v1` contract: the tokens, the charges and the reservations of a run. */
 export const RunUsageSchema = RunTokenUsageSchema.extend({
   reportedCostUsd: z.number().nonnegative(),
@@ -299,6 +313,7 @@ export const RunUsageSchema = RunTokenUsageSchema.extend({
   pendingReservationCostUsd: z.number().nonnegative(),
   sources: CountSchema,
   models: z.record(z.string(), RunTokenUsageSchema),
+  breakdown: z.array(RunUsageBreakdownItemSchema).optional(),
 });
 
 export const RunSnapshotSchema = z.strictObject({

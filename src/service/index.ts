@@ -54,6 +54,19 @@ export interface RunTokenUsage {
   cacheReadTokens: number;
 }
 
+export interface RunUsageBreakdownItem extends RunTokenUsage {
+  provider: string;
+  operation: string;
+  model?: string;
+  attempts: number;
+  succeeded: number;
+  failed: number;
+  reportedCostUsd: number;
+  estimatedCostUsd: number;
+  uncertainCostUsd: number;
+  pendingReservationCostUsd: number;
+}
+
 export interface RunUsage extends RunTokenUsage {
   reportedCostUsd: number;
   /** The known charge of the run: `reportedCostUsd` and the charges that are only estimated. */
@@ -63,6 +76,8 @@ export interface RunUsage extends RunTokenUsage {
   pendingReservationCostUsd: number;
   sources: number;
   models: Record<string, RunTokenUsage>;
+  /** Spend and call counts grouped by provider, operation and model. */
+  breakdown?: RunUsageBreakdownItem[];
 }
 
 export type RunEventPayload =
