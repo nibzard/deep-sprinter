@@ -118,7 +118,7 @@ export const RESEARCH_MODE_PRESETS: Readonly<Record<ResearchMode, ModePreset>> =
     maxBranches: 16,
     maxSearchRequests: 24,
     maxSearchRoundsPerBranch: 2,
-    evidenceDeadlineMs: 8_000,
+    evidenceDeadlineMs: 15_000,
     maxWallClockMs: 60_000,
     maxCostUsd: 0.35,
     minimumResearchMs: 3_000,

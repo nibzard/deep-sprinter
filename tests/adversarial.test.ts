@@ -2666,9 +2666,9 @@ describe('the research loop with the verification (spec.md §4.3, §4.5)', () =>
       return open;
     };
     const end = Date.parse(run.createdAt) + run.configuration.limits.researchDeadlineMs;
-    // A quick run researches for 8 seconds. A verification ends at its budget or at the end of the research, whichever comes first.
+    // A quick run researches for 15 seconds. A verification ends at its budget or at the end of the research, whichever comes first.
     const budget = Math.min(VERIFICATION_BUDGET_MS, end - AT);
-    expect(budget).toBe(8_000);
+    expect(budget).toBe(VERIFICATION_BUDGET_MS);
     const wait = (ms: number): RoundDecision => ({ action: 'wait', deadlineAt: new Date(AT + ms).toISOString() });
     const key = `claim:${statement(TOLL)}`;
 

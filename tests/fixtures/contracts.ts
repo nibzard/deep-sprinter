@@ -165,7 +165,7 @@ export const capabilitiesFixture: RunCapabilities = {
   writerModes: ['default', 'sota'],
   sotaAvailable: true,
   limits: {
-    fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 8_000 },
+    fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 15_000 },
     deep: { maxCostUsd: 1.5, maxWallClockMs: 120_000, evidenceDeadlineMs: 20_000 },
   },
 };

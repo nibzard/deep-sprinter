@@ -77,7 +77,7 @@
                   "writerModes": ["default"],
                   "sotaAvailable": false,
                   "limits": {
-                    "fast": { "maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 8000 },
+                    "fast": { "maxCostUsd": 0.35, "maxWallClockMs": 60000, "evidenceDeadlineMs": 15000 },
                     "deep": { "maxCostUsd": 1.5, "maxWallClockMs": 120000, "evidenceDeadlineMs": 20000 }
                   }
                 }

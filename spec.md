@@ -111,6 +111,8 @@ The report latency targets apply to Qwen. Measure and publish report latency sep
 
 `RESEARCH_<MODE>_SYNTHESIS_VERIFICATION_MS` sets the “Synthesis + verification time budget” of a deployment. README.md, “Tuning variables of a mode”, has that variable and the other values that a deployment sets for the work of a run of a mode. Two of them, `RESEARCH_<MODE>_WRITER_CONTEXT_TOKENS` and `RESEARCH_<MODE>_WRITER_MAX_COMPLETION_TOKENS`, set the reservation of the call of the report writer. The finalization reserve of §7.3 is at least that reservation and the charge of the checks of the report.
 
+**Note 2026-12-11 (Fast evidence-collection deadline).** Fast mode raises the default evidence-collection time budget from 8 s to 15 s (`RESEARCH_FAST_EVIDENCE_DEADLINE_MS=15000`) so branches that read full HTML pages and PDFs can finish claim extraction and analysis without timing out at 8 s.
+
 ## 3. System architecture
 
 ```mermaid
@@ -1032,7 +1034,7 @@ RESEARCH_MAX_RESEARCH_MODEL_INFLIGHT=32
 RESEARCH_MAX_SEARCH_INFLIGHT=64
 RESEARCH_MAX_DECISION_INFLIGHT=64
 RESEARCH_MAX_SYNTHESIS_INFLIGHT=4
-RESEARCH_FAST_EVIDENCE_DEADLINE_MS=8000
+RESEARCH_FAST_EVIDENCE_DEADLINE_MS=15000
 RESEARCH_DEEP_EVIDENCE_DEADLINE_MS=20000
 RESEARCH_FAST_WALL_CLOCK_MS=60000
 RESEARCH_DEEP_WALL_CLOCK_MS=120000

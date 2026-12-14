@@ -438,19 +438,19 @@ describe('the research service', () => {
         writerModes: ['default', 'sota'],
         sotaAvailable: true,
         limits: {
-          fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 8_000 },
+          fast: { maxCostUsd: 0.35, maxWallClockMs: 60_000, evidenceDeadlineMs: 15_000 },
           deep: { maxCostUsd: 1.5, maxWallClockMs: 120_000, evidenceDeadlineMs: 20_000 },
         },
       });
       const fast = resolvePreset(runPolicyOf(CONFIGURATION), 'fast');
-      expect([fast.maxCostUsd, fast.maxWallClockMs, fast.evidenceDeadlineMs]).toEqual([0.35, 60_000, 8_000]);
+      expect([fast.maxCostUsd, fast.maxWallClockMs, fast.evidenceDeadlineMs]).toEqual([0.35, 60_000, 15_000]);
     });
 
     test('report the ceilings of the configuration in the place of the values of the specification', async () => {
       const r = rig({ ...CONFIGURATION, ceilings: { fast: { maxCostUsd: 0.2 }, deep: { evidenceDeadlineMs: 9_000 } } });
       const capabilities = await r.service.getCapabilities();
       expect(capabilities.limits).toEqual({
-        fast: { maxCostUsd: 0.2, maxWallClockMs: 60_000, evidenceDeadlineMs: 8_000 },
+        fast: { maxCostUsd: 0.2, maxWallClockMs: 60_000, evidenceDeadlineMs: 15_000 },
         deep: { maxCostUsd: 1.5, maxWallClockMs: 120_000, evidenceDeadlineMs: 9_000 },
       });
       // The ceilings also lower the limits of a run.
@@ -2260,7 +2260,7 @@ describe('the research service', () => {
       expect(run.limits).toEqual({
         maxBranches: 16,
         maxSearchRequests: 24,
-        researchDeadlineMs: 8_000,
+        researchDeadlineMs: 15_000,
         maxCostUsd: 0.35,
         maxWallClockMs: 60_000,
       });

@@ -5515,14 +5515,16 @@ describe('adaptive admission', () => {
     const cutoff = startedAt + started.run.configuration.limits.researchDeadlineMs;
     const stop = await roundOf(started.run, { now: cutoff });
     expect(stop.run.stopReason).toBe('deadline');
-    const frozen = await roundOf(stop.run, { now: cutoff });
-    const writing = await roundOf(frozen.run, { now: cutoff });
+    // Postgres stamps `synthesisStartedAt` from its own clock, so synthesis and verification run on that clock.
+    const synthAt = (await controlled().loadRun(stop.run.id)).synthesisStartedAt ?? startedAt;
+    const frozen = await roundOf(stop.run, { now: synthAt });
+    const writing = await roundOf(frozen.run, { now: synthAt });
     const draft = jobs(writing.tasks, 'research.synthesize')[0]!;
-    await perform(writing.run, draft, providers, { now: () => cutoff + 1 });
-    const checking = await roundOf(writing.run, { now: cutoff + 2 });
+    await perform(writing.run, draft, providers, { now: () => synthAt + 1 });
+    const checking = await roundOf(writing.run, { now: synthAt + 2 });
     const verify = jobs(checking.tasks, 'research.verify')[0]!;
-    await perform(checking.run, verify, providers, { now: () => cutoff + 3 });
-    const done = await roundOf(checking.run, { now: cutoff + 4 });
+    await perform(checking.run, verify, providers, { now: () => synthAt + 3 });
+    const done = await roundOf(checking.run, { now: synthAt + 4 });
     expect(done.run.status).toBe('partial');
     const { ledger, report } = await controlled().loadRun(done.run.id);
     expect(ledger?.dossier?.unresolved).toContainEqual(expect.objectContaining({ questionId: 'rq-latency', importance: 0.8 }));
