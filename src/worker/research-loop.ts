@@ -43,6 +43,8 @@ export { MATERIAL_IMPORTANCE };
  */
 export const TERMINAL_REASONS = Object.freeze({
   noEvidence: 'The research found no meaningful evidence, so there is no report.',
+  /** Each task of the research failed on a call that its provider did not complete. The evidence is not the cause. */
+  researchProvider: 'A provider did not complete the calls of the research, so the research found no evidence, and there is no report.',
   /** A limit stopped the research before it found meaningful evidence. The snapshot of a run states the cause of its end in its stop reason alone. */
   researchDeadline: 'The time limit of the research ended before it found meaningful evidence, so there is no report.',
   researchBudget: 'The research reached a limit on work or on spend before it found meaningful evidence, so there is no report.',
@@ -203,14 +205,30 @@ export function terminalOf(run: ResearchRun, draft: ReportDraft, report: ReportA
 /**
  * The reason of a run that fails because its dossier has no meaningful evidence (spec.md §7.3: "No meaningful
  * evidence"). A limit that stopped the research is the cause of the failure, so the reason states that limit. The
- * deadline of the research counts from the creation of the run, and it includes the time of the run in the queue. A
- * run that no limit stopped fails with the reason of the evidence alone.
+ * deadline of the research counts from the creation of the run, and it includes the time of the run in the queue.
+ * A run that no limit stopped fails with the reason of the evidence alone, unless each task of its research failed
+ * on a call that a provider did not complete (spec.md §7.3: "Research model unavailable"). The providers are then
+ * the cause, and the reason states them. `tasks` holds the records of the tasks of the run.
  */
-export function noEvidenceReasonOf(stopReason: RunStopReason | undefined): string {
+export function noEvidenceReasonOf(stopReason: RunStopReason | undefined, tasks: readonly StoredTask[]): string {
   if (stopReason === 'deadline') return TERMINAL_REASONS.researchDeadline;
   if (stopReason === 'budget') return TERMINAL_REASONS.researchBudget;
-  return TERMINAL_REASONS.noEvidence;
+  return researchFailedAtProviders(tasks) ? TERMINAL_REASONS.researchProvider : TERMINAL_REASONS.noEvidence;
 }
+
+/**
+ * `true` when at least one task of the research ended, and each one that ended failed with an error of a call that
+ * its provider did not complete. Such a call gave no usable result, so the providers kept the research from its
+ * evidence. A record of a rating or of a verification is not a task of the research: it needs evidence that a run
+ * without evidence has.
+ */
+function researchFailedAtProviders(tasks: readonly StoredTask[]): boolean {
+  const ended = tasks.filter((task) => RESEARCH_TYPES.includes(task.taskType) && !isRatingTask(task) && !isVerificationTask(task) && TASK_ENDED.includes(task.state));
+  return ended.length > 0 && ended.every((task) => task.state === 'failed' && PROVIDER_FAILURES.has(String(task.error?.code)));
+}
+
+/** The codes of an error of a call that reached its provider and that gave no usable result. */
+const PROVIDER_FAILURES: ReadonlySet<string> = new Set(['provider_rejected', 'authentication_failed', 'rate_limited', 'provider_unavailable', 'timeout', 'invalid_response']);
 
 function latestOf(tasks: readonly StoredTask[]): StoredTask | undefined {
   return tasks.reduce<StoredTask | undefined>((last, task) => (last === undefined || task.attempt > last.attempt ? task : last), undefined);
@@ -349,8 +367,8 @@ function evidenceOf(ledger: EvidenceLedger | null): { title: string; text: strin
  *    searches can no longer change the coverage. A branch task that a worker started ends, and then the dossier
  *    freezes.
  * 4. A dossier without meaningful evidence fails the run. Its reason states the limit that stopped the research, when
- *    a limit stopped it. Each other run gets a draft and its verification, and the terminal status agrees with the
- *    report.
+ *    a limit stopped it, and the providers, when each task of the research failed on a call to a provider. Each other
+ *    run gets a draft and its verification, and the terminal status agrees with the report.
  */
 export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
@@ -698,7 +716,7 @@ export function createResearchLoop(options: ResearchLoopOptions = {}): RunLoop {
     }
     // A run with no meaningful evidence fails. It writes no report from nothing (spec.md §6). The run keeps the stop
     // reason of its research, so a limit that stopped the research stays the cause that the snapshot states.
-    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: noEvidenceReasonOf(run.stopReason) };
+    if (!hasMeaningfulEvidence(ledger)) return { action: 'fail', reason: noEvidenceReasonOf(run.stopReason, context.tasks) };
     if (draft === null) {
       const deadline = synthesisDeadlineOf(run, synthesisStartedAt);
       if (now >= deadline) {

@@ -596,6 +596,8 @@ Treat advertised Cerebras single-stream decode speed as a provider benchmark, no
 
 If synthesis was interrupted, an optional persisted partial draft must be labeled unverified until checked. A partial terminal result is not equivalent to a successfully verified complete report. A fallback report generated from evidence must be explicitly identified as degraded and satisfy the same citation checks before being called verified.
 
+**Note 2026-12-14 (the reason of a run without evidence).** A run without meaningful evidence fails with a reason for a user. When each task of the research ended with an error of a call that its provider did not complete (the provider rejected the call, refused its credentials, limited its rate, was unavailable, did not answer in time, or gave an unusable answer), the providers are the cause. The reason then states that a provider did not complete the calls of the research. It does not state that the research found no meaningful evidence. A limit that stopped the research stays the cause that the reason states. When no task of the research ended, or when at least one ended well, the reason states the evidence.
+
 ## 8. Persistence and event streaming
 
 ### 8.1 Minimal storage model

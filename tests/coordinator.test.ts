@@ -97,7 +97,7 @@ import {
   type WorkerSettings,
   type WorkerTaskType,
 } from '../src/worker/index';
-import { TERMINAL_REASONS, createResearchLoop, hasMaterialGap, terminalOf, wallClockEndOf } from '../src/worker/research-loop';
+import { TERMINAL_REASONS, createResearchLoop, hasMaterialGap, noEvidenceReasonOf, terminalOf, wallClockEndOf } from '../src/worker/research-loop';
 import { EVENT_WAIT_MIN_MS } from '../src/worker/coordinator';
 import { finalizationDeadlineOf, synthesisDeadlineOf } from '../src/research/runs/presets';
 import { SPECULATIVE_BRANCH_ID, type BranchInput, type JobHandlerDependencies } from '../src/worker/jobs';
@@ -871,6 +871,10 @@ const RATE_LIMITED = (operation: string, retryAfterMs?: number): TaskOutcome => 
 const REFUSED_BY_BUDGET: TaskOutcome = { ok: false, error: { code: 'budget', retryable: false } };
 /** The outcome of a task whose provider failed for a cause other than the budget, with no new attempt. */
 const UNRETRYABLE_FAILURE: TaskOutcome = { ok: false, error: { code: 'provider_unavailable', provider: 'fixture', operation: 'analyze', sent: true, retryable: false } };
+/** The outcome of a task whose provider refused its call with a 4xx status, for example 402 for a lack of payment. No new attempt can succeed. */
+const REJECTED: TaskOutcome = { ok: false, error: { code: 'provider_rejected', provider: 'fixture', operation: 'extract_claims', path: 'response.status', sent: true, retryable: false } };
+/** The outcome of a task that failed in the service itself. Its call reached no provider. */
+const SERVICE_FAILURE: TaskOutcome = { ok: false, error: { code: 'invalid_state', path: 'ledger', retryable: false } };
 /** The outcome of a branch task that ended and that states no follow-up query. */
 const APPLIED: TaskOutcome = { ok: true, result: { outcome: 'applied', followUpQueries: [], notes: '' } };
 
@@ -2020,6 +2024,110 @@ describe('the research loop of the coordinator: the evidence and the dossier', (
     await service.cancelRun(OWNER, late.id);
     await service.cancelRun(OWNER, refused.id);
   }, DATABASE);
+
+  test('a run whose research tasks each failed on a call that a provider did not complete fails with a reason that states the providers', async () => {
+    // The provider of the research model refused the plan and the search of the question. The plan that failed gives
+    // way to the deterministic plan.
+    const rejected = await newRun();
+    const first = await roundOf(rejected);
+    await endAttempt(rejected, planKeyOf(rejected, 1), REJECTED);
+    await endAttempt(rejected, (jobs(first.tasks, 'research.branch')[0] as StoredTask).taskKey, REJECTED);
+    const second = await roundOf(rejected);
+    const branches = planBranches(second.tasks);
+    expect(branches.length).toBeGreaterThan(0);
+    // The provider refuses the extraction of claims of each branch of the plan.
+    for (const task of branches) await endAttempt(rejected, task.taskKey, REJECTED);
+    // No limit stopped the research, so the stop reason says that more evidence has a low expected value.
+    const stopped = await roundOf(rejected);
+    expect(stopped.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+    const frozen = await roundOf(stopped.run);
+    const ledger = (await service.loadRun(rejected.id)).ledger as EvidenceLedger;
+    expect(hasMeaningfulEvidence(ledger)).toBe(false);
+    // No task of the research ended well. The providers are the cause, so the reason names them and not the evidence.
+    const failed = await roundOf(frozen.run);
+    expect(failed.decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.researchProvider });
+    expect(failed.writes.filter((write) => write.startsWith('admit:'))).toEqual([]);
+    expect(failed.run).toMatchObject({ status: 'failed', stopReason: 'low_expected_value' });
+    const events = await eventsOf(rejected.id);
+    expect(payloadOf(terminalEventOf(events))).toEqual({ type: 'run.terminal', status: 'failed', reason: TERMINAL_REASONS.researchProvider });
+    expectUserReason(terminalEventOf(events).reason);
+    expect(events.filter((event) => event.type.startsWith('report'))).toEqual([]);
+    expect(await service.loadRun(rejected.id)).toMatchObject({ draft: null, report: null });
+    await service.cancelRun(OWNER, rejected.id);
+    // The reason states the providers, and it differs from the reason of a run whose evidence was not sufficient.
+    expect(TERMINAL_REASONS.researchProvider).toMatch(/provider/);
+    expect(TERMINAL_REASONS.researchProvider).not.toBe(TERMINAL_REASONS.noEvidence);
+  }, DATABASE);
+
+  test('a run that no limit stopped keeps the reason of the evidence when a task of its research ended well, or when the service itself failed', async () => {
+    // One branch of the plan ends well, so its calls to the providers completed. The evidence is then the cause.
+    const mixed = await newRun();
+    const firstOfMixed = await roundOf(mixed);
+    await endAttempt(mixed, planKeyOf(mixed, 1), REJECTED);
+    await endAttempt(mixed, (jobs(firstOfMixed.tasks, 'research.branch')[0] as StoredTask).taskKey, REJECTED);
+    const secondOfMixed = await roundOf(mixed);
+    const someApplied = planBranches(secondOfMixed.tasks);
+    for (const [index, task] of someApplied.entries()) await endAttempt(mixed, task.taskKey, index === 0 ? APPLIED : REJECTED);
+    const stoppedMixed = await roundOf(mixed);
+    expect(stoppedMixed.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+    expect((await roundOf((await roundOf(stoppedMixed.run)).run)).decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.noEvidence });
+    await service.cancelRun(OWNER, mixed.id);
+
+    // Each task of the research failed in the service itself. No provider is the cause, so the reason names no provider.
+    const broken = await newRun();
+    const firstOfBroken = await roundOf(broken);
+    await endAttempt(broken, planKeyOf(broken, 1), SERVICE_FAILURE);
+    await endAttempt(broken, (jobs(firstOfBroken.tasks, 'research.branch')[0] as StoredTask).taskKey, SERVICE_FAILURE);
+    const secondOfBroken = await roundOf(broken);
+    for (const task of planBranches(secondOfBroken.tasks)) await endAttempt(broken, task.taskKey, SERVICE_FAILURE);
+    const stoppedBroken = await roundOf(broken);
+    expect(stoppedBroken.run).toMatchObject({ status: 'synthesizing', stopReason: 'low_expected_value' });
+    expect((await roundOf((await roundOf(stoppedBroken.run)).run)).decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.noEvidence });
+    await service.cancelRun(OWNER, broken.id);
+  }, DATABASE);
+
+  test('a limit that stopped the research is the cause of the failure also when each task of the research failed on a call to a provider', async () => {
+    // The provider refused the plan and the search of the question, and the deadline of the research then ended.
+    const late = await newRun();
+    const first = await roundOf(late);
+    await endAttempt(late, planKeyOf(late, 1), REJECTED);
+    await endAttempt(late, (jobs(first.tasks, 'research.branch')[0] as StoredTask).taskKey, REJECTED);
+    const deadlineAt = Date.parse(late.createdAt) + late.configuration.limits.researchDeadlineMs;
+    const stopped = await roundOf(late, { now: deadlineAt });
+    expect(stopped.run).toMatchObject({ status: 'synthesizing', stopReason: 'deadline' });
+    const frozen = await roundOf(stopped.run);
+    expect((await roundOf(frozen.run)).decision).toEqual({ action: 'fail', reason: TERMINAL_REASONS.researchDeadline });
+    await service.cancelRun(OWNER, late.id);
+  }, DATABASE);
+
+  test('the reason of a run without evidence states the providers for each code of a call that its provider did not complete, and the evidence for each other end', () => {
+    const recordOf = (taskType: string, state: string, error: Record<string, unknown> | null = null, input: Record<string, unknown> = {}): StoredTask =>
+      ({ taskType, state, error, input, attempt: 1 }) as unknown as StoredTask;
+    for (const code of ['provider_rejected', 'authentication_failed', 'rate_limited', 'provider_unavailable', 'timeout', 'invalid_response']) {
+      const refused = recordOf('research.branch', 'failed', { code, provider: 'fixture', operation: 'search', sent: true, retryable: false });
+      expect(noEvidenceReasonOf('low_expected_value', [recordOf('research.plan', 'failed', { code, sent: true }), refused]), code).toBe(TERMINAL_REASONS.researchProvider);
+      // A limit that stopped the research stays the cause, also when each call failed at its provider.
+      expect(noEvidenceReasonOf('deadline', [refused]), code).toBe(TERMINAL_REASONS.researchDeadline);
+      expect(noEvidenceReasonOf('budget', [refused]), code).toBe(TERMINAL_REASONS.researchBudget);
+    }
+    // A refusal of the budget and a failure in the service name no provider.
+    for (const code of ['budget', 'internal_error', 'adapter_error', 'cancelled', 'ledger_unavailable', 'invalid_input', 'invalid_state']) {
+      expect(noEvidenceReasonOf('low_expected_value', [recordOf('research.branch', 'failed', { code })]), code).toBe(TERMINAL_REASONS.noEvidence);
+    }
+    const refused = recordOf('research.branch', 'failed', { code: 'provider_rejected' });
+    // No task, a task that no worker started, a task that ended well, or no task of the research: the evidence is the cause.
+    for (const tasks of [
+      [],
+      [recordOf('research.plan', 'cancelled')],
+      [refused, recordOf('research.branch', 'succeeded', null, { outcome: 'applied' })],
+      [refused, recordOf('research.branch', 'cancelled')],
+      [recordOf('research.plan', 'failed', { code: 'provider_rejected' }, { gapBatch: [] }), recordOf('research.plan', 'succeeded', null, { verification: {} })],
+    ]) {
+      expect(noEvidenceReasonOf('low_expected_value', tasks), JSON.stringify(tasks)).toBe(TERMINAL_REASONS.noEvidence);
+    }
+    // A record of a rating is not a task of the research, so its end changes nothing.
+    expect(noEvidenceReasonOf('low_expected_value', [refused, recordOf('research.plan', 'succeeded', null, { gapBatch: [] })])).toBe(TERMINAL_REASONS.researchProvider);
+  });
 });
 
 /** The payload of an event of a run, without the identifier of the run, the sequence and the time. */
@@ -2251,6 +2359,44 @@ describe('the research loop of the coordinator: through the entry of the worker'
     const tasks = await tasksOf(created.id);
     expect(tasks.some((task) => task.taskType === 'research.synthesize' || task.taskType === 'research.verify')).toBe(false);
     expect(phasesOf(events)).toEqual(['discovering', 'investigating', 'checking']);
+  }, SLOW);
+
+  test('a run whose research model refuses each of its calls fails with a reason that states the providers, through the jobs of the worker', async () => {
+    const worker = await startInProcess();
+    // The provider of the research model refuses each call with a 4xx status, as an account without payment gets 402.
+    const model = worker.providers.research;
+    const refusal = (operation: string): ProviderError =>
+      new ProviderError('provider_rejected', { provider: 'fixture', operation, sent: true, message: 'The provider answered 402 Payment Required.' });
+    (worker.providers as { research: WorkerProviders['research'] }).research = {
+      ...model,
+      plan: async () => {
+        throw refusal('plan');
+      },
+      extract: async () => {
+        throw refusal('extract_claims');
+      },
+      analyze: async () => {
+        throw refusal('analyze');
+      },
+    };
+    const created = await worker.operations.createRun(CLIENT, requestOf());
+    try {
+      const ended = await waitTerminal(created.id);
+      // No limit stopped the research: no work of the research stayed open. Each task of the plan and of the branches
+      // ended at the refusal of the provider.
+      expect(ended).toMatchObject({ status: 'failed', stopReason: 'low_expected_value' });
+      const research = (await tasksOf(created.id)).filter((task) => task.taskType === 'research.plan' || task.taskType === 'research.branch');
+      expect(research.length).toBeGreaterThan(1);
+      for (const task of research) expect(task).toMatchObject({ state: 'failed', error: { code: 'provider_rejected', provider: 'fixture', sent: true, retryable: false } });
+      // The reason of the end states the providers and not the evidence. The snapshot states the cause in its stop reason alone.
+      const { run, last } = await clientReads(apiOf(worker), created.id);
+      expect(run).toMatchObject({ id: created.id, status: 'failed', stopReason: 'low_expected_value' });
+      expect(last).toEqual({ type: 'run.terminal', payload: { status: 'failed', reason: TERMINAL_REASONS.researchProvider } });
+      expectUserReason(last.payload.reason as string);
+      expect(await worker.operations.getReport(CLIENT, created.id)).toBeNull();
+    } finally {
+      if (!isTerminalStatus((await runOf(created.id)).status)) await worker.operations.cancelRun(CLIENT, created.id);
+    }
   }, SLOW);
 
   test('a run that a worker starts after its research deadline fails with the stop reason `deadline`: the snapshot of the API and the event of the end state the time limit', async () => {
