@@ -1273,8 +1273,8 @@ describe('the reserve of the sota writer on a model whose price the build knows'
     }
   });
 
-  test('the README states the prices of each model of the table and the least limit of cost of each mode', () => {
-    const readme = readFileSync(resolve(import.meta.dir, '..', 'README.md'), 'utf8');
+  test('the configuration guide states the prices of each model of the table and the least limit of cost of each mode', () => {
+    const readme = readFileSync(resolve(import.meta.dir, '..', 'docs', 'configuration.md'), 'utf8');
     // A row of the table names one or more models, its two prices for a million tokens, and the least limit of Fast and of Deep.
     const rows = readme.split('\n').filter((line) => line.startsWith('| `claude-'));
     const stated = rows.flatMap((row) => {

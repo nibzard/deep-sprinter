@@ -2,7 +2,7 @@ set -euo pipefail
 
 # ABOUTME: Starts a command in a session of the credential proxy of Varlock, so that the process holds no key.
 # ABOUTME: Usage from any directory: bash scripts/proxy.sh <command> [argument ...]. This is how `bun run dev:worker:live` starts the worker.
-# README.md, "The keys of the providers in a password store", has the details. The script changes no file of the tree.
+# docs/setup.md, "The keys of the providers in a password store", has the details. The script changes no file of the tree.
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 

@@ -242,7 +242,8 @@ describe('the files of the environment of the repository', () => {
     expect(valueOf('DATABASE_URL')).toMatch(new RegExp(`^postgresql://[^\\s]*@127\\.0\\.0\\.1:${port}/deep_sprinter$`));
     // Compose reads `POSTGRES_PORT` from `.env` when it makes the container, so `.env` must exist before that command.
     const readme = read('README.md');
-    const quickstart = readme.slice(readme.indexOf('## Quickstart\n'), readme.indexOf('### Local database\n'));
+    const start = readme.indexOf('## Quickstart\n');
+    const quickstart = readme.slice(start, readme.indexOf('\n## ', start + 1));
     expect(quickstart).toContain('cp .env.example .env');
     expect(quickstart.indexOf('cp .env.example .env')).toBeLessThan(quickstart.indexOf('docker compose up -d'));
   });
@@ -280,14 +281,14 @@ describe('the files of the environment of the repository', () => {
     expect(script).toContain('varlock proxy run --inject vars -- "$@"');
     const parsed = Bun.spawnSync(['bash', '-n', join(root, 'scripts/proxy.sh')], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
     expect({ exitCode: parsed.exitCode, stderr: parsed.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
-    // The manifest, the README and the notes for the agents name the command.
+    // The manifest, the setup guide and the notes for the agents name the command.
     const manifest = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
     expect(manifest.scripts['dev:worker:live']).toBe('bash scripts/proxy.sh bun run src/worker/index.ts');
     expect(read('AGENTS.md')).toContain('`bun run dev:worker:live`');
-    const readme = read('README.md').split('\n');
-    const heading = readme.indexOf('### The keys of the providers in a password store');
+    const setup = read('docs/setup.md').split('\n');
+    const heading = setup.indexOf('## The keys of the providers in a password store');
     expect(heading).toBeGreaterThan(0);
-    const section = readme.slice(heading, readme.indexOf('### ', heading + 1)).join('\n');
+    const section = setup.slice(heading, setup.findIndex((line, index) => index > heading && line.startsWith('## '))).join('\n');
     expect(section).toContain('```bash\nbun run dev:worker:live\n```');
   });
 

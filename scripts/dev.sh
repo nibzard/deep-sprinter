@@ -1,7 +1,7 @@
 set -euo pipefail
 
 # Starts the API and a worker with the stored fixtures in one terminal. This is `bun run dev:api-worker`.
-# `bun run dev` starts the web client too. See "Start the three processes with one command" in README.md.
+# `bun run dev` starts the web client too. See "Start the three processes with one command" in docs/setup.md.
 # The script changes no file of the tree where it starts.
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

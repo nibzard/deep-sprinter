@@ -2762,8 +2762,8 @@ describe('T055 on PostgreSQL', () => {
       });
       // The example of the contract is the document that the API sends with the default limit. The test of the socket reads that document.
       expect(response.content['application/problem+json']!.example).toEqual(documentOf(DEFAULT_MAX_REQUEST_BODY_BYTES));
-      // README.md states the variable and its default.
-      const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+      // The setup guide states the variable and its default.
+      const readme = readFileSync(join(ROOT, 'docs', 'setup.md'), 'utf8');
       expect(readme).toContain('`API_MAX_REQUEST_BODY_BYTES`');
       expect(readme).toContain(`The default is \`${DEFAULT_MAX_REQUEST_BODY_BYTES}\` bytes (1 MiB), which accepts every valid request of the contract.`);
     }, 60_000);

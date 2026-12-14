@@ -890,7 +890,7 @@ describe('the migration runner', () => {
     expect(migrations[1].sql).toBe(pinned);
   });
 
-  it('the package has the command, and the README says to run it before the API and before each worker', () => {
+  it('the package has the command, and the README and the setup guide say to run it before the API and before each worker', () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
     expect(manifest.scripts['db:migrate']).toBe('bun run src/persistence/migrate.ts');
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8').split('\n');
@@ -898,13 +898,14 @@ describe('the migration runner', () => {
     expect(command).toBeGreaterThan(0);
     expect(readme[command - 1]).toContain('# 5.');
     expect(readme[command - 1]).toContain('before you start the API or a worker');
-    const api = readme.findIndex((line) => line.includes('bun run dev:api'));
-    const worker = readme.findIndex((line) => line.includes('bun run dev:worker'));
-    expect(api).toBeGreaterThan(command);
-    expect(worker).toBeGreaterThan(command);
-    expect(readme[api - 1]).toContain('# 6.');
-    expect(readme.join('\n')).toContain('before you start the API and before each worker starts');
-    expect(readme.join('\n')).toContain('safe to repeat');
+    // Each command that starts the API or a worker comes after the migrations.
+    const starts = readme.flatMap((line, index) => /\bbun run dev(:api|:worker|$)/.test(line) ? [index] : []);
+    expect(starts.length).toBeGreaterThan(0);
+    expect(Math.min(...starts)).toBeGreaterThan(command);
+    expect(readme[Math.min(...starts) - 1]).toContain('# 6.');
+    const setup = readFileSync(join(ROOT, 'docs', 'setup.md'), 'utf8');
+    expect(setup).toContain('before you start the API and before each worker starts');
+    expect(setup).toContain('safe to repeat');
   });
 
   it('applies each migration once from an empty database, and a second run applies nothing', async () => {

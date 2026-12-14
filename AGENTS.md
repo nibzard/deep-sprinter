@@ -1,6 +1,6 @@
 # AGENTS.md
 
-README.md has the setup, the commands and the contract of the environment. These notes are for the agents that work in this repository.
+README.md has the quickstart. docs/setup.md and docs/configuration.md have the setup, the commands and the contract of the environment. These notes are for the agents that work in this repository.
 
 ## Varlock and the keys of the providers
 
@@ -12,4 +12,4 @@ README.md has the setup, the commands and the contract of the environment. These
 - When a change adds a variable to `.env.example`, add it to `.env.schema` too, in the same section. When the variable is a key of a host, bind it to that host with `@proxy(domain="…")` and add its name to the list of `env -u` in `scripts/proxy.sh`. A test of `tests/contracts.test.ts` compares the two files and the list.
 - The proxy stops an accidental exposure of a key. It does not stop a process that reads the password store on the same machine.
 
-README.md, "The keys of the providers in a password store", has the details.
+docs/setup.md, "The keys of the providers in a password store", has the details.

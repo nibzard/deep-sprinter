@@ -209,15 +209,19 @@ describe('the command that starts the API, the worker and the web client', () =>
     expect({ exitCode: parsed.exitCode, stderr: parsed.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
   });
 
-  test('the README documents the two commands below one heading, and links to it', () => {
-    const readme = readFileSync(resolve(ROOT, 'README.md'), 'utf8').split('\n');
-    const heading = readme.indexOf('### Start the three processes with one command');
-    expect(heading).toBeGreaterThan(readme.indexOf('# 6. Run the API or worker entry points'));
-    const section = readme.slice(heading, readme.indexOf('### ', heading + 1)).join('\n');
+  test('the setup guide documents the two commands below one heading, and the README links to it', () => {
+    const setup = readFileSync(resolve(ROOT, 'docs', 'setup.md'), 'utf8').split('\n');
+    const heading = setup.indexOf('## Start the three processes with one command');
+    expect(heading).toBeGreaterThan(0);
+    const end = setup.findIndex((line, index) => index > heading && line.startsWith('## '));
+    const section = setup.slice(heading, end === -1 ? undefined : end).join('\n');
     expect(section).toContain('```bash\nbun run dev\n```');
     expect(section).toContain('```bash\nbun run dev:api-worker\n```');
     expect(section).toContain('Ctrl+C');
-    expect(readme.join('\n')).toContain('[Start the three processes with one command](#start-the-three-processes-with-one-command)');
+    const readme = readFileSync(resolve(ROOT, 'README.md'), 'utf8');
+    // The quickstart starts the three processes with the command.
+    expect(readme).toContain('# 6. Start the API, a worker with the stored fixtures, and the web client\nbun run dev\n');
+    expect(readme).toContain('[Start the three processes with one command](docs/setup.md#start-the-three-processes-with-one-command)');
   });
 
   test.each([{ args: ['--other'] }, { args: ['--no-web', 'extra'] }, { args: ['--no-web', '--no-web'] }])(
