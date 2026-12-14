@@ -1319,3 +1319,104 @@ test('formats the elapsed time in minutes and in hours from the start time of th
     await waitFor(() => expect(view.getAllByText(label)).toHaveLength(1), { timeout: 2_500 });
   }
 });
+
+const historyPath = `/api${runsPath}?limit=20`;
+
+test('lists previous runs in the history with their mode and status, one page at a time', async () => {
+  const older = snapshot({ id: 'run_older', topic: 'Which heat pumps sell best?', status: 'failed', phase: null, params: { ...queued.params, depth: 'deep' } });
+  mockRun((input) => {
+    if (input === historyPath) return Response.json({ data: [snapshot({ status: 'completed', phase: null })], nextCursor: 'page_2' });
+    if (input === `/api${runsPath}?cursor=page_2&limit=20`) return Response.json({ data: [older], nextCursor: null });
+  });
+  const view = render(<ResearchScreen />);
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+
+  const history = await view.findByRole('region', { name: 'History' });
+  const first = await within(history).findByRole('button', { name: /How much does the bridge toll cost\?/ });
+  expect(first.textContent).toContain('Fast');
+  expect(first.textContent).toContain('Report ready');
+  expect(view.queryByRole('textbox', { name: 'Research question' })).toBeNull();
+
+  fireEvent.click(within(history).getByRole('button', { name: 'Show more' }));
+  const second = await within(history).findByRole('button', { name: /Which heat pumps sell best\?/ });
+  expect(second.textContent).toContain('Deep');
+  expect(second.textContent).toContain('Failed');
+  expect(within(history).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(history).queryByRole('button', { name: 'Show more' })).toBeNull();
+});
+
+test('opens the report of a run from the history', async () => {
+  const done = snapshot({ status: 'completed', phase: null, params: { ...queued.params, depth: 'deep' } });
+  mockRun((input) => {
+    if (input === historyPath) return Response.json({ data: [done], nextCursor: null });
+    if (input === `/api${runPath}`) return Response.json(done);
+    if (input === `/api${runPath}/report`) return Response.json(artifact());
+  });
+  const view = render(<ResearchScreen />);
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+  fireEvent.click(await view.findByRole('button', { name: /How much does the bridge toll cost\?/ }));
+
+  const panel = await view.findByRole('region', { name: 'Research report' });
+  expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
+  expect(view.queryByRole('region', { name: 'History' })).toBeNull();
+  expect(view.getByRole('textbox', { name: 'Research question' })).toHaveProperty('value', done.topic);
+  expect(view.getByRole('option', { name: 'Deep', selected: true })).toBeTruthy();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId);
+});
+
+test('stops following the current run when a run opens from the history', async () => {
+  const stream = runStream();
+  const other = snapshot({ id: 'run_other', topic: 'Which heat pumps sell best?', status: 'completed', phase: null });
+  mockRun((input) => {
+    if (input === `/api${runPath}/stream?after=0`) return stream.response();
+    if (input === historyPath) return Response.json({ data: [other], nextCursor: null });
+    if (input === `/api${runsPath}/run_other`) return Response.json(other);
+    if (input === `/api${runsPath}/run_other/report`) return Response.json(artifact({ id: 'run_other', report: '# Other report' }));
+  });
+  const view = render(<ResearchScreen />);
+  submitRun(view);
+  await waitFor(() => expect(window.sessionStorage.getItem(currentRunKey)).toBe(runId));
+
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+  fireEvent.click(await view.findByRole('button', { name: /Which heat pumps sell best\?/ }));
+
+  const panel = await view.findByRole('region', { name: 'Research report' });
+  expect(within(panel).getByRole('heading', { name: 'Other report' })).toBeTruthy();
+  expect(window.sessionStorage.getItem(currentRunKey)).toBe('run_other');
+  await waitFor(() => expect(stream.stop).toHaveBeenCalled());
+});
+
+test('states an empty history', async () => {
+  mockRun((input) => input === historyPath ? Response.json({ data: [], nextCursor: null }) : undefined);
+  const view = render(<ResearchScreen />);
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+  expect(await view.findByText('You have no research yet.')).toBeTruthy();
+});
+
+test('tries the history again after a failed load', async () => {
+  let calls = 0;
+  mockRun((input) => {
+    if (input !== historyPath) return undefined;
+    calls += 1;
+    return calls === 1 ? Response.json({ detail: 'Unavailable' }, { status: 503 }) : Response.json({ data: [queued], nextCursor: null });
+  });
+  const view = render(<ResearchScreen />);
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+  const alert = await view.findByRole('alert');
+  expect(alert.textContent).toContain('Could not load your research history.');
+
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+  const item = await view.findByRole('button', { name: /How much does the bridge toll cost\?/ });
+  expect(item.textContent).toContain('Waiting to start');
+  expect(view.queryByRole('alert')).toBeNull();
+});
+
+test('returns from the history to the start screen with the brand button', async () => {
+  mockRun((input) => input === historyPath ? Response.json({ data: [], nextCursor: null }) : undefined);
+  const view = render(<ResearchScreen />);
+  fireEvent.click(view.getByRole('button', { name: 'History' }));
+  await view.findByText('You have no research yet.');
+  fireEvent.click(view.getByRole('button', { name: 'Deep Sprinter' }));
+  expect(view.queryByRole('region', { name: 'History' })).toBeNull();
+  expect(view.getByRole('textbox', { name: 'Research question' })).toBeTruthy();
+});

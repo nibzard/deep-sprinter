@@ -89,7 +89,23 @@ button, select, textarea { font: inherit; color: inherit; }
   max-width: 72rem;
   margin: auto;
   padding: 0 clamp(1rem, 4vw, 2rem);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
+.site-nav {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  padding: 0.35rem 0.8rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+.site-nav:hover { color: var(--ink); }
+.site-nav[aria-pressed="true"] { color: var(--ink); background: var(--subtle); }
 .site-brand {
   border: 0;
   background: transparent;
@@ -136,6 +152,47 @@ button, select, textarea { font: inherit; color: inherit; }
   text-wrap: pretty;
 }
 .has-progress .research-intro { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* History */
+.research-history h1 {
+  margin-bottom: 1.5rem;
+  font-family: var(--serif);
+  font-size: clamp(1.8rem, 4.5vw, 2.6rem);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+.history-list { list-style: none; display: grid; gap: 0.5rem; }
+.history-item {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.history-item:hover { border-color: var(--line-strong); box-shadow: var(--shadow); }
+.history-item:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--shadow-focus); }
+.history-topic { font-size: 0.9875rem; font-weight: 550; line-height: 1.4; text-wrap: pretty; }
+.history-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; color: var(--muted); font-size: 0.8125rem; }
+.history-status.status-completed { color: var(--accent); }
+.history-status.status-failed { color: var(--danger); }
+.history-status.status-partial { color: var(--warn-ink); }
+.history-note { margin-top: 1rem; color: var(--muted); font-size: 0.875rem; }
+.history-more {
+  margin-top: 1rem;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 0.8125rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.history-note .history-more { margin-top: 0; margin-left: 0.4rem; }
 
 /* Composer */
 .research-form {
