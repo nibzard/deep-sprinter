@@ -24,18 +24,19 @@ const LIMIT_CAVEATS: Readonly<Partial<Record<StopReason, string>>> = {
 };
 
 /**
- * The sentences of the banner of a report. Each one states a cause that applies to the run (spec.md §2.1):
- * - A `partial` run with a gap in its coverage states the limited coverage. When a limit stopped its research, the
- *   sentence states that limit, because it is the cause of the gap. It states the limit also when each question of the
- *   plan has an answer, because the limit ended the research and more evidence was possible.
+ * The sentences of the footer notice of a report. Each one states a cause that applies to the run (spec.md §2.1):
+ * - A `partial` run with a gap in its coverage states the limited coverage, naming the limit that stopped research when
+ *   one applies. When every required question is covered (`partial === 0 && missing === 0`), stopping at a time, budget
+ *   or client limit does not flag coverage as limited.
  * - A report whose verification is partial states what its checks found, also before its run ends.
  * - A `partial` run with neither of these states the cause that the service gives in the reason of `run.terminal`,
  *   for example a report that a fallback built. It does not state a limited coverage that the run does not have.
  */
 export function reportCaveats({ status, coverage, reason, stopReason, report }: Pick<ResearchState, 'status' | 'coverage' | 'reason' | 'stopReason' | 'report'>): string[] {
   const caveats: string[] = [];
+  const coverageComplete = coverage.requiredQuestions > 0 && coverage.partial === 0 && coverage.missing === 0;
   const limit = stopReason === null ? undefined : LIMIT_CAVEATS[stopReason];
-  if (status === 'partial' && limit !== undefined) caveats.push(limit);
+  if (status === 'partial' && limit !== undefined && (!coverageComplete || stopReason === 'degraded')) caveats.push(limit);
   else if (status === 'partial' && coverage.partial + coverage.missing > 0) caveats.push(COVERAGE_CAVEAT);
   if (report?.verificationStatus === 'partial') caveats.push(VERIFICATION_CAVEAT);
   if (status === 'partial' && caveats.length === 0) caveats.push(reason ?? NO_CAUSE_CAVEAT);
@@ -106,10 +107,10 @@ export function ReportPanel({ runId, draft, report, caveats, listSources, stream
         </div>
         {report !== null && <CopyReport markdown={report.markdown} />}
       </div>
-      {report !== null && caveats.length > 0 && <p className="report-caveat" role="status">{caveats.join(' ')}</p>}
       <div className="report-document" role="region" aria-label="Report content" tabIndex={0}>
         <ReportMarkdown markdown={markdown} sources={sources} />
       </div>
+      {report !== null && caveats.length > 0 && <p className="report-caveat" role="status">{caveats.join(' ')}</p>}
     </section>
   );
 }

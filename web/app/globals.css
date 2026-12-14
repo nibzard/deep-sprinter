@@ -446,7 +446,7 @@ button, select, textarea { font: inherit; color: inherit; }
 .report-copy p { color: var(--muted); font-size: 0.8125rem; }
 .report-caveat {
   padding: 0.75rem 1.2rem;
-  border-bottom: 1px solid var(--warn-line);
+  border-top: 1px solid var(--warn-line);
   color: var(--warn-ink);
   background: var(--warn-bg);
   font-size: 0.875rem;

@@ -37,24 +37,10 @@ const REPLACED_SECTIONS = ['Sources', 'Source list', 'References', 'Bibliography
 /** The sections that state no claim of the draft: the report domain writes them, or they state caveats. */
 const NOTICE_SECTIONS = [REPORT_HEADINGS.caveats, REPORT_HEADINGS.coverageLimitation, ...REPLACED_SECTIONS];
 
-const NOTICE_TITLES = {
-  degraded: 'Degraded report',
-  unverified: 'Unverified draft',
-  partial: 'Partial report',
-  limited: 'Limited coverage',
-} as const;
 const DEGRADED_NOTICE =
   'The selected writer did not write this report. A fallback built it from the evidence that the research captured, and it has no synthesis.';
-const UNCHECKED_NOTICE =
-  'The claim and citation checks have not finished for this text. Read it as a draft, not as a verified report.';
 const UNCHECKED_CAVEAT =
   'The claim and citation checks have not finished for this text, so no statement in this report is checked.';
-const UNSUPPORTED_NOTICE =
-  'The claim and citation checks found material statements that the cited evidence does not support or contradicts. The section "Caveats" lists them.';
-const UNSETTLED_NOTICE =
-  'The claim and citation checks did not settle material statements of this report, because a limit or a failed provider stopped the checks. The section "Caveats" lists them.';
-const CHANGED_NOTICE =
-  'The claim and citation checks hedged or removed statements of the executive summary, so a conclusion of this report changed. The section "Caveats" lists them.';
 const NO_CAVEAT = 'The evidence record and the checks list no caveat for this report.';
 const NOT_WRITTEN = '_Not written. Report writing stopped before this part of the report._';
 const INTERRUPTED_MARK = '*[Report writing was interrupted here. The text above is not complete.]*';
@@ -247,23 +233,31 @@ function sourceLine(source: ReportSource): string {
 /**
  * Why a report covers less than the question asks: the writing of the report was interrupted, or the research stopped
  * before the coverage was adequate (spec.md §2.3). `sufficient` and `low_expected_value` end the research because more
- * evidence was not needed, so they limit nothing.
+ * evidence was not needed, so they limit nothing. When `coverageComplete` is true, stopping at a time, budget or client
+ * limit leaves no coverage gap.
  */
-export function coverageLimitationsFor(stopReason: RunStopReason | undefined, completion: DraftCompletion): CoverageLimitation[] {
+export function coverageLimitationsFor(
+  stopReason: RunStopReason | undefined,
+  completion: DraftCompletion,
+  coverageComplete = false,
+): CoverageLimitation[] {
   const limitations: CoverageLimitation[] = [];
   if (completion === 'interrupted') limitations.push('interrupted');
   const fromStopReason = stopReason === undefined ? undefined : LIMITING_STOP_REASONS[stopReason];
-  if (fromStopReason !== undefined) limitations.push(fromStopReason);
+  if (fromStopReason !== undefined && (!coverageComplete || fromStopReason === 'degraded')) {
+    limitations.push(fromStopReason);
+  }
   return limitations;
 }
 
 /**
- * Builds the final artifact of a run from a draft (spec.md §2.3, §7.3): the text of the draft, the notices, the caveats,
- * the source list, the coverage limitation and the research date.
+ * Builds the final artifact of a run from a draft (spec.md §2.3, §7.3): the text of the draft, the caveats, the
+ * coverage limitation, the source list and the research date.
  *
  * The text that the writer wrote does not change, with these exceptions: the artifact takes the question as the title
  * when the draft has none, it removes the sections that the report domain writes, and it marks the parts that an
- * interrupted draft did not reach.
+ * interrupted draft did not reach. All caveats and coverage limitations appear at the end of the report so the title
+ * flows directly into the executive summary.
  *
  * The artifact is `verified` only when the domain status of the draft is `verified`. An `unverified` or `pending` draft
  * gives an artifact that is `partial` and that has the label `unverified`.
@@ -277,11 +271,8 @@ export function buildReportArtifact(
   const labels = reportLabels(draft);
   const result = draft.verification?.status === 'finished' ? draft.verification : undefined;
   const unresolved = result === undefined ? [] : unresolvedMaterialClaims(result);
-  const unsettled = unresolved.filter((claim) => claim.relation === 'unsettled');
-  // A claim that a judgment found and that the pass did not hedge or remove.
-  const found = unresolved.filter((claim) => claim.relation !== 'unsettled');
   const changed = result === undefined ? [] : changedConclusions(result);
-  const limitations = coverageLimitationsFor(frame.stopReason, draft.completion);
+  const limitations = coverageLimitationsFor(frame.stopReason, draft.completion, frame.coverageComplete);
   const limitationSentences = limitations.map((limitation) => LIMITATION_SENTENCES[limitation]);
 
   // The title is the first heading of the draft when it has level 1 and it is not a required section. The artifact
@@ -303,18 +294,9 @@ export function buildReportArtifact(
   const edited = editBody(rest, draft.completion);
   if (!edited.success) return edited;
 
-  const banners: string[] = [];
-  if (labels.includes('degraded')) banners.push(`**${NOTICE_TITLES.degraded}.** ${DEGRADED_NOTICE}`);
-  if (labels.includes('unverified')) banners.push(`**${NOTICE_TITLES.unverified}.** ${UNCHECKED_NOTICE}`);
-  if (found.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${UNSUPPORTED_NOTICE}`);
-  if (unsettled.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${UNSETTLED_NOTICE}`);
-  if (changed.length > 0) banners.push(`**${NOTICE_TITLES.partial}.** ${CHANGED_NOTICE}`);
-  if (limitationSentences.length > 0) banners.push(`**${NOTICE_TITLES.limited}.** ${limitationSentences.join(' ')}`);
-
   const preamble = title === undefined ? '' : text.slice(0, title.start).trim();
   const titleLine = title === undefined ? `# ${escapeInline(frame.question)}` : text.slice(title.start, title.lineEnd);
-  const titleBlock = `${titleLine}${banners.map((banner) => `\n\n> ${banner}`).join('')}`;
-  let markdown = `${preamble === '' ? '' : `${preamble}\n\n`}${titleBlock}${title === undefined ? '\n\n' : ''}${edited.value.text}`;
+  let markdown = `${preamble === '' ? '' : `${preamble}\n\n`}${titleLine}${title === undefined ? '\n\n' : ''}${edited.value.text}`;
 
   // A citation resolves against the citation index, or the artifact is not built (spec.md §6). The report domain writes
   // each other line of the artifact, so this check runs before they are added.

@@ -971,32 +971,25 @@ describe('the status of a report after the pass: acceptance 5 and 7', () => {
     if (!built.success) throw new Error(built.error.message);
     return built.value;
   };
-  const PARTIAL_BANNER = '> **Partial report.** The claim and citation checks found material statements that the cited evidence does not support or contradicts. The section "Caveats" lists them.';
-  const UNSETTLED_BANNER =
-    '> **Partial report.** The claim and citation checks did not settle material statements of this report, because a limit or a failed provider stopped the checks. The section "Caveats" lists them.';
-  const CHANGED_BANNER =
-    '> **Partial report.** The claim and citation checks hedged or removed statements of the executive summary, so a conclusion of this report changed. The section "Caveats" lists them.';
   const caveatsOf = (artifact: { markdown: string }) => reportSections(artifact.markdown).find((section) => section.heading === REPORT_HEADINGS.caveats)?.content;
 
   /** The draft with the hedge of the domain before the first line of the summary that starts with `start`. */
   const hedgedDraft = (start: string): string => DRAFT.replace(new RegExp(`^(${start.replace(/[$.]/g, '\\$&')})`, 'm'), `${HEDGE_UNSUPPORTED}$1`);
 
-  test('a hedge of a statement in another section does not block verification, and a hedge of a conclusion makes the report partial with a banner and a caveat', () => {
+  test('a hedge of a statement in another section does not block verification, and a hedge of a conclusion makes the report partial with a caveat', () => {
     const body = draftOf([{ text: 'Fees apply', relation: 'unsupported', material: false, resolved: true }], hedgedDraft('Fees apply'));
     expect(verificationStatus(body)).toBe('verified');
     const conclusion = draftOf([{ text: 'A two-axle vehicle pays $9.75', relation: 'unsupported', material: true, resolved: true, conclusion: true }], hedgedDraft('A two-axle vehicle pays'));
     expect(verificationStatus(conclusion)).toBe('partial');
     const artifact = artifactOf(conclusion);
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).toContain(CHANGED_BANNER);
-    expect(artifact.markdown).not.toContain(PARTIAL_BANNER);
-    expect(artifact.markdown).not.toContain(UNSETTLED_BANNER);
+    expect(artifact.markdown).not.toContain('> **Partial report.**');
     expect(caveatsOf(artifact)).toContain(
       '- The checks hedged or removed this statement of the executive summary, which the cited evidence does not support: "A two-axle vehicle pays $9.75".',
     );
     // The text of the draft does not change when the artifact is built: the hedge is in the summary, and the caveat states the statement.
     expect(artifact.markdown).toContain(`${HEDGE_UNSUPPORTED}A two-axle vehicle pays $9.75 [S1].`);
-    // A claim that the result does not mark as a conclusion makes no banner and does not block verification.
+    // A claim that the result does not mark as a conclusion does not block verification.
     const unmarked = draftOf([{ text: 'A two-axle vehicle pays $9.75', relation: 'unsupported', material: true, resolved: true }], hedgedDraft('A two-axle vehicle pays'));
     expect(verificationStatus(unmarked)).toBe('verified');
     expect(artifactOf(unmarked).markdown).not.toContain('Partial report');
@@ -1010,8 +1003,7 @@ describe('the status of a report after the pass: acceptance 5 and 7', () => {
     expect(verificationStatus(unsettled)).toBe('partial');
     const artifact = artifactOf(unsettled);
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).toContain(UNSETTLED_BANNER);
-    expect(artifact.markdown).toContain(PARTIAL_BANNER);
+    expect(artifact.markdown).not.toContain('> **Partial report.**');
     expect(caveatsOf(artifact)).toContain('- No judgment settled this statement: "A two-axle vehicle pays $9.75".');
     expect(caveatsOf(artifact)).toContain('- The cited evidence does not support this statement: "Revenue reached $120 million".');
   });
@@ -1029,10 +1021,6 @@ const CONFIGURATION: DeploymentConfiguration = {
   frontier: null,
   calibration: { providerId: 'fixture', modelId: 'judge-1', version: '1', thresholds: { duplicate: 0.8 } },
 };
-const UNSETTLED_BANNER =
-  '> **Partial report.** The claim and citation checks did not settle material statements of this report, because a limit or a failed provider stopped the checks. The section "Caveats" lists them.';
-const CHANGED_BANNER =
-  '> **Partial report.** The claim and citation checks hedged or removed statements of the executive summary, so a conclusion of this report changed. The section "Caveats" lists them.';
 
 interface Rig {
   readonly store: InMemoryRunStore;
@@ -1424,14 +1412,14 @@ describe('the job of the verification with a writer and a decision of a fixture'
     expect(await r.service.getReport(OWNER, run.id)).toMatchObject({ version: 2, revised: true, verificationStatus: 'verified', markdown: expect.stringContaining(`${HEDGE_UNSUPPORTED}The toll is $9.75 for two axles [S1] [S2].`) });
   });
 
-  test('a hedge of a statement of the executive summary changes a conclusion: the report is partial with a banner and a caveat, and the run ends as partial', async () => {
+  test('a hedge of a statement of the executive summary changes a conclusion: the report is partial with a caveat, and the run ends as partial', async () => {
     const r = rig();
     const run = await writtenRun(r, writerOf(DRAFT).writer, DRAFT);
     const { decisions } = decisionProvider({ labelOf: (statement) => (statement === 'A two-axle vehicle pays $9.75' ? 'not_entailed' : 'entailed') });
     const { outcome, events } = await verify(r, run.id, providersOf({ decisions }));
     expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', revised: true, claims: { patched: 1, unsettled: 0, conclusionsChanged: 1 } } });
     const artifact = await r.service.getReport(OWNER, run.id);
-    expect(artifact?.markdown).toContain(CHANGED_BANNER);
+    expect(artifact?.markdown).not.toContain('> **Partial report.**');
     expect(artifact?.markdown).toContain(
       'The checks hedged or removed this statement of the executive summary, which the cited evidence does not support: "A two-axle vehicle pays $9.75".',
     );
@@ -1484,7 +1472,7 @@ describe('the job of the verification with a writer and a decision of a fixture'
     // The text of the draft does not change, and the report is a new version because its status changed.
     expect(outcome).toMatchObject({ ok: true, result: { version: 2, verificationStatus: 'partial', revised: false, claims: { verdicts: { supported: 4, unsettled: 1 }, sources: { decision_provider: 4, skipped: 1 }, patched: 0, unsettled: 1 } } });
     expect(events.at(-1)).toMatchObject({ type: 'report.completed', version: 2, revised: false, verificationStatus: 'partial' });
-    expect(report?.markdown).toContain(UNSETTLED_BANNER);
+    expect(report?.markdown).not.toContain('> **Partial report.**');
     expect(report?.markdown).toContain('No judgment settled this statement: "Revenue reached $120 million".');
     expect(report?.markdown).toContain('Revenue reached $120 million [S1] [S2].');
   });

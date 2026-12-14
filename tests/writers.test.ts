@@ -358,7 +358,7 @@ const CUT_AT = DRAFT.indexOf('\n\n## What changed');
 /** The draft up to the end of its direct answer. It is a valid interrupted draft on its own. */
 const FIRST_PART = DRAFT.slice(0, CUT_AT);
 const SECOND_PART = DRAFT.slice(CUT_AT);
-const LIMITED_BANNER = '> **Limited coverage.** Report writing was interrupted, so the text of the report is not complete.';
+const INTERRUPTED_LIMITATION = '## Coverage limitation\n\n- Report writing was interrupted, so the text of the report is not complete.';
 const CUT_MARK = '*[Report writing was interrupted here. The text above is not complete.]*';
 
 interface SentCall {
@@ -1702,7 +1702,7 @@ describe('the report of a writer: acceptance 3, 6 and 7', () => {
     const { draft, artifact } = valueOf(await write(writerOn(), { pendingClaimCheck: true }));
     expect(draft.verification).toEqual({ status: 'pending' });
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).toContain('Unverified');
+    expect(artifact.markdown).toContain('- The claim and citation checks have not finished for this text, so no statement in this report is checked.');
   });
   test('a complete draft gives a verified artifact with the source list and the research date of the dossier', async () => {
     const result = await write(writerOn([FIRST_PART, SECOND_PART]));
@@ -2349,11 +2349,10 @@ describe('the stream through the caller of the provider: the attempt ledger', ()
     expect(draft).toMatchObject({ completion: 'interrupted', text: FIRST_PART, version: 1, origin: 'writer' });
     // The run finalizes a partial result, and the report states where the writing stopped.
     expect(artifact.verificationStatus).toBe('partial');
-    expect(artifact.markdown).toContain(LIMITED_BANNER);
     expect(artifact.markdown).toContain(CUT_MARK);
     expect(artifact.markdown.indexOf(CUT_MARK)).toBeLessThan(artifact.markdown.indexOf('## Caveats'));
     expect(artifact.markdown).not.toContain('What changed');
-    expect(artifact.markdown).toContain('## Coverage limitation\n\n- Report writing was interrupted, so the text of the report is not complete.');
+    expect(artifact.markdown).toContain(INTERRUPTED_LIMITATION);
     expect(artifact.markdown).not.toContain('**Unverified draft.**');
     // One attempt is in the ledger, and its charge is uncertain.
     const attempts = await ledger.listAttempts(RUN);
@@ -2989,7 +2988,7 @@ describe('the text call of the adapter of Cerebras', () => {
     stream.end();
     const written = valueOf(await writing);
     expect([written.draft.completion, written.artifact.verificationStatus]).toEqual(['interrupted', 'partial']);
-    expect(written.artifact.markdown).toContain(LIMITED_BANNER);
+    expect(written.artifact.markdown).toContain(INTERRUPTED_LIMITATION);
     expect(written.artifact.markdown).toContain(CUT_MARK);
   });
 

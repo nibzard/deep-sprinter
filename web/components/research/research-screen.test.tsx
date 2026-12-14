@@ -639,7 +639,11 @@ test('shows the limit that stopped the research of a partially covered run with 
   const view = render(<ResearchScreen />);
   const panel = await view.findByRole('region', { name: 'Research report' });
   // A limit that stopped the research states the cause of the gap. The sentence of the gap alone says less.
-  expect(within(panel).getByRole('status').textContent).toBe(deadlineCaveat);
+  const status = within(panel).getByRole('status');
+  const documentRegion = within(panel).getByRole('region', { name: 'Report content' });
+  expect(status.textContent).toBe(deadlineCaveat);
+  // The caveat notice renders at the bottom of the report panel, after the document body.
+  expect(documentRegion.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0);
   expect(within(panel).getByRole('heading', { name: 'Persisted report' })).toBeTruthy();
   expect(view.queryByText('Research complete')).toBeNull();
 });
@@ -720,28 +724,36 @@ test('states each cause of a partial report when its coverage and its verificati
   expect(restored).toBe(`${coverageCaveat} ${verificationCaveat}`);
 });
 
-test('states the time limit that stopped the research of a partial run when its coverage has no gap, before and after a reload', async () => {
+test('does not claim limited coverage when a time limit stopped the run after covering every required question', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'verified', stopReason: 'deadline', reason: fallbackReason,
   });
-  expect(followed).toBe(deadlineCaveat);
-  expect(restored).toBe(deadlineCaveat);
+  expect(followed).toBe(fallbackReason);
+  expect(restored).toBe(fallbackReason);
 });
 
-test('states the limit of work or spend that stopped the research of a partial run when its coverage has no gap, before and after a reload', async () => {
+test('does not claim limited coverage when a spend limit stopped the run after covering every required question', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'verified', stopReason: 'budget', reason: fallbackReason,
   });
-  expect(followed).toBe(budgetCaveat);
-  expect(restored).toBe(budgetCaveat);
+  expect(followed).toBe(fallbackReason);
+  expect(restored).toBe(fallbackReason);
 });
 
-test('states the time limit of the research beside the cause of the verification, when a limit stopped the run and its checks changed the summary', async () => {
+test('states only the verification caveat when a time limit stopped the run after covering every required question and checks changed the summary', async () => {
   const [followed, restored] = await bannerOfEachPage({
     coverage: completeCoverage, verificationStatus: 'partial', stopReason: 'deadline', reason: claimsReason,
   });
-  expect(followed).toBe(`${deadlineCaveat} ${verificationCaveat}`);
-  expect(restored).toBe(`${deadlineCaveat} ${verificationCaveat}`);
+  expect(followed).toBe(verificationCaveat);
+  expect(restored).toBe(verificationCaveat);
+});
+
+test('states the spend limit when a budget limit stopped the run with a gap in its coverage, before and after a reload', async () => {
+  const [followed, restored] = await bannerOfEachPage({
+    coverage: gapCoverage, verificationStatus: 'verified', stopReason: 'budget', reason: gapReason,
+  });
+  expect(followed).toBe(budgetCaveat);
+  expect(restored).toBe(budgetCaveat);
 });
 
 test('says that the report is partial when the service gives no cause and the coverage is complete', async () => {

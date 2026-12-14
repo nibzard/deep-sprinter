@@ -87,6 +87,8 @@ The final artifact is a versioned Markdown document with:
 
 Report structure adapts to the question; do not force every report into an identical template. Recommendations are grounded in the evidence and clearly distinguished from facts. The final model should synthesize rather than concatenate worker outputs. Final report download uses the persisted, verified version, not an unverified partial stream.
 
+**Note 2026-12-11 (report caveats and coverage limitations).** Caveats and coverage limitations appear at the end of the report (`## Caveats` and `## Coverage limitation`, and the UI footer below the report) rather than stacked above the executive summary. When the dossier covers every required question (`partial = 0` and `missing = 0`), stopping at a time, budget, or client limit does not add a coverage limitation; an interrupted draft or a degraded fallback still records one.
+
 ### 2.4 Research modes and targets
 
 The following are proposed engineering defaults, not measured SLAs or provider quotas. Tune with real workloads and negotiated capacity.
