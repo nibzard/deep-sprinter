@@ -36,7 +36,7 @@ Our measurement on the live endpoint (2026-11-27, [full report](eval/reports/pre
 | 16 | 2,531 tokens/s | 296 ms | 581 / 760 ms |
 | 32 | 2,481 tokens/s | 349 ms | 626 / 933 ms |
 
-The latency changes little from 4 to 32 parallel streams. Thus a **Fast** run can stop its evidence collection after 8 seconds and deliver its report in at most 60 seconds, for at most $0.35. A **Deep** run gets 120 seconds and at most $1.50. You can change each limit.
+The latency changes little from 4 to 32 parallel streams. Thus a **Fast** run can stop its evidence collection after 15 seconds and deliver its report in at most 60 seconds, for at most $0.35. A **Deep** run gets 120 seconds and at most $1.50. You can change each limit.
 
 ## Features
 
